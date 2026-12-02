@@ -161,16 +161,24 @@ async fn run_worker(
 
 static STOP: AtomicBool = AtomicBool::new(false);
 
-fn make_client() -> freecamp_core::Result<reqwest::Client> {
-    build_client(&ClientOptions::default())
+fn make_client(settings: &Settings) -> freecamp_core::Result<reqwest::Client> {
+    let opts = ClientOptions {
+        cookie_file: if settings.cookies_file.is_empty() {
+            None
+        } else {
+            Some(std::path::PathBuf::from(&settings.cookies_file))
+        },
+        ..Default::default()
+    };
+    build_client(&opts)
 }
 
 async fn handle_fetch(
-    _settings: &Settings,
+    settings: &Settings,
     urls: &[String],
     ev_tx: &tokio::sync::mpsc::UnboundedSender<Event>,
 ) {
-    let client = match make_client() {
+    let client = match make_client(settings) {
         Ok(c) => c,
         Err(e) => {
             let _ = ev_tx.send(Event::Log {
@@ -294,7 +302,7 @@ async fn fetch_discography(
 }
 
 async fn handle_cover(art_id: u64, ev_tx: &tokio::sync::mpsc::UnboundedSender<Event>) {
-    let client = match make_client() {
+    let client = match make_client(&Settings::default()) {
         Ok(c) => c,
         Err(_) => {
             let _ = ev_tx.send(Event::CoverBytes {
@@ -322,7 +330,7 @@ async fn handle_download(
     ev_tx: &tokio::sync::mpsc::UnboundedSender<Event>,
 ) {
     STOP.store(false, Ordering::SeqCst);
-    let client = match make_client() {
+    let client = match make_client(settings) {
         Ok(c) => Arc::new(c),
         Err(e) => {
             let _ = ev_tx.send(Event::Log {

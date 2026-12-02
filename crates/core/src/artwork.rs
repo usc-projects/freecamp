@@ -103,9 +103,10 @@ impl ArtworkSize {
 
 /// The full set of Bandcamp image size suffixes Freecamp knows about.
 ///
-/// Only `Original` (`_0`) is downloaded for covers; the rest are documented so
-/// the UI can request previews and so profile/bar art can be saved by option.
-/// Sizes are approximate and chosen by Bandcamp per context.
+/// **`_0` is always the original** for every image (covers, profile, header);
+/// all other suffixes are standard Bandcamp sizes (not originals) and may be
+/// smaller than `_0`. The rest are documented so the UI can request previews and
+/// so profile/bar art can be saved by option. Sizes are approximate.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum BandcampImageSize {
     /// `_10` — enlarged cover, up to ~1200 px on the long side.
@@ -116,8 +117,12 @@ pub enum BandcampImageSize {
     SidebarPreview,
     /// `_21` — author profile image preview (original at `_0`).
     Profile,
-    /// `_100` — top bar, max 975×180 (original at `_0`).
+    /// `_20` — enlarged profile / logo preview, 1024 px (original at `_0`).
+    ProfileEnlarged,
+    /// `_100` — top bar, max 975×180 (standard size, original at `_0`).
     TopBar,
+    /// `_102` — top bar AVIF variant (standard size, optimized; original at `_0`).
+    TopBarAvif,
     /// `_33` — footer preview, 136 px.
     Footer,
     /// `1x1_120` — footer album recommendations, 120 px.
@@ -144,7 +149,9 @@ impl BandcampImageSize {
             BandcampImageSize::PagePreview => "_2",
             BandcampImageSize::SidebarPreview => "_7",
             BandcampImageSize::Profile => "_21",
+            BandcampImageSize::ProfileEnlarged => "_20",
             BandcampImageSize::TopBar => "_100",
+            BandcampImageSize::TopBarAvif => "_102",
             BandcampImageSize::Footer => "_33",
             BandcampImageSize::Reco120 => "1x1_120",
             BandcampImageSize::Product400 => "_36",
@@ -158,8 +165,12 @@ impl BandcampImageSize {
 }
 
 /// Build an artwork URL for an arbitrary Bandcamp image size token.
+///
+/// The extension is omitted: Bandcamp ignores it (`a{id}_0` == `a{id}_0.ext`),
+/// and the real format is detected from the bytes. `_102` returns AVIF, `_0`
+/// the original (which may be larger than any standard size).
 pub fn artwork_url_sized(art_id: u64, size: BandcampImageSize) -> String {
-    format!("https://f4.bcbits.com/img/a{}{}.jpg", art_id, size.token())
+    format!("https://f4.bcbits.com/img/a{}{}", art_id, size.token())
 }
 
 /// Build the artwork URL for an art id and size.
@@ -255,9 +266,10 @@ mod tests {
 
     #[test]
     fn profile_and_bar_use_sized_tokens() {
-        assert!(profile_url(7, BandcampImageSize::Profile).ends_with("_21.jpg"));
-        assert!(profile_url(7, BandcampImageSize::Original).ends_with("_0.jpg"));
-        assert!(bar_url(7, BandcampImageSize::TopBar).ends_with("_100.jpg"));
+        assert!(profile_url(7, BandcampImageSize::Profile).ends_with("_21"));
+        assert!(profile_url(7, BandcampImageSize::Original).ends_with("_0"));
+        assert!(bar_url(7, BandcampImageSize::TopBar).ends_with("_100"));
+        assert!(bar_url(7, BandcampImageSize::TopBarAvif).ends_with("_102"));
     }
 }
 

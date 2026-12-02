@@ -260,6 +260,9 @@ pub struct Settings {
     pub free: FreeSettings,
     /// UI language tag (e.g. `en`, `ru`); empty = auto-detect.
     pub language: String,
+    /// Path to a Netscape `cookies.txt` (for purchased releases).
+    /// Empty = look for `cookies.txt` next to the executable (portable).
+    pub cookies_file: String,
 }
 
 impl Default for Settings {
@@ -277,6 +280,7 @@ impl Default for Settings {
             tags: TagSettings::default(),
             free: FreeSettings::default(),
             language: String::new(),
+            cookies_file: String::new(),
         }
     }
 }
