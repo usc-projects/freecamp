@@ -1,0 +1,51 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    name: Build (${{ matrix.target }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - target: x86_64-pc-windows-msvc
+            os: windows-latest
+          - target: x86_64-unknown-linux-gnu
+            os: ubuntu-latest
+          - target: aarch64-apple-darwin
+            os: macos-latest
+          - target: x86_64-apple-darwin
+            os: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - name: Build
+        run: cargo build --release --all-features
+      - name: Package (unix)
+        if: runner.os != 'Windows'
+        run: |
+          mkdir -p dist
+          cp target/release/freecamp dist/
+          cp target/release/freecamp-gui dist/
+          tar -czf freecamp-${{ matrix.target }}.tar.gz -C dist .
+      - name: Package (windows)
+        if: runner.os == 'Windows'
+        run: |
+          mkdir dist
+          copy target\release\freecamp.exe dist\
+          copy target\release\freecamp-gui.exe dist\
+          Compress-Archive -Path dist\* -DestinationPath freecamp-${{ matrix.target }}.zip
+      - uses: actions/upload-artifact@v4
+        with:
+          name: freecamp-${{ matrix.target }}
+          path: freecamp-${{ matrix.target }}.*

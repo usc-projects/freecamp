@@ -1,0 +1,42 @@
+# Freecamp — GitLab CI
+
+A mirror of the GitHub Actions pipeline for GitLab.com. Freecamp's primary
+development happens on GitHub; this file keeps the GitLab mirror green.
+
+stages:
+  - check
+  - build
+
+default:
+  image: rust:latest
+  cache:
+    key: freecamp
+    paths:
+      - target/
+      - ~/.cargo/
+
+fmt:
+  stage: check
+  script:
+    - rustup component add rustfmt
+    - cargo fmt --all --check
+
+clippy:
+  stage: check
+  script:
+    - rustup component add clippy
+    - cargo clippy --all-targets --all-features
+
+test:
+  stage: check
+  script:
+    - cargo test --all-features
+
+build:
+  stage: build
+  script:
+    - cargo build --release --all-features
+  artifacts:
+    paths:
+      - target/release/freecamp
+      - target/release/freecamp-gui
