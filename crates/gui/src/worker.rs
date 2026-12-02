@@ -304,7 +304,7 @@ async fn handle_cover(art_id: u64, ev_tx: &tokio::sync::mpsc::UnboundedSender<Ev
             return;
         }
     };
-    let url = freecamp_core::artwork::thumbnail_url(art_id, 300);
+    let url = freecamp_core::artwork::preview_url(art_id);
     let bytes = async {
         let resp = client.get(&url).send().await.ok()?;
         let b = resp.bytes().await.ok()?;

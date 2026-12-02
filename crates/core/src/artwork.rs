@@ -171,18 +171,28 @@ pub fn artwork_url(art_id: u64, size: ArtworkSize) -> String {
     format!("https://f4.bcbits.com/img/a{}{}.jpg", art_id, size.suffix())
 }
 
-/// Build a thumbnail URL at roughly the given pixel size (for the UI preview).
+/// Build the cover **preview** URL for the UI.
 ///
-/// Bandcamp only offers fixed sizes, so we pick the closest.
-pub fn thumbnail_url(art_id: u64, target_px: u32) -> String {
-    let size = if target_px <= 160 {
-        ArtworkSize::Tiny
-    } else if target_px <= 450 {
-        ArtworkSize::Medium
-    } else {
-        ArtworkSize::Large
-    };
-    artwork_url(art_id, size)
+/// Always uses `_2` (~350 px, ready-made JPEG) regardless of the display size;
+/// the GUI resamples it down to 200/250/300 px with fast (GPU bilinear)
+/// filtering. Previews are always JPEG.
+pub fn preview_url(art_id: u64) -> String {
+    artwork_url(art_id, ArtworkSize::Medium)
+}
+
+/// The author **profile / logo** image (original at `_0`, preview `_21`).
+///
+/// Saved in the original format **with the alpha channel preserved** — the
+/// transparency here is meaningful (logos).
+pub fn profile_url(art_id: u64, size: BandcampImageSize) -> String {
+    artwork_url_sized(art_id, size)
+}
+
+/// The **top bar** image (max 975×180, original at `_0`, preview `_100`).
+///
+/// Saved in the original format **with the alpha channel preserved**.
+pub fn bar_url(art_id: u64, size: BandcampImageSize) -> String {
+    artwork_url_sized(art_id, size)
 }
 
 /// The best file name for downloaded artwork, using the detected format.
@@ -238,10 +248,16 @@ mod tests {
     }
 
     #[test]
-    fn thumbnail_picks_size() {
-        assert!(thumbnail_url(1, 100).ends_with("_10.jpg"));
-        assert!(thumbnail_url(1, 300).ends_with("_2.jpg"));
-        assert!(thumbnail_url(1, 600).ends_with("_7.jpg"));
+    fn preview_uses_medium_size() {
+        assert!(preview_url(1).ends_with("_2.jpg"));
+        assert!(preview_url(2565137311).contains("a2565137311_2.jpg"));
+    }
+
+    #[test]
+    fn profile_and_bar_use_sized_tokens() {
+        assert!(profile_url(7, BandcampImageSize::Profile).ends_with("_21.jpg"));
+        assert!(profile_url(7, BandcampImageSize::Original).ends_with("_0.jpg"));
+        assert!(bar_url(7, BandcampImageSize::TopBar).ends_with("_100.jpg"));
     }
 }
 
