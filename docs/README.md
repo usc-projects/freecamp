@@ -13,6 +13,7 @@
 - [Руководство по CLI](guide/cli.md) — консольный интерфейс для агентов.
 - [Версионирование](concept/versioning.md) — схема `MAJOR.MINOR.REVISION.BUILD`.
 - [Архитектура](concept/architecture.md) — слои, потоки, крейты.
+- [Архитектура GUI](concept/gui.md) — egui, разделение потоков, раскладка.
 
 ## Что такое Freecamp
 

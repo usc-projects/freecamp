@@ -52,6 +52,14 @@ All notable changes to Freecamp are documented here. The format follows
 - Artwork: full Bandcamp size-suffix table documented/implemented (profile `_21`,
   top bar `_100`, og:image `_5`, etc.); official upload formats are jpg/gif/png.
 - Authors: concept Peter Sørlvert (USC Code); code Baidu ERNIE-5.5-Flash.
+- GUI (egui) foundation with strict GUI/worker thread separation: links list +
+  Fetch, smart release list (checkboxes, FREE/own-cover icons, filter,
+  select all/none, progress bars), async cover preview (200/250/300 px),
+  tag panel, bottom bar (Path/Pattern/Download·Stop/Settings/About),
+  dark/light theme. Worker owns a tokio runtime; all I/O off the UI thread.
+- Artwork option: strip PNG alpha channel (`png_strip_alpha`, default off) with a
+  configurable background colour; cover URL may omit the extension entirely
+  (`xxx_0` == `xxx_0.ext`).
 
 ### Changed
 - (none yet)

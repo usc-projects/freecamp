@@ -1,142 +1,367 @@
+#![allow(dead_code)]
 //! Freecamp egui desktop interface.
 //!
 //! Architecture: the GUI thread only renders and handles input. All networking,
-//! parsing and downloading happens on background `tokio` tasks; results and
-//! progress arrive over channels and are drained each frame. This keeps the UI
-//! responsive and gives the user full control (Fetch / Download / Stop).
-//!
-//! The interface layout (top-left: URL list + Fetch; bottom-left: log; centre:
-//! smart release list; top-right: cover preview; bottom-right: tag panel; bottom
-//! bar: download path / pattern / Download·Stop / Settings / About) is built out
-//! incrementally. This is the foundation render.
+//! parsing and downloading runs on the worker thread (see [`worker`]); results
+//! arrive as [`worker::Event`]s, drained each frame. This keeps the UI responsive
+//! and gives the user full control (Fetch / Download / Stop).
+
+mod worker;
+
+use std::collections::HashSet;
 
 use eframe::egui;
-use egui::{Color32, RichText};
+use egui::{Align, Color32, Context, Layout, RichText, Sense};
+use worker::{Command, Event, LogLevel, TrackRow, Worker};
 
 fn main() -> eframe::Result<()> {
     tracing_subscriber::fmt::init();
     let opts = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
-            .with_inner_size([1180.0, 760.0])
-            .with_min_inner_size([960.0, 640.0])
-            .with_icon(load_icon()),
+            .with_inner_size([1280.0, 820.0])
+            .with_min_inner_size([1000.0, 680.0]),
         ..Default::default()
     };
     eframe::run_native(
         "Freecamp",
         opts,
-        Box::new(|_cc| Ok(Box::new(FreecampApp::default()))),
+        Box::new(|_cc| Ok(Box::new(FreecampApp::new()))),
     )
 }
 
-/// Load the bundled window icon, if present.
-fn load_icon() -> egui::IconData {
-    // A 1x1 transparent placeholder until real icons are added under assets/.
-    egui::IconData {
-        rgba: vec![0, 0, 0, 0],
-        width: 1,
-        height: 1,
-    }
+/// A discovered album in the smart list.
+#[derive(Default)]
+struct AlbumRow {
+    id: u64,
+    title: String,
+    artist: String,
+    url: String,
+    is_free: bool,
+    art_id: Option<u64>,
+    tracks: Vec<TrackRow>,
+    selected: bool,
+    expanded: bool,
 }
 
-/// A URL entry in the top-left list.
-#[derive(Debug, Clone, Default)]
-struct UrlEntry {
-    text: String,
-}
-
-/// The top-level application state.
+/// The application state.
 struct FreecampApp {
-    urls: Vec<UrlEntry>,
-    log: Vec<String>,
-    pattern: String,
-    download_path: String,
-    cover_size: u32,
+    worker: Worker,
+    events: tokio::sync::mpsc::UnboundedReceiver<Event>,
+    settings: freecamp_core::config::Settings,
+
+    urls: Vec<String>,
+    filter: String,
+
+    albums: Vec<AlbumRow>,
+    standalone_tracks: Vec<(TrackRow, String, bool)>,
+
+    log: Vec<(LogLevel, String)>,
+    selected_log_autoscroll: bool,
+
+    // download state
+    downloading: bool,
+    progress: std::collections::HashMap<String, f32>,
+    done_files: HashSet<String>,
+
+    cover_art_id: Option<u64>,
+    cover_color: Option<egui::ColorImage>,
+    cover_image: Option<egui::TextureHandle>,
+    cover_loading: bool,
+    cover_requested: Option<u64>,
+
     dark: bool,
-    last_fetch: Option<String>,
 }
 
-impl Default for FreecampApp {
-    fn default() -> Self {
+impl FreecampApp {
+    fn new() -> Self {
+        let settings = freecamp_core::config::Settings::default();
+        let dark = matches!(settings.theme, freecamp_core::config::Theme::Dark)
+            || (matches!(settings.theme, freecamp_core::config::Theme::System)
+                && !is_system_light());
+        let (worker, events) = Worker::spawn(settings.clone());
         Self {
+            worker,
+            events,
+            settings,
             urls: Vec::new(),
-            log: vec!["Freecamp foundation — interface under construction.".to_string()],
-            pattern: "%artist%/%album%/%tracknumber% - %title%".to_string(),
-            download_path: String::new(),
-            cover_size: 250,
-            dark: true,
-            last_fetch: None,
+            filter: String::new(),
+            albums: Vec::new(),
+            standalone_tracks: Vec::new(),
+            log: vec![(LogLevel::Info, "Freecamp ready.".to_string())],
+            selected_log_autoscroll: true,
+            downloading: false,
+            progress: Default::default(),
+            done_files: Default::default(),
+            cover_art_id: None,
+            cover_color: None,
+            cover_image: None,
+            cover_loading: false,
+            cover_requested: None,
+            dark,
         }
     }
+
+    fn push_log(&mut self, level: LogLevel, msg: impl Into<String>) {
+        self.log.push((level, msg.into()));
+        if self.log.len() > 500 {
+            let drop = self.log.len() - 500;
+            self.log.drain(0..drop);
+        }
+    }
+
+    fn drain_events(&mut self) {
+        while let Ok(ev) = self.events.try_recv() {
+            match ev {
+                Event::Url { input, kind, notes } => {
+                    self.push_log(LogLevel::Info, format!("{input} -> {kind}"));
+                    for n in notes {
+                        self.push_log(LogLevel::Warn, n);
+                    }
+                }
+                Event::AlbumDiscovered {
+                    id,
+                    title,
+                    artist,
+                    url,
+                    is_free,
+                    tracks,
+                    art_id,
+                } => {
+                    self.push_log(
+                        LogLevel::Info,
+                        format!("album: {title} ({artist}, {} tracks)", tracks.len()),
+                    );
+                    self.albums.push(AlbumRow {
+                        id,
+                        title,
+                        artist,
+                        url,
+                        is_free,
+                        art_id,
+                        tracks,
+                        selected: false,
+                        expanded: false,
+                    });
+                }
+                Event::TrackDiscovered {
+                    id: _id,
+                    title,
+                    artist,
+                    url,
+                    is_free,
+                    art_id,
+                } => {
+                    self.push_log(LogLevel::Info, format!("track: {title} ({artist})"));
+                    let tr = TrackRow {
+                        number: 1,
+                        title: title.clone(),
+                        is_free,
+                        has_free_download: is_free,
+                        is_available: true,
+                        has_own_cover: false,
+                        art_id,
+                        selected: false,
+                    };
+                    self.standalone_tracks.push((tr, url, false));
+                }
+                Event::Log { level, message } => self.push_log(level, message),
+                Event::Progress { name, fraction } => {
+                    self.progress.insert(name, fraction);
+                }
+                Event::FileDone { name } => {
+                    self.done_files.insert(name.clone());
+                    self.progress.insert(name, 1.0);
+                }
+                Event::ReleaseDone { title, files } => {
+                    self.push_log(LogLevel::Info, format!("done: {title} ({files} files)"));
+                }
+                Event::Finished { jobs, files } => {
+                    self.push_log(
+                        LogLevel::Info,
+                        format!("finished: {jobs} job(s), {files} file(s)"),
+                    );
+                    self.downloading = false;
+                }
+                Event::Failed { title, message } => {
+                    self.push_log(LogLevel::Error, format!("failed: {title}: {message}"));
+                }
+                Event::CoverBytes { art_id, bytes } => {
+                    self.cover_loading = false;
+                    if self.cover_art_id == Some(art_id) {
+                        self.cover_color = bytes.as_deref().and_then(decode_cover);
+                    }
+                }
+                Event::FetchDone => {
+                    self.push_log(
+                        LogLevel::Info,
+                        format!(
+                            "fetch complete: {} album(s), {} track(s)",
+                            self.albums.len(),
+                            self.standalone_tracks.len()
+                        ),
+                    );
+                }
+            }
+        }
+    }
+
+    fn start_download(&mut self) {
+        let urls: Vec<String> = self
+            .urls
+            .iter()
+            .filter(|u| !u.trim().is_empty())
+            .cloned()
+            .collect();
+        if urls.is_empty() {
+            self.push_log(LogLevel::Warn, "no urls to download");
+            return;
+        }
+        self.downloading = true;
+        self.progress.clear();
+        self.done_files.clear();
+        self.worker.send(Command::Download {
+            urls,
+            out_dir: self.settings.download_path.clone(),
+            pattern: self.settings.pattern.clone(),
+        });
+    }
+
+    /// Request a cover preview for an art id (loaded by the worker).
+    fn request_cover(&mut self, art_id: u64, _ctx: &Context) {
+        if self.cover_requested == Some(art_id) {
+            return;
+        }
+        self.cover_requested = Some(art_id);
+        self.cover_art_id = Some(art_id);
+        self.cover_loading = true;
+        self.cover_color = None;
+        self.cover_image = None;
+        self.worker.send(Command::Cover { art_id });
+    }
+}
+
+fn is_system_light() -> bool {
+    // Default to dark on headless/unknown.
+    false
 }
 
 impl eframe::App for FreecampApp {
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
-        // Apply theme.
-        if self.dark {
-            ctx.set_visuals(egui::Visuals::dark());
-        } else {
-            ctx.set_visuals(egui::Visuals::light());
-        }
+        self.drain_events();
 
-        // Top panel: title + theme toggle.
+        // Theme.
+        ctx.set_visuals(if self.dark {
+            egui::Visuals::dark()
+        } else {
+            egui::Visuals::light()
+        });
+
+        let accent = Color32::from_rgb(46, 160, 90);
+        let danger = Color32::from_rgb(200, 60, 60);
+
+        // Top bar.
         egui::TopBottomPanel::top("top").show(ctx, |ui| {
             ui.horizontal(|ui| {
                 ui.heading(RichText::new("Freecamp").size(18.0));
-                ui.add_space(ui.available_width() - 120.0);
-                ui.checkbox(&mut self.dark, "Dark");
+                ui.label(
+                    RichText::new(format!("v{}", freecamp_core::VERSION))
+                        .small()
+                        .color(Color32::GRAY),
+                );
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    ui.checkbox(&mut self.dark, "Dark");
+                });
             });
         });
 
-        // Bottom panel: path / pattern / buttons.
+        // Bottom bar.
         egui::TopBottomPanel::bottom("bottom").show(ctx, |ui| {
             ui.add_space(4.0);
             ui.horizontal(|ui| {
                 ui.label("Path:");
-                ui.add(egui::TextEdit::singleline(&mut self.download_path).desired_width(200.0));
+                ui.add(
+                    egui::TextEdit::singleline(&mut self.settings.download_path)
+                        .desired_width(200.0),
+                );
                 if ui.button("📁").clicked() {
                     if let Some(p) = rfd::FileDialog::new().pick_folder() {
-                        self.download_path = p.display().to_string();
+                        self.settings.download_path = p.display().to_string();
                     }
                 }
                 ui.label("Pattern:");
-                ui.add(egui::TextEdit::singleline(&mut self.pattern).desired_width(240.0));
+                ui.add(egui::TextEdit::singleline(&mut self.settings.pattern).desired_width(240.0));
                 ui.add_space(8.0);
-                if ui
-                    .add(egui::Button::new(RichText::new("⬇ Download").strong()).fill(accent()))
+                if self.downloading {
+                    if ui
+                        .add(egui::Button::new(RichText::new("■ Stop").strong()).fill(danger))
+                        .clicked()
+                    {
+                        self.worker.send(Command::Stop);
+                        self.push_log(LogLevel::Warn, "stop requested");
+                    }
+                } else if ui
+                    .add(egui::Button::new(RichText::new("⬇ Download").strong()).fill(accent))
                     .clicked()
                 {
-                    self.log.push("Download pressed (not yet wired).".into());
+                    self.start_download();
                 }
                 if ui.button("⚙ Settings").clicked() {
-                    self.log.push("Settings pressed.".into());
+                    self.push_log(LogLevel::Info, "settings (not yet implemented)");
                 }
                 if ui.button("? About").clicked() {
-                    self.log
-                        .push(format!("Freecamp {}", freecamp_core::VERSION));
+                    self.push_log(
+                        LogLevel::Info,
+                        format!("Freecamp {}", freecamp_core::VERSION),
+                    );
                 }
             });
             ui.add_space(2.0);
         });
 
-        // Left column: URL list + Fetch + log.
+        // Left column: links + Fetch + log.
         egui::SidePanel::left("left")
-            .default_width(300.0)
+            .default_width(320.0)
             .show(ctx, |ui| {
-                ui.label(RichText::new("Links").strong());
+                ui.horizontal(|ui| {
+                    ui.label(RichText::new("Links").strong());
+                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                        if ui
+                            .add_enabled(!self.downloading, egui::Button::new("Fetch releases"))
+                            .clicked()
+                        {
+                            let urls: Vec<String> = self
+                                .urls
+                                .iter()
+                                .filter(|u| !u.trim().is_empty())
+                                .cloned()
+                                .collect();
+                            if !urls.is_empty() {
+                                self.push_log(
+                                    LogLevel::Info,
+                                    format!("fetching {} url(s)", urls.len()),
+                                );
+                                self.worker.send(Command::Fetch { urls });
+                            }
+                        }
+                    });
+                });
                 ui.separator();
-                let avail = ui.available_height() - 120.0;
+                let avail = ui.available_height() - 150.0;
                 egui::ScrollArea::vertical()
                     .max_height(avail.max(80.0))
                     .show(ui, |ui| {
                         let mut to_remove = None;
-                        for (i, e) in self.urls.iter_mut().enumerate() {
+                        for (i, u) in self.urls.iter_mut().enumerate() {
                             ui.horizontal(|ui| {
-                                ui.add(
-                                    egui::TextEdit::singleline(&mut e.text)
+                                ui.add_enabled(
+                                    !self.downloading,
+                                    egui::TextEdit::singleline(u)
                                         .desired_width(ui.available_width() - 24.0),
                                 );
-                                if ui.small_button("✕").clicked() {
+                                if ui
+                                    .add_enabled(!self.downloading, egui::Button::new("✕"))
+                                    .clicked()
+                                {
                                     to_remove = Some(i);
                                 }
                             });
@@ -146,95 +371,304 @@ impl eframe::App for FreecampApp {
                         }
                     });
                 ui.horizontal(|ui| {
-                    if ui.button("➕ Add").clicked() {
-                        self.urls.push(UrlEntry::default());
-                    }
                     if ui
-                        .add(egui::Button::new(RichText::new("Fetch releases").strong()))
+                        .add_enabled(!self.downloading, egui::Button::new("➕ Add"))
                         .clicked()
                     {
-                        self.do_fetch();
+                        self.urls.push(String::new());
                     }
                 });
                 ui.separator();
-                ui.label(RichText::new("Log").strong());
-                egui::ScrollArea::vertical().show(ui, |ui| {
-                    for line in &self.log {
-                        ui.label(
-                            RichText::new(line)
-                                .monospace()
-                                .size(11.0)
-                                .color(Color32::GRAY),
-                        );
-                    }
+                ui.horizontal(|ui| {
+                    ui.label(RichText::new("Log").strong());
+                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                        ui.checkbox(&mut self.selected_log_autoscroll, "auto");
+                    });
                 });
+                egui::ScrollArea::vertical()
+                    .stick_to_bottom(self.selected_log_autoscroll)
+                    .show(ui, |ui| {
+                        for (lvl, msg) in &self.log {
+                            let c = match lvl {
+                                LogLevel::Info => Color32::GRAY,
+                                LogLevel::Warn => Color32::from_rgb(210, 160, 40),
+                                LogLevel::Error => Color32::from_rgb(220, 80, 80),
+                            };
+                            ui.label(RichText::new(msg).monospace().size(11.0).color(c));
+                        }
+                    });
             });
 
-        // Centre: smart release list (placeholder).
+        // Centre: smart release list.
         egui::CentralPanel::default().show(ctx, |ui| {
-            ui.label(RichText::new("Releases").strong());
-            ui.separator();
-            if let Some(msg) = &self.last_fetch {
-                ui.label(msg);
-            } else {
-                ui.label("Paste links on the left and press Fetch.");
-            }
-            ui.add_space(10.0);
-            ui.label("Cover previews, per-track indicators and the tag panel land here as the UI is built out.");
+            self.release_list_ui(ui, accent);
         });
 
-        // Right column: cover + tags (placeholder).
+        // Right column: cover + tags.
         egui::SidePanel::right("right")
-            .default_width(self.cover_size as f32 + 40.0)
+            .default_width(self.settings.cover_size as f32 + 48.0)
             .show(ctx, |ui| {
-                ui.horizontal(|ui| {
-                    ui.label("Cover:");
-                    egui::ComboBox::from_id_salt("cover_size")
-                        .selected_text(format!("{} px", self.cover_size))
-                        .show_ui(ui, |ui| {
-                            for s in [200u32, 250, 300] {
-                                ui.selectable_value(&mut self.cover_size, s, format!("{s} px"));
-                            }
-                        });
-                });
-                ui.add_space(6.0);
-                let (rect, _) = ui.allocate_exact_size(
-                    egui::vec2(self.cover_size as f32, self.cover_size as f32),
-                    egui::Sense::hover(),
-                );
-                ui.painter()
-                    .rect_filled(rect, 4.0, Color32::from_rgb(40, 40, 40));
+                self.cover_ui(ui);
                 ui.separator();
-                ui.label(RichText::new("Tags").strong());
-                for f in [
-                    "Artist",
-                    "Album Artist",
-                    "Album",
-                    "Title",
-                    "Track",
-                    "Year",
-                    "Genre",
-                    "Comment",
-                ] {
-                    ui.label(format!("{f}: —"));
-                }
+                self.tag_ui(ui);
             });
     }
-}
-
-fn accent() -> Color32 {
-    Color32::from_rgb(46, 160, 90)
 }
 
 impl FreecampApp {
-    /// Placeholder fetch: records the action in the log.
-    fn do_fetch(&mut self) {
-        let n = self
-            .urls
-            .iter()
-            .filter(|u| !u.text.trim().is_empty())
-            .count();
-        self.last_fetch = Some(format!("Fetched {n} link(s) (stub)."));
-        self.log.push(format!("Fetch: {n} link(s)."));
+    fn release_list_ui(&mut self, ui: &mut egui::Ui, accent: Color32) {
+        ui.horizontal(|ui| {
+            ui.label(RichText::new("Releases").strong());
+            ui.add_space(8.0);
+            ui.add(
+                egui::TextEdit::singleline(&mut self.filter)
+                    .hint_text("filter by album / artist / track")
+                    .desired_width(220.0),
+            );
+            if ui.button("Clear").clicked() {
+                self.filter.clear();
+            }
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                if ui.button("Select all").clicked() {
+                    for a in &mut self.albums {
+                        a.selected = true;
+                    }
+                    for (_, _, s) in &mut self.standalone_tracks {
+                        *s = true;
+                    }
+                }
+                if ui.button("Select none").clicked() {
+                    for a in &mut self.albums {
+                        a.selected = false;
+                    }
+                    for (_, _, s) in &mut self.standalone_tracks {
+                        *s = false;
+                    }
+                }
+            });
+        });
+        ui.separator();
+
+        let filter = self.filter.to_lowercase();
+        let matches = |s: &str| filter.is_empty() || s.to_lowercase().contains(&filter);
+
+        egui::ScrollArea::vertical().show(ui, |ui| {
+            let mut request_art: Option<u64> = None;
+            let mut any = false;
+            let album_frac: std::collections::HashMap<u64, f32> = self
+                .albums
+                .iter()
+                .map(|a| (a.id, self.progress_for_album(a).unwrap_or(0.0)))
+                .collect();
+
+            for a in &mut self.albums {
+                let album_match = matches(&a.title) || matches(&a.artist);
+                let track_match = a.tracks.iter().any(|t| matches(&t.title));
+                if !album_match && !track_match {
+                    continue;
+                }
+                any = true;
+                let row_selected = a.selected;
+                let icons = album_icons(a);
+                ui.horizontal(|ui| {
+                    ui.add_enabled(
+                        !self.downloading,
+                        egui::Checkbox::without_text(&mut a.selected),
+                    );
+                    let exp = if a.expanded { "▾" } else { "▸" };
+                    if ui
+                        .add_enabled(!self.downloading, egui::Button::new(exp))
+                        .clicked()
+                    {
+                        a.expanded = !a.expanded;
+                    }
+                    ui.label(RichText::new(&a.title).strong());
+                    if a.is_free {
+                        ui.colored_label(accent, "FREE");
+                    }
+                    ui.label(RichText::new(icons).color(Color32::GRAY));
+                    if ui
+                        .add_enabled(!self.downloading, egui::Button::new("🖼"))
+                        .clicked()
+                    {
+                        if let Some(id) = a.art_id {
+                            request_art = Some(id);
+                        }
+                    }
+                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                        if self.downloading {
+                            let f = album_frac.get(&a.id).copied().unwrap_or(0.0);
+                            if f > 0.0 {
+                                progress_bar(ui, f, accent);
+                            }
+                        }
+                    });
+                    let _ = row_selected;
+                });
+                if a.expanded {
+                    for t in &mut a.tracks {
+                        if !album_match && !matches(&t.title) {
+                            continue;
+                        }
+                        ui.horizontal(|ui| {
+                            ui.add_space(18.0);
+                            ui.add_enabled(
+                                !self.downloading && t.is_available,
+                                egui::Checkbox::without_text(&mut t.selected),
+                            );
+                            ui.label(format!("{}. {}", t.number, t.title));
+                            if t.has_free_download {
+                                ui.colored_label(accent, "FREE");
+                            }
+                            if t.has_own_cover {
+                                ui.label("🖼");
+                            }
+                            if !t.is_available {
+                                ui.colored_label(Color32::RED, "N/A");
+                            }
+                        });
+                    }
+                }
+            }
+
+            for (t, url, sel) in &mut self.standalone_tracks {
+                if !matches(&t.title) {
+                    continue;
+                }
+                any = true;
+                ui.horizontal(|ui| {
+                    ui.add_enabled(!self.downloading, egui::Checkbox::without_text(sel));
+                    ui.label(RichText::new(&t.title).strong());
+                    if t.is_free {
+                        ui.colored_label(accent, "FREE");
+                    }
+                    let _ = url;
+                });
+            }
+
+            if !any {
+                ui.label(
+                    RichText::new("Paste links on the left and press Fetch.").color(Color32::GRAY),
+                );
+            }
+
+            if let Some(id) = request_art {
+                self.request_cover(id, ui.ctx());
+            }
+        });
     }
+
+    fn progress_for_album(&self, a: &AlbumRow) -> Option<f32> {
+        // Average of track progress by matching names; simplified.
+        let mut sum = 0.0;
+        let mut n = 0;
+        for (name, f) in &self.progress {
+            if name.contains(&a.title) || a.tracks.iter().any(|t| name.contains(&t.title)) {
+                sum += f;
+                n += 1;
+            }
+        }
+        if n > 0 {
+            Some(sum / n as f32)
+        } else {
+            None
+        }
+    }
+
+    fn cover_ui(&mut self, ui: &mut egui::Ui) {
+        ui.horizontal(|ui| {
+            ui.label(RichText::new("Cover").strong());
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                egui::ComboBox::from_id_salt("cover_size")
+                    .selected_text(format!("{} px", self.settings.cover_size))
+                    .show_ui(ui, |ui| {
+                        for s in [200u32, 250, 300] {
+                            ui.selectable_value(
+                                &mut self.settings.cover_size,
+                                s,
+                                format!("{s} px"),
+                            );
+                        }
+                    });
+            });
+        });
+        ui.add_space(4.0);
+        let size = self.settings.cover_size as f32;
+        let (rect, _) = ui.allocate_exact_size(egui::vec2(size, size), Sense::hover());
+        ui.painter()
+            .rect_filled(rect, 4.0, Color32::from_rgb(40, 40, 40));
+        if self.cover_image.is_none() {
+            if let Some(c) = self.cover_color.clone() {
+                self.cover_image = Some(ui.ctx().load_texture(
+                    "cover",
+                    c,
+                    egui::TextureOptions::LINEAR,
+                ));
+            }
+        }
+        if let Some(tex) = &self.cover_image {
+            ui.painter().image(
+                tex.id(),
+                rect,
+                egui::Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1.0, 1.0)),
+                Color32::WHITE,
+            );
+        } else if self.cover_loading {
+            ui.painter().text(
+                rect.center(),
+                egui::Align2::CENTER_CENTER,
+                "loading…",
+                egui::FontId::proportional(14.0),
+                Color32::GRAY,
+            );
+        }
+    }
+
+    fn tag_ui(&mut self, ui: &mut egui::Ui) {
+        ui.label(RichText::new("Tags").strong());
+        ui.add_space(2.0);
+        let fields = self.settings.tags.field_order.clone();
+        for f in fields.iter().take(12) {
+            ui.horizontal(|ui| {
+                ui.label(format!("{f}:"));
+                ui.label(RichText::new("—").color(Color32::GRAY));
+            });
+        }
+    }
+}
+
+fn album_icons(a: &AlbumRow) -> String {
+    let mut s = String::new();
+    if a.tracks.iter().any(|t| t.has_own_cover) {
+        s.push('🖼');
+    }
+    if a.is_free {
+        s.push('★');
+    }
+    s
+}
+
+fn progress_bar(ui: &mut egui::Ui, fraction: f32, accent: Color32) {
+    let w = 120.0;
+    let (rect, _) = ui.allocate_exact_size(egui::vec2(w, 14.0), Sense::hover());
+    ui.painter()
+        .rect_filled(rect, 3.0, Color32::from_rgb(50, 50, 50));
+    let fill = rect.width() * fraction.clamp(0.0, 1.0);
+    if fill > 0.0 {
+        ui.painter().rect_filled(
+            egui::Rect::from_min_size(rect.min, egui::vec2(fill, rect.height())),
+            3.0,
+            accent,
+        );
+    }
+}
+/// Decode downloaded cover bytes into an egui ColorImage (UI thread).
+fn decode_cover(bytes: &[u8]) -> Option<egui::ColorImage> {
+    let img = image::load_from_memory(bytes).ok()?;
+    let rgba = img.to_rgba8();
+    let (w, h) = rgba.dimensions();
+    Some(egui::ColorImage::from_rgba_unmultiplied(
+        [w as usize, h as usize],
+        &rgba,
+    ))
 }
