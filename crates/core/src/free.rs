@@ -145,15 +145,20 @@ async fn fetch_download_url(
         .map_err(|e| Error::other(format!("download page failed: {e}")))?
         .text()
         .await?;
+    parse_pagedata_url(&html, page_url, format)
+}
+
+/// Parse a download page's HTML (already fetched) for a format's URL.
+fn parse_pagedata_url(html: &str, page_url: &str, format: DownloadFormat) -> Result<String> {
     // If the page is itself the file (no pagedata), return it as-is.
-    match parse_download_page(&html) {
+    match parse_download_page(html) {
         Ok(item) => item
             .url_for(format)
             .map(|s| s.to_string())
             .ok_or_else(|| Error::NotAvailable(format!("format {} not offered", format.key()))),
         Err(_) => {
             // Maybe a statdownload retry page.
-            if let Some(url) = parse_retry_url(&html) {
+            if let Some(url) = parse_retry_url(html) {
                 Ok(url)
             } else {
                 Ok(page_url.to_string())
@@ -251,6 +256,23 @@ pub fn page_to_release(page_html: &str) -> Result<Release> {
     }
 }
 
+/// Resolve a **purchased/collection** download URL from a download page.
+///
+/// The page (e.g. `https://bandcamp.com/download?from=collection&payment_id=...&sig=...&sitem_id=...`)
+/// embeds a `pagedata` blob whose `digital_items[0].downloads` already contains
+/// a direct URL for every format (FLAC, MP3, …) — no "preparing" step needed.
+/// Requires the `identity` cookie for auth.
+pub async fn resolve_collection_download_url(
+    client: &Client,
+    page_url: &str,
+    format: DownloadFormat,
+) -> Result<String> {
+    let resp = client.get(page_url).send().await?;
+    let resp = resp.error_for_status()?;
+    let html = resp.text().await?;
+    parse_pagedata_url(&html, page_url, format)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -276,3 +298,4 @@ mod tests {
         );
     }
 }
+
