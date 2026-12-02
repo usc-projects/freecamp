@@ -40,6 +40,18 @@ All notable changes to Freecamp are documented here. The format follows
 - Artwork URL format corrected to `img/a{art_id}_{size}.jpg` (unpadded id).
 - CLI `download` now performs real end-to-end downloads (verified: a free album
   → 10 tagged MP3s + 3000×3000 cover + info.txt).
+- Per-track free downloads: tracks with `has_free_download` are fetched from
+  their own page (`title_link`) and downloaded at original quality (FLAC) via the
+  direct `freeDownloadPage`; 128k fallback on failure. Verified: a paid album
+  whose tracks are individually free → 16 FLAC tracks + cover + info.txt.
+- Download engine tolerates endpoints that reject HEAD/Range (405) by falling back
+  to a single streaming GET; non-ZIP free downloads are renamed by audio
+  signature (FLAC/WAV/AIFF/MP3).
+- `SharedMailbox` reuses one disposable mailbox across a run (providers with
+  lifetime-extending APIs preferred over GuerillaMail-only).
+- Artwork: full Bandcamp size-suffix table documented/implemented (profile `_21`,
+  top bar `_100`, og:image `_5`, etc.); official upload formats are jpg/gif/png.
+- Authors: concept Peter Sørlvert (USC Code); code Baidu ERNIE-5.5-Flash.
 
 ### Changed
 - (none yet)
