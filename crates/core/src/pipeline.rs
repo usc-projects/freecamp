@@ -24,7 +24,7 @@ use std::sync::Arc;
 use reqwest::Client;
 
 use crate::archive;
-use crate::artwork::{artwork_url, ArtworkSize, ImageFormat};
+use crate::artwork::{self, artwork_url, ArtworkSize, ImageFormat};
 use crate::bandcamp::page::{parse_album_page, AlbumPage};
 use crate::bandcamp::url::{classify_url, UrlKind};
 use crate::config::Settings;
@@ -679,15 +679,23 @@ impl Pipeline {
             .await
             .map_err(|e| Error::io(&tmp, e))?;
         let fmt = ImageFormat::detect(&bytes);
+        // Optionally strip the PNG alpha channel.
+        let bytes = if fmt == ImageFormat::Png && self.opts.settings.artwork.png_strip_alpha {
+            artwork::png_strip_alpha(&bytes, self.opts.settings.artwork.png_alpha_background)
+        } else {
+            bytes
+        };
         let final_path = base.with_extension(fmt.extension().trim_start_matches('.'));
         if let Some(parent) = final_path.parent() {
             tokio::fs::create_dir_all(parent)
                 .await
                 .map_err(|e| Error::io(parent, e))?;
         }
-        tokio::fs::rename(&tmp, &final_path)
+        // Write the (possibly alpha-stripped) bytes to the final path.
+        tokio::fs::write(&final_path, &bytes)
             .await
             .map_err(|e| Error::io(&final_path, e))?;
+        let _ = tokio::fs::remove_file(&tmp).await;
         Ok(final_path)
     }
 

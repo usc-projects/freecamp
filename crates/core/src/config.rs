@@ -131,6 +131,10 @@ pub struct ArtworkSettings {
     pub folder_max_size: u32,
     /// Resize covers embedded in tags (0 = keep original).
     pub tags_max_size: u32,
+    /// Remove the alpha channel from PNG covers (flatten onto a background).
+    pub png_strip_alpha: bool,
+    /// Background colour used when flattening PNG alpha (RGB).
+    pub png_alpha_background: [u8; 3],
 }
 
 impl Default for ArtworkSettings {
@@ -142,6 +146,8 @@ impl Default for ArtworkSettings {
             save_extra_artwork: false,
             folder_max_size: 0,
             tags_max_size: 0,
+            png_strip_alpha: false,
+            png_alpha_background: [255, 255, 255],
         }
     }
 }

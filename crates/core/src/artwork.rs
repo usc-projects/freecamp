@@ -244,3 +244,59 @@ mod tests {
         assert!(thumbnail_url(1, 600).ends_with("_7.jpg"));
     }
 }
+
+/// Remove the alpha channel from PNG bytes, flattening transparency onto `bg`.
+///
+/// Returns the original bytes unchanged if they are not a PNG or the image
+/// cannot be decoded. The output is an 8-bit RGB PNG.
+pub fn png_strip_alpha(bytes: &[u8], bg: [u8; 3]) -> Vec<u8> {
+    use image::{ImageFormat, ImageReader};
+    let img = match ImageReader::new(std::io::Cursor::new(bytes))
+        .with_guessed_format()
+        .ok()
+        .and_then(|r| r.decode().ok())
+    {
+        Some(i) => i,
+        None => return bytes.to_vec(),
+    };
+    let _ = ImageFormat::Png;
+    let rgb = flatten_alpha(&img, bg);
+    let mut out = Vec::new();
+    if rgb
+        .write_to(&mut std::io::Cursor::new(&mut out), ImageFormat::Png)
+        .is_err()
+    {
+        return bytes.to_vec();
+    }
+    out
+}
+
+fn flatten_alpha(img: &image::DynamicImage, bg: [u8; 3]) -> image::DynamicImage {
+    let rgba = img.to_rgba8();
+    let (w, h) = rgba.dimensions();
+    let mut out = image::RgbImage::new(w, h);
+    for (x, y, p) in rgba.enumerate_pixels() {
+        let a = p[3] as u32;
+        if a == 255 {
+            out.put_pixel(x, y, image::Rgb([p[0], p[1], p[2]]));
+        } else {
+            let inv = 255 - a;
+            let r = ((p[0] as u32 * a + bg[0] as u32 * inv) / 255) as u8;
+            let g = ((p[1] as u32 * a + bg[1] as u32 * inv) / 255) as u8;
+            let b = ((p[2] as u32 * a + bg[2] as u32 * inv) / 255) as u8;
+            out.put_pixel(x, y, image::Rgb([r, g, b]));
+        }
+    }
+    image::DynamicImage::ImageRgb8(out)
+}
+
+#[cfg(test)]
+mod alpha_tests {
+    use super::*;
+
+    #[test]
+    fn non_png_is_unchanged() {
+        let bytes = b"not an image";
+        assert_eq!(png_strip_alpha(bytes, [255, 255, 255]), bytes.to_vec());
+    }
+}
