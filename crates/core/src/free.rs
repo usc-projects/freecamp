@@ -24,7 +24,7 @@ use crate::mail::{MailProvider, Message};
 use crate::model::Release;
 
 /// Regex-free extraction of the first `<a href="...">` from an email body.
-fn first_link(body: &str) -> Option<String> {
+pub fn first_link(body: &str) -> Option<String> {
     const KEY: &str = "href=\"";
     let start = body.find(KEY)? + KEY.len();
     let rest = &body[start..];
@@ -62,7 +62,7 @@ impl Default for FreeOptions {
 pub async fn resolve_free_download_url(
     client: &Client,
     page_html: &str,
-    provider: &dyn MailProvider,
+    provider: Option<&dyn MailProvider>,
     opts: &FreeOptions,
 ) -> Result<String> {
     let page = parse_album_page(page_html)?;
@@ -81,6 +81,9 @@ pub async fn resolve_free_download_url(
         )));
     }
 
+    let provider = provider.ok_or_else(|| {
+        Error::NoMailProvider("email-required download but no mail provider available".into())
+    })?;
     let address = provider.create_address().await?;
     let email_url = join_url(&page.url, "/email_download");
     let resp = client
@@ -159,7 +162,7 @@ async fn fetch_download_url(
     }
 }
 
-fn join_url(base: &str, path: &str) -> String {
+pub fn join_url(base: &str, path: &str) -> String {
     if path.starts_with("http") {
         return path.to_string();
     }
@@ -187,7 +190,7 @@ pub async fn download_free(
     opts: &FreeOptions,
     cancel: &CancelFlag,
 ) -> Result<ArcProgress> {
-    let url = resolve_free_download_url(client, page_html, provider, opts).await?;
+    let url = resolve_free_download_url(client, page_html, Some(provider), opts).await?;
     let p = download_file(client, &url, dest, &opts.download, cancel).await?;
     Ok(ArcProgress(p))
 }
@@ -222,6 +225,8 @@ pub fn page_to_release(page_html: &str) -> Result<Release> {
                 lyrics: None,
                 license: page.license.clone(),
                 is_free: page.is_free,
+                has_free_download: page.free_download_page.is_some(),
+                title_link: None,
                 is_available: page.has_audio,
                 album_title: None,
                 artist: Some(page.artist.clone()),

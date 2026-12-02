@@ -32,6 +32,12 @@ pub struct RawTrack {
     pub art_id: Option<u64>,
     pub lyrics: Option<String>,
     pub quality: Quality,
+    /// The track's own page path (e.g. `/track/soul-of-the-sea`), if any.
+    pub title_link: Option<String>,
+    /// Whether this track is individually downloadable for free.
+    pub has_free_download: bool,
+    /// Whether the track is downloadable at all.
+    pub is_downloadable: bool,
 }
 
 /// The parsed album/track page.
@@ -328,6 +334,15 @@ pub fn parse_album_page(html: &str) -> Result<AlbumPage> {
             let track_art = t.get("art_id").and_then(|v| v.as_u64());
             let lyrics = get_str(t, "lyrics");
             let quality = parse_quality_from_track(t);
+            let title_link = get_str(t, "title_link");
+            let has_free_download = t
+                .get("has_free_download")
+                .and_then(|v| v.as_bool())
+                .unwrap_or(false);
+            let is_downloadable = t
+                .get("is_downloadable")
+                .and_then(|v| v.as_bool())
+                .unwrap_or(stream_url.is_some());
             tracks.push(RawTrack {
                 number,
                 title: get_str(t, "title").unwrap_or_default(),
@@ -336,6 +351,9 @@ pub fn parse_album_page(html: &str) -> Result<AlbumPage> {
                 art_id: track_art,
                 lyrics,
                 quality,
+                title_link,
+                has_free_download,
+                is_downloadable,
             });
         }
     }
@@ -385,7 +403,9 @@ impl AlbumPage {
                     lyrics: rt.lyrics.clone(),
                     license: None,
                     is_free: self.is_free,
-                    is_available: rt.stream_url.is_some(),
+                    has_free_download: rt.has_free_download,
+                    title_link: rt.title_link.clone(),
+                    is_available: rt.is_downloadable,
                     album_title: Some(self.title.clone()),
                     artist: Some(self.artist.clone()),
                     extra: Default::default(),

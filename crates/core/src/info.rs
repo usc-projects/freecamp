@@ -112,6 +112,8 @@ mod tests {
                 lyrics: Some("la la".into()),
                 license: None,
                 is_free: true,
+                has_free_download: false,
+                title_link: None,
                 is_available: true,
                 album_title: None,
                 artist: None,
