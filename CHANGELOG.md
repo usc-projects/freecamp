@@ -52,6 +52,14 @@ All notable changes to Freecamp are documented here. The format follows
 - Artwork: full Bandcamp size-suffix table documented/implemented (profile `_21`,
   top bar `_100`, og:image `_5`, etc.); official upload formats are jpg/gif/png.
 - Authors: concept Peter Sørlvert (USC Code); code Baidu ERNIE-5.5-Flash.
+- Auth: **identity-only** (empirically the only required cookie for collection
+  access). No cookies.txt is copied; the identity value is kept in an encrypted
+  store (`auth.dat`, AES-256-GCM). Best-effort credential `login()` (Bandcamp
+  often captcha-challenges automated logins).
+- Collection download: `resolve_collection_download_url()` parses the download
+  page's `pagedata` (`digital_items[].downloads`, all formats incl. FLAC) — the
+  `from=collection` page needs no "preparing" step. Verified end-to-end with
+  identity-only (FLAC ZIP, 206).
 - GUI (egui) foundation with strict GUI/worker thread separation: links list +
   Fetch, smart release list (checkboxes, FREE/own-cover icons, filter,
   select all/none, progress bars), async cover preview (200/250/300 px),

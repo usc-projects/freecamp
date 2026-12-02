@@ -76,10 +76,9 @@ fn default_headers(ua: &str) -> HeaderMap {
     h
 }
 
-/// Load a Netscape cookie file into a `reqwest` cookie jar.
-fn load_cookie_jar(path: &std::path::Path) -> Result<reqwest::cookie::Jar> {
+/// Load a Netscape cookie file into the given `reqwest` cookie jar.
+fn add_cookie_file(jar: &reqwest::cookie::Jar, path: &std::path::Path) -> Result<()> {
     let text = std::fs::read_to_string(path).map_err(|e| crate::error::Error::io(path, e))?;
-    let jar = reqwest::cookie::Jar::default();
     for line in text.lines() {
         let line = line.trim();
         if line.is_empty() || line.starts_with('#') {
@@ -100,7 +99,7 @@ fn load_cookie_jar(path: &std::path::Path) -> Result<reqwest::cookie::Jar> {
             jar.add_cookie_str(&cookie, &url);
         }
     }
-    Ok(jar)
+    Ok(())
 }
 
 /// Build a shared HTTP client from the given options.
@@ -119,18 +118,25 @@ pub fn build_client(opts: &ClientOptions) -> Result<Client> {
         builder = builder.proxy(p);
     }
 
-    // Cookie support: either a file or an identity cookie (or both).
+    // Cookie support: a cookie file, an identity cookie, or both. The identity
+    // cookie is the only one Bandcamp needs for collection access.
+    let jar = reqwest::cookie::Jar::default();
     let mut has_cookies = false;
     if let Some(path) = &opts.cookie_file {
-        let jar = load_cookie_jar(path)?;
-        builder = builder.cookie_provider(std::sync::Arc::new(jar));
+        add_cookie_file(&jar, path)?;
         has_cookies = true;
     }
-    if opts.identity.is_some() {
-        // An identity cookie needs a jar too; create an empty one if none yet.
-        if !has_cookies {
-            builder = builder.cookie_store(true);
+    if let Some(identity) = &opts.identity {
+        if !identity.is_empty() {
+            let cookie = format!("identity={identity}; Domain=.bandcamp.com; Path=/");
+            if let Ok(url) = "https://bandcamp.com/".parse() {
+                jar.add_cookie_str(&cookie, &url);
+            }
+            has_cookies = true;
         }
+    }
+    if has_cookies {
+        builder = builder.cookie_provider(std::sync::Arc::new(jar));
     }
 
     let client = builder

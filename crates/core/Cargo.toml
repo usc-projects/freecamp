@@ -25,6 +25,8 @@ url.workspace = true
 parking_lot.workspace = true
 directories.workspace = true
 rand.workspace = true
+sha2.workspace = true
+aes-gcm.workspace = true
 zip.workspace = true
 
 [dev-dependencies]

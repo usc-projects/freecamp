@@ -162,14 +162,17 @@ async fn run_worker(
 static STOP: AtomicBool = AtomicBool::new(false);
 
 fn make_client(settings: &Settings) -> freecamp_core::Result<reqwest::Client> {
+    // Identity is the only cookie needed; load it from the encrypted store.
+    let exe_dir = std::env::current_exe()
+        .ok()
+        .and_then(|p| p.parent().map(|p| p.to_path_buf()))
+        .unwrap_or_else(|| std::path::PathBuf::from("."));
+    let identity = freecamp_core::auth::load_identity(&exe_dir);
     let opts = ClientOptions {
-        cookie_file: if settings.cookies_file.is_empty() {
-            None
-        } else {
-            Some(std::path::PathBuf::from(&settings.cookies_file))
-        },
+        identity,
         ..Default::default()
     };
+    let _ = settings;
     build_client(&opts)
 }
 
