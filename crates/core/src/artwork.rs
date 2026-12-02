@@ -101,6 +101,67 @@ impl ArtworkSize {
     }
 }
 
+/// The full set of Bandcamp image size suffixes Freecamp knows about.
+///
+/// Only `Original` (`_0`) is downloaded for covers; the rest are documented so
+/// the UI can request previews and so profile/bar art can be saved by option.
+/// Sizes are approximate and chosen by Bandcamp per context.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum BandcampImageSize {
+    /// `_10` — enlarged cover, up to ~1200 px on the long side.
+    Enlarged,
+    /// `_2` — 350 px album-page preview (also home blocks).
+    PagePreview,
+    /// `_7` — 120 px sidebar list preview.
+    SidebarPreview,
+    /// `_21` — author profile image preview (original at `_0`).
+    Profile,
+    /// `_100` — top bar, max 975×180 (original at `_0`).
+    TopBar,
+    /// `_33` — footer preview, 136 px.
+    Footer,
+    /// `1x1_120` — footer album recommendations, 120 px.
+    Reco120,
+    /// `_36` — product preview, 400×300.
+    Product400,
+    /// `_37` — product thumbnail, 168×126.
+    Product168,
+    /// `_16` — collection release preview, 700 px.
+    Collection700,
+    /// `_5` — og:image, 610 px.
+    OgImage,
+    /// `_3` — shortcut icon, 100 px.
+    ShortcutIcon,
+    /// `_0` — original (full quality).
+    Original,
+}
+
+impl BandcampImageSize {
+    /// The URL size token (includes the leading `_`, except `1x1_120`).
+    pub fn token(self) -> &'static str {
+        match self {
+            BandcampImageSize::Enlarged => "_10",
+            BandcampImageSize::PagePreview => "_2",
+            BandcampImageSize::SidebarPreview => "_7",
+            BandcampImageSize::Profile => "_21",
+            BandcampImageSize::TopBar => "_100",
+            BandcampImageSize::Footer => "_33",
+            BandcampImageSize::Reco120 => "1x1_120",
+            BandcampImageSize::Product400 => "_36",
+            BandcampImageSize::Product168 => "_37",
+            BandcampImageSize::Collection700 => "_16",
+            BandcampImageSize::OgImage => "_5",
+            BandcampImageSize::ShortcutIcon => "_3",
+            BandcampImageSize::Original => "_0",
+        }
+    }
+}
+
+/// Build an artwork URL for an arbitrary Bandcamp image size token.
+pub fn artwork_url_sized(art_id: u64, size: BandcampImageSize) -> String {
+    format!("https://f4.bcbits.com/img/a{}{}.jpg", art_id, size.token())
+}
+
 /// Build the artwork URL for an art id and size.
 ///
 /// Bandcamp's real format is `https://f4.bcbits.com/img/a{art_id}_{size}.jpg`

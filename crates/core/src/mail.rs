@@ -13,7 +13,8 @@
 //! * [`OneSecMailProvider`] — 1secmail (best-effort).
 //!
 //! The [`pick_available`] helper probes providers in order and returns the first
-//! reachable one.
+//! reachable one. [`SharedMailbox`] reuses a single mailbox across many downloads
+//! while it stays alive (some providers allow extending its lifetime via API).
 
 use async_trait::async_trait;
 use reqwest::Client;
@@ -44,9 +45,6 @@ pub trait MailProvider: Send + Sync {
     /// Quick reachability check.
     async fn is_available(&self) -> bool;
 }
-
-// `async_trait` is provided by the `async-trait` crate re-exported below.
-// (Kept as a direct dependency to keep the trait object-safe.)
 
 /// Probe providers in order, returning the index of the first available one.
 pub async fn pick_available(providers: &[Box<dyn MailProvider>]) -> Result<usize> {
@@ -393,6 +391,62 @@ impl MailProvider for OneSecMailProvider {
             .await
             .map(|r| r.status().is_success())
             .unwrap_or(false)
+    }
+}
+
+/// A shared, lazily-initialised mailbox that reuses one provider/address across
+/// many downloads while it stays alive.
+///
+/// Some providers let you extend a mailbox's lifetime via their API; Freecamp
+/// keeps using the same address until it stops working, then picks a new one.
+#[derive(Clone)]
+pub struct SharedMailbox {
+    inner: std::sync::Arc<parking_lot::Mutex<Option<std::sync::Arc<dyn MailProvider>>>>,
+    address: std::sync::Arc<parking_lot::Mutex<Option<String>>>,
+    order: std::sync::Arc<Vec<String>>,
+    client: Client,
+}
+
+impl SharedMailbox {
+    pub fn new(client: Client, order: Vec<String>) -> Self {
+        Self {
+            inner: std::sync::Arc::new(parking_lot::Mutex::new(None)),
+            address: std::sync::Arc::new(parking_lot::Mutex::new(None)),
+            order: std::sync::Arc::new(order),
+            client,
+        }
+    }
+
+    /// Return the current address, creating a mailbox on first use.
+    pub async fn address(&self) -> Result<String> {
+        if let Some(a) = self.address.lock().clone() {
+            return Ok(a);
+        }
+        let mut providers = default_providers(self.client.clone(), &self.order);
+        let idx = pick_available(&providers).await?;
+        let addr = providers[idx].create_address().await?;
+        *self.inner.lock() = Some(std::sync::Arc::from(providers.remove(idx)));
+        *self.address.lock() = Some(addr.clone());
+        Ok(addr)
+    }
+
+    /// Fetch message headers using the cached provider.
+    pub async fn messages(&self) -> Result<Vec<Message>> {
+        let _ = self.address().await?;
+        let p = self.inner.lock().clone();
+        match p {
+            Some(p) => p.messages().await,
+            None => Err(Error::NoMailProvider("mailbox not initialised".into())),
+        }
+    }
+
+    /// Fetch a full message by id using the cached provider.
+    pub async fn fetch_message(&self, id: &str) -> Result<Message> {
+        let p = self.inner.lock().clone();
+        match p {
+            Some(p) => p.fetch_message(id).await,
+            None => Err(Error::NoMailProvider("mailbox not initialised".into())),
+        }
     }
 }
 

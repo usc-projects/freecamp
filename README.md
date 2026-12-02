@@ -92,6 +92,11 @@ freecamp --json fetch <url>      # machine-readable output
 Freecamp is free software, licensed under the **GNU General Public License v3.0
 or later**. See [`LICENSE`](LICENSE).
 
+## Authors
+
+- **Concept** — Peter Sølvert, USC Code.
+- **Code** — Baidu ERNIE-5.5-Flash.
+
 ## Trademarks
 
 Bandcamp is a trademark of its respective owner. Freecamp is an independent

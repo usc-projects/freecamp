@@ -32,9 +32,9 @@ use crate::download::{
     download_file, load_resume, save_resume, CancelFlag, DownloadOptions, FileProgress,
 };
 use crate::error::{Error, Result};
-use crate::free::{resolve_free_download_url, FreeOptions};
+use crate::free::{self, resolve_free_download_url, FreeOptions};
 use crate::info;
-use crate::mail::{self, MailProvider};
+use crate::mail;
 use crate::model::{Album, Release, Track};
 use crate::pattern::{self, Context};
 use crate::tags::{self, TagData};
@@ -161,15 +161,19 @@ pub struct Pipeline {
     opts: Arc<RunOptions>,
     cancel: Arc<CancelFlag>,
     reporter: Arc<dyn ProgressReporter>,
+    mailbox: mail::SharedMailbox,
 }
 
 impl Pipeline {
     pub fn new(client: Client, opts: RunOptions, reporter: Arc<dyn ProgressReporter>) -> Self {
+        let mailbox =
+            mail::SharedMailbox::new(client.clone(), opts.settings.free.mail_providers.clone());
         Self {
             client,
             opts: Arc::new(opts),
             cancel: Arc::new(CancelFlag::new()),
             reporter,
+            mailbox,
         }
     }
 
@@ -374,7 +378,7 @@ impl Pipeline {
             let dest = dir.join(format!("{}.zip", safe(&album.title)));
             match self.download_free_to(album.url.as_str(), &dest).await {
                 Ok(files) => {
-                    written += files;
+                    written += files.len();
                     return Ok(written);
                 }
                 Err(e) => {
@@ -386,7 +390,7 @@ impl Pipeline {
             }
         }
 
-        // Non-free (or free fallback): download each track's 128k stream concurrently.
+        // Per-track: free download if the track is individually free, else 128k stream.
         let max_tracks = self.opts.settings.download.max_connections_per_file.max(1);
         let sem = Arc::new(tokio::sync::Semaphore::new(max_tracks));
         let mut handles = Vec::new();
@@ -394,7 +398,7 @@ impl Pipeline {
             if self.cancel.is_cancelled() {
                 break;
             }
-            if track.stream_url.is_empty() {
+            if track.stream_url.is_empty() && !track.has_free_download {
                 self.log(
                     LogLevel::Warn,
                     format!("track has no audio: {}", track.title),
@@ -413,7 +417,7 @@ impl Pipeline {
             let done = done.clone();
             handles.push(tokio::spawn(async move {
                 let _permit = permit;
-                this.download_track_stream(&t, &a, &d, &done).await
+                this.download_track(&t, &a, &d, &done).await
             }));
         }
         for h in handles {
@@ -437,43 +441,96 @@ impl Pipeline {
             .await
             .map_err(|e| Error::io(&dir, e))?;
         let album = standalone_album(track);
-        let mut written = 0;
-        if album.is_free {
-            let dest = dir.join(format!("{}.zip", safe(&track.title)));
-            if let Ok(files) = self.download_free_to(&album.url, &dest).await {
-                return Ok(files);
-            }
-        }
-        if self
-            .download_track_stream(track, &album, &dir, done)
-            .await?
-        {
-            written += 1;
-        }
-        Ok(written)
+        let ok = self.download_track(track, &album, &dir, done).await?;
+        Ok(ok as usize)
     }
 
-    /// Download a free release (album or track) as a ZIP and unpack it.
-    async fn download_free_to(&self, page_url: &str, dest: &Path) -> Result<usize> {
+    /// Download a free release (album or track) as a ZIP (or plain file) and
+    /// unpack if needed. Reuses one shared mailbox across the whole run.
+    async fn download_free_to(&self, page_url: &str, dest: &Path) -> Result<Vec<PathBuf>> {
         self.reporter.report(Progress::Resolving {
             title: page_url.to_string(),
         });
-        let providers = self.providers();
-        let idx = mail::pick_available(&providers).await?;
-        let provider = providers[idx].as_ref();
 
         let resp = self.client.get(page_url).send().await?;
         let resp = resp.error_for_status()?;
         let html = resp.text().await?;
-        let url = resolve_free_download_url(&self.client, &html, provider, &self.opts.free).await?;
 
+        // No email needed: resolve the direct freeDownloadPage.
+        let page = crate::bandcamp::page::parse_album_page(&html)?;
+        if page.free_download_page.is_some() {
+            let url = resolve_free_download_url(&self.client, &html, None, &self.opts.free).await?;
+            return self.finish_free_download(&url, dest).await;
+        }
+
+        // Email-required: use the shared mailbox (reused while alive).
+        let address = self.mailbox.address().await?;
+        let email_url = free::join_url(&page.url, "/email_download");
+        let resp = self
+            .client
+            .post(&email_url)
+            .form(&[
+                ("encoding_name", "none"),
+                ("item_id", page.id.to_string().as_str()),
+                ("item_type", page.release_kind.as_str()),
+                ("address", address.as_str()),
+                ("country", self.opts.free.country.as_str()),
+                ("postcode", self.opts.free.postcode.as_str()),
+            ])
+            .send()
+            .await?
+            .error_for_status()
+            .map_err(|e| Error::other(format!("email_download failed: {e}")))?;
+        let v: serde_json::Value = resp.json().await?;
+        if v.get("ok").and_then(|b| b.as_bool()) != Some(true) {
+            return Err(Error::protocol(format!("email_download not ok: {v}")));
+        }
+
+        // Poll the shared mailbox for the Bandcamp download link.
+        let deadline = tokio::time::Instant::now() + self.opts.free.email_timeout;
+        loop {
+            if tokio::time::Instant::now() > deadline {
+                return Err(Error::Mail {
+                    provider: "shared".into(),
+                    message: "timed out waiting for Bandcamp email".into(),
+                });
+            }
+            for m in self.mailbox.messages().await? {
+                if m.sender.contains("bandcamp.com")
+                    && m.subject.to_lowercase().contains("download")
+                {
+                    let full = self.mailbox.fetch_message(&m.id).await.unwrap_or(m);
+                    if let Some(link) = free::first_link(&full.body) {
+                        return self.finish_free_download(&link, dest).await;
+                    }
+                }
+            }
+            tokio::time::sleep(self.opts.free.poll_interval).await;
+        }
+    }
+
+    async fn finish_free_download(&self, url: &str, dest: &Path) -> Result<Vec<PathBuf>> {
         self.reporter.report(Progress::Downloading {
             name: dest.display().to_string(),
         });
         let opts = self.download_opts(4);
-        download_file(&self.client, &url, dest, &opts, &self.cancel).await?;
+        download_file(&self.client, url, dest, &opts, &self.cancel).await?;
 
-        // Unpack.
+        // Unpack only if it is actually a ZIP (signature `PK\x03\x04`);
+        // otherwise keep the downloaded file as-is.
+        let is_zip = tokio::fs::read(dest)
+            .await
+            .map(|b| b.len() >= 4 && &b[0..4] == b"PK\x03\x04")
+            .unwrap_or(false);
+        if !is_zip {
+            // A plain audio file: rename to a sensible extension by signature.
+            let final_path = rename_audio(dest)?;
+            self.reporter.report(Progress::Done {
+                name: final_path.display().to_string(),
+            });
+            return Ok(vec![final_path]);
+        }
+
         let out_dir = dest.parent().unwrap_or(Path::new("."));
         let files = archive::unpack(dest, out_dir)?;
         let _ = tokio::fs::remove_file(dest).await;
@@ -482,7 +539,61 @@ impl Pipeline {
                 name: f.display().to_string(),
             });
         }
-        Ok(files.len())
+        Ok(files)
+    }
+
+    /// Download a track: prefer the per-track free download when available,
+    /// otherwise the 128k stream.
+    async fn download_track(
+        &self,
+        track: &Track,
+        album: &Album,
+        dir: &Path,
+        done: &Arc<HashSet<String>>,
+    ) -> Result<bool> {
+        if track.has_free_download {
+            let page_url = self.track_page_url(track, album);
+            let dest = dir.join(safe(&track.title));
+            match self.download_free_to(&page_url, &dest).await {
+                Ok(files) => {
+                    // Tag the unpacked audio files.
+                    for f in &files {
+                        if self.opts.settings.tags.modify_tags {
+                            let data = self.tag_data(track, album);
+                            if let Err(e) = tags::write_tags(f, &data) {
+                                self.log(LogLevel::Warn, format!("tag {}: {e}", f.display()));
+                            }
+                        }
+                    }
+                    return Ok(true);
+                }
+                Err(e) => {
+                    self.log(
+                        LogLevel::Warn,
+                        format!("free track download failed ({e}); using 128k stream"),
+                    );
+                }
+            }
+        }
+        self.download_track_stream(track, album, dir, done).await
+    }
+
+    /// Resolve a track's own page URL (absolute).
+    fn track_page_url(&self, track: &Track, album: &Album) -> String {
+        if let Some(link) = &track.title_link {
+            if link.starts_with("http") {
+                return link.clone();
+            }
+            // Resolve against the album URL's origin.
+            if let Ok(base) = url::Url::parse(&album.url) {
+                if let Ok(joined) = base.join(link) {
+                    return joined.to_string();
+                }
+            }
+            return link.clone();
+        }
+        // Fall back to the album page (some tracks share it).
+        album.url.clone()
     }
 
     /// Download a single track's 128k stream, then tag + per-track artwork.
@@ -545,10 +656,6 @@ impl Pipeline {
             resume: self.opts.settings.download.resume,
             delete_incomplete_on_failure: self.opts.settings.download.delete_incomplete_on_failure,
         }
-    }
-
-    fn providers(&self) -> Vec<Box<dyn MailProvider>> {
-        mail::default_providers(self.client.clone(), &self.opts.settings.free.mail_providers)
     }
 
     async fn download_artwork(
@@ -723,6 +830,28 @@ fn safe(s: &str) -> String {
         .to_string()
 }
 
+/// Rename a downloaded audio file to a sensible extension based on its bytes.
+fn rename_audio(path: &Path) -> Result<PathBuf> {
+    let bytes = std::fs::read(path).map_err(|e| Error::io(path, e))?;
+    let ext = if bytes.len() >= 4 && &bytes[0..4] == b"fLaC" {
+        "flac"
+    } else if bytes.len() >= 4 && (&bytes[0..4] == b"RIFF" || &bytes[0..4] == b"FORM") {
+        if bytes.len() >= 12 && &bytes[8..12] == b"WAVE" {
+            "wav"
+        } else {
+            "aiff"
+        }
+    } else {
+        // ID3 tag, MPEG frame sync, or unknown: treat as MP3.
+        "mp3"
+    };
+    let final_path = path.with_extension(ext);
+    if final_path != path {
+        std::fs::rename(path, &final_path).map_err(|e| Error::io(&final_path, e))?;
+    }
+    Ok(final_path)
+}
+
 /// Summary of a run.
 #[derive(Debug, Clone, Default)]
 pub struct RunSummary {
@@ -753,6 +882,8 @@ mod tests {
             lyrics: None,
             license: None,
             is_free: false,
+            has_free_download: false,
+            title_link: None,
             is_available: true,
             album_title: None,
             artist: Some("A".into()),

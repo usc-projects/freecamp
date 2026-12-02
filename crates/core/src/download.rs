@@ -181,7 +181,9 @@ pub async fn download_file(
     }
 
     let progress = FileProgress::new(dest);
-    let (total, accept_ranges) = probe(client, url).await?;
+    // Probe is best-effort: some download endpoints reject HEAD (405). If the
+    // probe fails, fall back to a single streaming GET with unknown size.
+    let (total, accept_ranges) = probe(client, url).await.unwrap_or((0, false));
     progress.total.store(total, Ordering::Relaxed);
 
     // Determine how many bytes we already have (resume).
@@ -238,14 +240,18 @@ pub async fn download_file(
                 .map_err(|e| Error::other(format!("sector task join: {e}")))??;
         }
     } else {
-        // Single streaming download from `have`.
-        let resp = client
-            .get(url)
-            .header(
+        // Single streaming download from `have`. Only send a Range header when
+        // we actually have bytes to resume from (some servers reject Range on
+        // a fresh request).
+        let mut req = client.get(url);
+        if have > 0 {
+            req = req.header(
                 RANGE,
                 HeaderValue::from_str(&format!("bytes={have}-"))
                     .map_err(|e| Error::other(e.to_string()))?,
-            )
+            );
+        }
+        let resp = req
             .send()
             .await?
             .error_for_status()

@@ -198,6 +198,10 @@ pub struct Track {
     pub license: Option<License>,
     /// Whether the track is downloadable for free (name-your-price / free).
     pub is_free: bool,
+    /// Whether this track is individually free-downloadable (per-track free).
+    pub has_free_download: bool,
+    /// The track's own page path (e.g. `/track/soul-of-the-sea`), if any.
+    pub title_link: Option<String>,
     /// Whether the track is currently streamable/downloadable at all.
     pub is_available: bool,
     /// The album title this track belongs to, if known.
