@@ -273,6 +273,69 @@ pub async fn resolve_collection_download_url(
     parse_pagedata_url(&html, page_url, format)
 }
 
+/// Wait until a download URL is actually ready to serve.
+//
+// The collection download page shows "Preparing" (`downloadReady=false`) until
+// the server has prepared the file; only then does it reveal the download link.
+// A human cannot click the link before it appears, so Freecamp waits too: it
+// polls the URL with a 1-byte range request until the server answers 200/206
+// (or 416), with an optional initial "human-like" delay so we never rush.
+pub async fn wait_ready(
+    client: &Client,
+    url: &str,
+    initial_delay: Duration,
+    timeout: Duration,
+    poll: Duration,
+) -> Result<()> {
+    if !initial_delay.is_zero() {
+        tokio::time::sleep(initial_delay).await;
+    }
+    let deadline = tokio::time::Instant::now() + timeout;
+    loop {
+        if let Ok(r) = client
+            .get(url)
+            .header(reqwest::header::RANGE, "bytes=0-0")
+            .send()
+            .await
+        {
+            let st = r.status();
+            if st == reqwest::StatusCode::OK
+                || st == reqwest::StatusCode::PARTIAL_CONTENT
+                || st == reqwest::StatusCode::RANGE_NOT_SATISFIABLE
+            {
+                return Ok(());
+            }
+        }
+        if tokio::time::Instant::now() > deadline {
+            return Err(Error::other(
+                "download not ready (timeout waiting for Preparing)",
+            ));
+        }
+        tokio::time::sleep(poll).await;
+    }
+}
+
+/// Resolve a collection download URL **and** wait until it is ready.
+///
+/// Combines [`resolve_collection_download_url`] with [`wait_ready`]: a short
+/// human-like delay, then poll until the server serves the file.
+pub async fn prepare_collection_download(
+    client: &Client,
+    page_url: &str,
+    format: DownloadFormat,
+) -> Result<String> {
+    let url = resolve_collection_download_url(client, page_url, format).await?;
+    wait_ready(
+        client,
+        &url,
+        Duration::from_millis(1500),
+        Duration::from_secs(120),
+        Duration::from_millis(1000),
+    )
+    .await?;
+    Ok(url)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

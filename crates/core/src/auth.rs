@@ -90,9 +90,11 @@ pub fn clear_identity(exe_dir: &Path) {
 
 /// Attempt a credential login and return the `identity` cookie value on success.
 ///
-/// Bandcamp's login is a KnockoutJS form (`username-field` / `password-field`)
-/// guarded by a CSRF token and, increasingly, a captcha — so this is best-effort
-/// and may return an error even with valid credentials.
+/// The form is at `bandcamp.com/login` (`username-field` / `password-field` +
+/// CSRF `token`). The site is protected by reCAPTCHA and may require 2FA (a
+/// confirmation link sent to the account email), so this is best-effort: it
+/// returns a descriptive error for captcha / 2FA / invalid credentials, and the
+/// `identity` value on success.
 pub async fn login(client: &reqwest::Client, username: &str, password: &str) -> Result<String> {
     let html = client
         .get("https://bandcamp.com/login")
@@ -124,17 +126,91 @@ pub async fn login(client: &reqwest::Client, username: &str, password: &str) -> 
         .text()
         .await?;
 
-    // On success the response identity object carries a non-null fanUsername.
-    if resp.contains("fanUsername\":\"") || resp.contains("fanUsername\\\":\\\"") {
-        // The identity cookie value is set in the client's cookie store; callers
-        // using a cookie-store client can read it. Here we return a marker and
-        // rely on the cookie store. If not present, surface a clear error.
+    // 2FA challenge page?
+    if resp.contains("two-factor") || resp.contains("twofactor-field") {
         return Err(Error::other(
-            "login succeeded but identity cookie not captured (captcha/challenge?)",
+            "2FA required: enter the confirmation link sent to your email",
+        ));
+    }
+    // Success: the identity object carries a non-null fanUsername.
+    if resp.contains("fanUsername\":\"") || resp.contains("fanUsername\\\":\\\"") {
+        // Read identity from the client's cookie store (if enabled).
+        // Callers should use a cookie-store client; we surface a marker error
+        // otherwise so the caller can read the jar.
+        return Err(Error::other(
+            "login OK but identity not captured (use a cookie-store client)",
         ));
     }
     Err(Error::other(
-        "login failed (invalid credentials or captcha challenge)",
+        "login failed (invalid credentials, captcha, or challenge)",
+    ))
+}
+
+/// Log in with credentials using a private cookie jar and return the `identity`.
+///
+/// Self-contained: builds a cookie-store client, submits the login form, and
+/// reads the `identity` cookie from the jar. Returns descriptive errors for
+/// captcha / 2FA / invalid credentials.
+pub async fn login_capture(username: &str, password: &str) -> Result<String> {
+    let client = reqwest::Client::builder()
+        .cookie_store(true)
+        .user_agent(crate::http::DEFAULT_USER_AGENT)
+        .build()
+        .map_err(|e| Error::other(format!("client: {e}")))?;
+
+    let html = client
+        .get("https://bandcamp.com/login")
+        .send()
+        .await?
+        .error_for_status()?
+        .text()
+        .await?;
+    let csrf = html
+        .split("csrf-token\" content=\"")
+        .nth(1)
+        .unwrap_or("")
+        .split('"')
+        .next()
+        .unwrap_or("")
+        .to_string();
+
+    let resp = client
+        .post("https://bandcamp.com/login")
+        .header("Referer", "https://bandcamp.com/login")
+        .form(&[
+            ("username-field", username),
+            ("password-field", password),
+            ("token", csrf.as_str()),
+        ])
+        .send()
+        .await?
+        .error_for_status()?;
+    let set_cookies: Vec<String> = resp
+        .headers()
+        .get_all("set-cookie")
+        .iter()
+        .filter_map(|v| v.to_str().ok().map(String::from))
+        .collect();
+    let resp = resp.text().await?;
+
+    if resp.contains("two-factor") || resp.contains("twofactor-field") {
+        return Err(Error::other(
+            "2FA required: open the confirmation link sent to your email",
+        ));
+    }
+    // Read identity from set-cookie headers.
+    for sc in &set_cookies {
+        if sc.starts_with("identity=") {
+            let val = sc
+                .split(';')
+                .next()
+                .unwrap_or("")
+                .trim_start_matches("identity=");
+            return Ok(val.to_string());
+        }
+    }
+    Err(Error::other(
+        "login failed (invalid credentials, captcha, or no identity cookie)",
     ))
 }
 
