@@ -268,41 +268,152 @@ fn launch_browser(host: &str, port: u16) -> Result<()> {
     let profile = std::env::temp_dir().join(format!("freecamp_captcha_{port}"));
     let _ = std::fs::create_dir_all(&profile);
 
-    let candidates = [
-        "google-chrome",
-        "google-chrome-stable",
-        "chromium",
-        "chromium-browser",
-        "brave-browser",
-        "brave",
-        "microsoft-edge",
-        "firefox",
-    ];
-    for bin in candidates {
-        if which(bin) {
-            let _ = std::process::Command::new(bin)
+    let browser = find_browser()
+        .ok_or_else(|| Error::other("no supported browser found (Chrome/Edge/Brave/Firefox)"))?;
+
+    match browser.kind {
+        BrowserKind::Chromium => {
+            std::process::Command::new(&browser.path)
                 .arg(format!("--proxy-server={proxy}"))
                 .arg(format!("--user-data-dir={}", profile.display()))
                 .arg("--no-first-run")
                 .arg("--no-default-browser-check")
                 .arg(&url)
                 .spawn()
-                .map_err(|e| Error::other(format!("launch {bin}: {e}")))?;
-            return Ok(());
+                .map_err(|e| Error::other(format!("launch {}: {e}", browser.path.display())))?;
+        }
+        BrowserKind::Firefox => {
+            // Firefox uses a prefs file, not --proxy-server.
+            let prefs = profile.join("user.js");
+            let _ = std::fs::write(
+                &prefs,
+                format!(
+                    "user_pref(\"network.proxy.type\", 1);\nuser_pref(\"network.proxy.http\", \"127.0.0.1\");\nuser_pref(\"network.proxy.http_port\", {port});\nuser_pref(\"network.proxy.no_proxies_on\", \"localhost, 127.0.0.1\");\n"
+                ),
+            );
+            std::process::Command::new(&browser.path)
+                .arg("--profile")
+                .arg(&profile)
+                .arg("--no-remote")
+                .arg(&url)
+                .spawn()
+                .map_err(|e| Error::other(format!("launch {}: {e}", browser.path.display())))?;
         }
     }
-    Err(Error::other(
-        "no supported browser found (chrome/chromium/brave/edge/firefox)",
-    ))
+    Ok(())
 }
 
-fn which(bin: &str) -> bool {
-    std::process::Command::new("which")
-        .arg(bin)
-        .stdout(std::process::Stdio::null())
-        .status()
-        .map(|s| s.success())
-        .unwrap_or(false)
+/// A found browser.
+struct Browser {
+    path: std::path::PathBuf,
+    kind: BrowserKind,
+}
+
+#[derive(PartialEq)]
+enum BrowserKind {
+    Chromium,
+    Firefox,
+}
+
+/// Find an installed browser, checking PATH and standard install locations.
+fn find_browser() -> Option<Browser> {
+    // (path, kind) candidates, most-preferred first.
+    let mut cands: Vec<(std::path::PathBuf, BrowserKind)> = Vec::new();
+
+    // Environment-based paths (Windows/macOS/Linux standard locations).
+    let env_paths: Vec<std::path::PathBuf> = if cfg!(windows) {
+        let pf = std::env::var("ProgramFiles").unwrap_or_else(|_| "C:\\Program Files".into());
+        let pf86 =
+            std::env::var("ProgramFiles(x86)").unwrap_or_else(|_| "C:\\Program Files (x86)".into());
+        let local = std::env::var("LOCALAPPDATA").unwrap_or_default();
+        vec![
+            std::path::PathBuf::from(&pf).join("Google/Chrome/Application/chrome.exe"),
+            std::path::PathBuf::from(&pf86).join("Google/Chrome/Application/chrome.exe"),
+            std::path::PathBuf::from(&local).join("Google/Chrome/Application/chrome.exe"),
+            std::path::PathBuf::from(&pf).join("Microsoft/Edge/Application/msedge.exe"),
+            std::path::PathBuf::from(&pf86).join("Microsoft/Edge/Application/msedge.exe"),
+            std::path::PathBuf::from(&pf).join("BraveSoftware/Brave-Browser/Application/brave.exe"),
+            std::path::PathBuf::from(&pf86)
+                .join("BraveSoftware/Brave-Browser/Application/brave.exe"),
+            std::path::PathBuf::from(&pf).join("Mozilla Firefox/firefox.exe"),
+            std::path::PathBuf::from(&pf86).join("Mozilla Firefox/firefox.exe"),
+        ]
+    } else if cfg!(target_os = "macos") {
+        vec![
+            std::path::PathBuf::from(
+                "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome",
+            ),
+            std::path::PathBuf::from(
+                "/Applications/Microsoft Edge.app/Contents/MacOS/Microsoft Edge",
+            ),
+            std::path::PathBuf::from(
+                "/Applications/Brave Browser.app/Contents/MacOS/Brave Browser",
+            ),
+            std::path::PathBuf::from("/Applications/Firefox.app/Contents/MacOS/firefox"),
+        ]
+    } else {
+        vec![
+            std::path::PathBuf::from("/usr/bin/google-chrome"),
+            std::path::PathBuf::from("/usr/bin/chromium"),
+            std::path::PathBuf::from("/usr/bin/chromium-browser"),
+            std::path::PathBuf::from("/usr/bin/brave-browser"),
+            std::path::PathBuf::from("/usr/bin/microsoft-edge"),
+            std::path::PathBuf::from("/usr/bin/firefox"),
+            std::path::PathBuf::from("/snap/bin/brave"),
+            std::path::PathBuf::from("/snap/bin/firefox"),
+        ]
+    };
+
+    for p in env_paths {
+        if p.exists() {
+            let kind = if p.to_string_lossy().to_lowercase().contains("firefox") {
+                BrowserKind::Firefox
+            } else {
+                BrowserKind::Chromium
+            };
+            cands.push((p, kind));
+        }
+    }
+
+    // PATH names (Linux/macOS).
+    let path_names = [
+        ("google-chrome", BrowserKind::Chromium),
+        ("google-chrome-stable", BrowserKind::Chromium),
+        ("chromium", BrowserKind::Chromium),
+        ("chromium-browser", BrowserKind::Chromium),
+        ("brave-browser", BrowserKind::Chromium),
+        ("brave", BrowserKind::Chromium),
+        ("microsoft-edge", BrowserKind::Chromium),
+        ("firefox", BrowserKind::Firefox),
+    ];
+    for (name, kind) in path_names {
+        if let Some(p) = in_path(name) {
+            cands.push((p, kind));
+        }
+    }
+
+    cands
+        .into_iter()
+        .next()
+        .map(|(path, kind)| Browser { path, kind })
+}
+
+/// Look up an executable in PATH (cross-platform, no external `which`).
+fn in_path(name: &str) -> Option<std::path::PathBuf> {
+    let path = std::env::var_os("PATH")?;
+    for dir in std::env::split_paths(&path) {
+        let candidate = dir.join(name);
+        if candidate.is_file() {
+            return Some(candidate);
+        }
+        if cfg!(windows) {
+            let exe = dir.join(format!("{name}.exe"));
+            if exe.is_file() {
+                return Some(exe);
+            }
+        }
+    }
+    None
 }
 
 fn split_target(target: &str) -> (String, String) {
