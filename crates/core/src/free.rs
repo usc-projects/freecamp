@@ -113,7 +113,8 @@ pub async fn resolve_free_download_url(
         }
         for m in provider.messages().await? {
             if is_bandcamp_download(&m) {
-                if let Some(link) = first_link(&m.body) {
+                let full = provider.fetch_message(&m.id).await.unwrap_or(m);
+                if let Some(link) = first_link(&full.body) {
                     return fetch_download_url(client, &link, opts.format).await;
                 }
             }
@@ -162,8 +163,16 @@ fn join_url(base: &str, path: &str) -> String {
     if path.starts_with("http") {
         return path.to_string();
     }
+    // Absolute path: resolve against the origin (scheme://host).
+    if path.starts_with('/') {
+        if let Ok(u) = url::Url::parse(base) {
+            let origin = u.origin().ascii_serialization();
+            let origin = origin.strip_suffix('/').unwrap_or(&origin);
+            return format!("{origin}{path}");
+        }
+    }
     let b = base.trim_end_matches('/');
-    format!("{b}{path}")
+    format!("{b}/{path}")
 }
 
 /// Download a free release (album or track) to `dest`, returning progress.
@@ -254,6 +263,10 @@ mod tests {
     fn join_url_works() {
         assert_eq!(
             join_url("https://a.bandcamp.com/album/x", "/email_download"),
+            "https://a.bandcamp.com/email_download"
+        );
+        assert_eq!(
+            join_url("https://a.bandcamp.com/album/x", "email_download"),
             "https://a.bandcamp.com/album/x/email_download"
         );
     }

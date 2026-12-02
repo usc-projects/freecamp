@@ -127,8 +127,34 @@ fn parse_quality_from_track(t: &Value) -> Quality {
     }
 }
 
+/// Find the release object that carries this page's offer/price.
+///
+/// The album-level offer lives in `albumRelease[]` (entry whose `@id` matches the
+/// page). For a track page the album release is under `inAlbum.albumRelease`.
+fn find_release_offer<'a>(ld: &'a Value, page_id: &str) -> Option<&'a Value> {
+    let arr = ld
+        .get("albumRelease")
+        .and_then(|v| v.as_array())
+        .or_else(|| {
+            ld.get("inAlbum")
+                .and_then(|a| a.get("albumRelease"))
+                .and_then(|v| v.as_array())
+        })?;
+    // Prefer the entry whose @id matches this page.
+    if !page_id.is_empty() {
+        if let Some(o) = arr
+            .iter()
+            .find(|o| o.get("@id").and_then(|v| v.as_str()) == Some(page_id))
+        {
+            return Some(o);
+        }
+    }
+    // Otherwise the first entry that has an offers.price.
+    arr.iter()
+        .find(|o| o.get("offers").and_then(|x| x.get("price")).is_some())
+}
+
 fn detect_license(ld: &Value, text: &str) -> Option<License> {
-    // 1) explicit license URL in ld+json
     if let Some(lic) = ld.get("license") {
         let url = lic.as_str().map(|s| s.to_string()).or_else(|| {
             lic.get("@id")
@@ -244,10 +270,21 @@ pub fn parse_album_page(html: &str) -> Result<AlbumPage> {
         })
         .unwrap_or_default();
 
-    let price = ld
-        .get("offers")
+    // Price / free detection. The album-level offer lives in
+    // `albumRelease[]` (the entry whose `@id` matches this page), not at the
+    // root. For a track page, the relevant release is under `inAlbum`.
+    let page_id = ld.get("@id").and_then(|v| v.as_str()).unwrap_or("");
+    let release_obj = find_release_offer(&ld, page_id);
+    let price = release_obj
+        .as_ref()
+        .and_then(|o| o.get("offers"))
         .and_then(|o| o.get("price"))
-        .and_then(|v| v.as_f64());
+        .and_then(|v| v.as_f64())
+        .or_else(|| {
+            ld.get("offers")
+                .and_then(|o| o.get("price"))
+                .and_then(|v| v.as_f64())
+        });
     let is_free = current
         .get("freeDownloadPage")
         .and_then(|v| v.as_str())

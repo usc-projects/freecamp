@@ -37,8 +37,10 @@ pub trait MailProvider: Send + Sync {
     fn name(&self) -> &'static str;
     /// Create (or return) a mailbox, returning its address.
     async fn create_address(&self) -> Result<String>;
-    /// Fetch messages currently in the mailbox.
+    /// Fetch the message *headers* currently in the mailbox (bodies may be empty).
     async fn messages(&self) -> Result<Vec<Message>>;
+    /// Fetch a single full message (including body) by id.
+    async fn fetch_message(&self, id: &str) -> Result<Message>;
     /// Quick reachability check.
     async fn is_available(&self) -> bool;
 }
@@ -157,6 +159,38 @@ impl MailProvider for GuerillaMailProvider {
     }
     async fn is_available(&self) -> bool {
         self.get_token().await.is_ok()
+    }
+    async fn fetch_message(&self, id: &str) -> Result<Message> {
+        let sid = self.get_token().await?;
+        let resp = self
+            .client
+            .get(&self.base)
+            .query(&[
+                ("f", "fetch_email"),
+                ("email_id", id),
+                ("sid_token", sid.as_str()),
+            ])
+            .send()
+            .await?;
+        let v: serde_json::Value = resp.json().await?;
+        Ok(Message {
+            id: id.to_string(),
+            sender: v
+                .get("mail_from")
+                .and_then(|x| x.as_str())
+                .unwrap_or("")
+                .to_string(),
+            subject: v
+                .get("mail_subject")
+                .and_then(|x| x.as_str())
+                .unwrap_or("")
+                .to_string(),
+            body: v
+                .get("mail_body")
+                .and_then(|x| x.as_str())
+                .unwrap_or("")
+                .to_string(),
+        })
     }
 }
 
@@ -283,6 +317,29 @@ impl MailProvider for MailTmProvider {
     async fn is_available(&self) -> bool {
         self.ensure().await.is_ok()
     }
+    async fn fetch_message(&self, id: &str) -> Result<Message> {
+        self.ensure().await?;
+        let token = self.token.lock().clone().unwrap_or_default();
+        let v: serde_json::Value = self
+            .client
+            .get(format!("{}/messages/{}", self.base, id))
+            .bearer_auth(token)
+            .send()
+            .await?
+            .json()
+            .await?;
+        let body = v["text"]
+            .as_str()
+            .map(String::from)
+            .or_else(|| v["html"].as_str().map(String::from))
+            .unwrap_or_default();
+        Ok(Message {
+            id: id.to_string(),
+            sender: v["from"]["address"].as_str().unwrap_or("").to_string(),
+            subject: v["subject"].as_str().unwrap_or("").to_string(),
+            body,
+        })
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -320,6 +377,14 @@ impl MailProvider for OneSecMailProvider {
     async fn messages(&self) -> Result<Vec<Message>> {
         // Best-effort: the public endpoint may change.
         Ok(Vec::new())
+    }
+    async fn fetch_message(&self, id: &str) -> Result<Message> {
+        Ok(Message {
+            id: id.to_string(),
+            sender: String::new(),
+            subject: String::new(),
+            body: String::new(),
+        })
     }
     async fn is_available(&self) -> bool {
         self.client

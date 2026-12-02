@@ -47,6 +47,7 @@ url = { version = "2", features = ["serde"] }
 parking_lot = "0.12"
 directories = "5"
 rand = "0.8"
+zip = { version = "2", default-features = false, features = ["deflate"] }
 
 [profile.release]
 opt-level = "z"
