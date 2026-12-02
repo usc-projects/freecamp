@@ -1,0 +1,98 @@
+<div align="center">
+
+# Freecamp
+
+**A fast, compact, cross-platform Bandcamp downloader written in pure Rust.**
+
+[![License: GPL v3](https://img.shields.io/badge/License-GPLv3-blue.svg)](LICENSE)
+[![Version](https://img.shields.io/badge/version-0.0.0.0-green.svg](VERSION)]
+[![Platform](https://img.shields.io/badge/platform-Windows%20%7C%20Linux%20%7C%20macOS-lightgrey.svg)](#)
+
+Freecamp downloads albums and tracks from Bandcamp — 128 kbps streams and
+original-quality artwork — with a clean, modern interface, a powerful download
+manager, free (name-your-price) FLAC downloads, full tagging, and a
+scriptable CLI for agents and automation.
+
+</div>
+
+---
+
+## Features
+
+- **Albums, tracks and whole discographies** — paste release links or an
+  artist's `/music` page; Freecamp discovers everything and lets you pick.
+- **Smart release list** — per-track and per-album indicators for *own cover*,
+  *extended artwork*, *own description*, *free download* and *Creative Commons*
+  licence. Unavailable tracks get a disabled checkbox.
+- **Original-quality artwork** — covers are saved in their true format,
+  detected by file signature (not by a guessed `.jpg` extension). Album covers,
+  per-track covers and all extra artwork from the release page.
+- **`info.txt`** — the full release and per-track description, on demand.
+- **Free FLAC downloads** — name-your-price releases in FLAC (and other
+  formats) via disposable mailboxes, with **multiple providers**, availability
+  checks, and **per-track, multi-threaded** downloads.
+- **Resumable, multi-connection download manager** — several files and several
+  sectors per file, with pause/resume that remembers where it stopped.
+- **foobar2000 title formatting** — full pattern syntax for save paths.
+- **Full tagging** — ID3, Vorbis Comments and more, built on `lofty`, with an
+  editable, foobar2000-style tag panel and custom `%tag%` fields.
+- **Themes & skins** — light/dark/system, custom palettes, configurable
+  segmented progress bars.
+- **Portable by default** — settings live next to the executable; opt into
+  AppData/`~/.config`/registry from Settings.
+- **Localisation-ready** — Lua-backed translation architecture (English UI now,
+  more languages later).
+- **CLI for agents** — every operation is scriptable with `--json` output.
+
+## Status
+
+Freecamp is under active construction. The foundation and core (protocol,
+download engine, tagging, patterns) land first, then the GUI, then the CLI
+surface, then localisation and release automation. See [`CHANGELOG.md`](CHANGELOG.md).
+
+## Installation
+
+Prebuilt binaries for Windows, Linux and macOS will be published on the
+[releases page](#). From source (requires a recent Rust toolchain):
+
+```sh
+git clone https://github.com/freecamp/freecamp
+cd freecamp
+cargo build --release
+# binaries: target/release/freecamp (CLI), target/release/freecamp-gui (GUI)
+```
+
+## Usage
+
+### GUI
+
+```sh
+freecamp-gui
+```
+
+### CLI
+
+```sh
+freecamp fetch <url>...          # discover releases
+freecamp download <url>...       # download them
+freecamp --json fetch <url>      # machine-readable output
+```
+
+## Documentation
+
+- **[Concept & architecture (Русский)](docs/README.md)** — full conceptual
+  documentation, kept in sync with the code.
+- **[Bandcamp protocol (Русский)](docs/protocol/bandcamp-protocol.md)** — the
+  unofficial protocol, documented in detail.
+- **[Agent guide](AGENTS.md)** — how agents should work in this repository.
+- **[Contributing](CONTRIBUTING.md)**.
+
+## License
+
+Freecamp is free software, licensed under the **GNU General Public License v3.0
+or later**. See [`LICENSE`](LICENSE).
+
+## Trademarks
+
+Bandcamp is a trademark of its respective owner. Freecamp is an independent
+project and is not affiliated with or endorsed by Bandcamp.

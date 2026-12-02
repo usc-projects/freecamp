@@ -1,0 +1,25 @@
+[package]
+name = "freecamp-cli"
+description = "Command-line interface for Freecamp, friendly to agents and automation"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+authors.workspace = true
+
+[[bin]]
+name = "freecamp"
+path = "src/main.rs"
+
+[dependencies]
+freecamp-core = { path = "../core" }
+tokio.workspace = true
+clap.workspace = true
+reqwest.workspace = true
+serde_json.workspace = true
+tracing.workspace = true
+tracing-subscriber.workspace = true
+
+[lints]
+workspace = true

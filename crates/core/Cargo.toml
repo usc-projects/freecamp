@@ -1,0 +1,33 @@
+[package]
+name = "freecamp-core"
+description = "Core library for Freecamp — a cross-platform Bandcamp downloader"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+authors.workspace = true
+
+[dependencies]
+tokio.workspace = true
+reqwest.workspace = true
+futures.workspace = true
+async-trait.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+toml.workspace = true
+html-escape.workspace = true
+lofty.workspace = true
+thiserror.workspace = true
+tracing.workspace = true
+url.workspace = true
+parking_lot.workspace = true
+directories.workspace = true
+rand.workspace = true
+
+[dev-dependencies]
+tokio = { workspace = true }
+tempfile = "3"
+
+[lints]
+workspace = true
