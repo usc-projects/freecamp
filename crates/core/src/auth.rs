@@ -214,6 +214,77 @@ pub async fn login_capture(username: &str, password: &str) -> Result<String> {
     ))
 }
 
+/// Log in with credentials **and** a solved reCAPTCHA token.
+///
+/// Same as [`login_capture`] but includes `g-recaptcha-response` in the POST.
+/// Returns the `identity` cookie value on success, or a descriptive error
+/// (2FA required / invalid / captcha rejected).
+pub async fn login_with_captcha(
+    username: &str,
+    password: &str,
+    captcha_token: &str,
+) -> Result<String> {
+    let client = reqwest::Client::builder()
+        .cookie_store(true)
+        .user_agent(crate::http::DEFAULT_USER_AGENT)
+        .build()
+        .map_err(|e| Error::other(format!("client: {e}")))?;
+
+    let html = client
+        .get("https://bandcamp.com/login")
+        .send()
+        .await?
+        .error_for_status()?
+        .text()
+        .await?;
+    let csrf = html
+        .split("csrf-token\" content=\"")
+        .nth(1)
+        .unwrap_or("")
+        .split('"')
+        .next()
+        .unwrap_or("")
+        .to_string();
+
+    let resp = client
+        .post("https://bandcamp.com/login")
+        .header("Referer", "https://bandcamp.com/login")
+        .form(&[
+            ("username-field", username),
+            ("password-field", password),
+            ("token", csrf.as_str()),
+            ("g-recaptcha-response", captcha_token),
+        ])
+        .send()
+        .await?
+        .error_for_status()?;
+    let set_cookies: Vec<String> = resp
+        .headers()
+        .get_all("set-cookie")
+        .iter()
+        .filter_map(|v| v.to_str().ok().map(String::from))
+        .collect();
+    let body = resp.text().await?;
+
+    // 2FA: redirected to confirm_login / LoginConfirm page.
+    if body.contains("LoginConfirm") || body.contains("confirm_login") || body.contains("two-factor") {
+        return Err(Error::other(
+            "2FA required: open the emailed login_confirmed link",
+        ));
+    }
+    // Success: identity set.
+    for sc in &set_cookies {
+        if sc.starts_with("identity=") {
+            let val = sc.split(';').next().unwrap_or("").trim_start_matches("identity=");
+            return Ok(val.to_string());
+        }
+    }
+    if body.contains("fanUsername\":\"") || body.contains("fanUsername\\\":\\\"") {
+        return Err(Error::other("captcha rejected or login failed"));
+    }
+    Err(Error::other("login failed (captcha rejected or invalid)"))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

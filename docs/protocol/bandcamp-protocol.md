@@ -381,6 +381,34 @@ Freecamp ждёт готовности (короткая «человеческ�
 почту; открыть её должен сам Freecamp. Эти страницы требуют отдельного изучения
 (форматы будут добавлены).
 
+### 2FA (подтверждение входа по почте)
+
+После успешного входа с паролем+капчей сервер может перенаправить на страницу
+подтверждения:
+
+```
+https://bandcamp.com/confirm_login?id=<id>&la_invitation=false&sent=1&sig=<sig>
+```
+
+и прислать письмо от `noreply@bandcamp.com`. В письме — кликабельная ссылка
+подтверждения (другой `id` и `sig`):
+
+```
+https://bandcamp.com/login_confirmed?id=<id2>&sig=<sig2>
+```
+
+**Открыть эту ссылку должен сам Freecamp** (не браузер пользователя) — только
+тогда сессия входа завершится. Страница `confirm_login` (класс `LoginConfirm-vm`,
+`data-confirm-id`) показывает «Email confirmation required» / «expired» / «Resend».
+
+### Капча (reCAPTCHA v2, клик)
+
+Форма логина защищена reCAPTCHA v2 (checkbox). Site key со страницы логина:
+`6LfhSPgSAAAAAPwto_qzHuwSmjgfrkg35xXXu_8K` (invisible/enterprise — отдельные
+ключи). Freecamp поднимает локальный веб-интерфейс (127.0.0.1), где пользователь
+решает капчу; токен (`g-recaptcha-response`) отправляется в POST `/login`. Если
+капча не пройдена — пользователь решает повторно.
+
 ---
 
 ## 10. Купленные релизы (fan collection)
