@@ -5,10 +5,11 @@
 Обложки Bandcamp строятся из `art_id`:
 
 ```
-https://f4.bcbits.com/img/a/{art_id:010d}_{size}.jpg
+https://f4.bcbits.com/img/a{art_id}_{size}.jpg
 ```
 
-`{art_id:010d}` — art_id, дополненный нулями слева до 10 знаков.
+`a{art_id}` — префикс `a` **напрямую** concat­enируется с art_id (без слэша и
+без дополнения нулями). Пример: art_id 2565137311 → `a2565137311_0.jpg`.
 
 ## Размеры
 
