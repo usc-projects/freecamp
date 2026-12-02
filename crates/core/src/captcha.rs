@@ -268,8 +268,7 @@ fn launch_browser(host: &str, port: u16) -> Result<()> {
     let profile = std::env::temp_dir().join(format!("freecamp_captcha_{port}"));
     let _ = std::fs::create_dir_all(&profile);
 
-    let browser = find_browser()
-        .ok_or_else(|| Error::other("no supported browser found (Chrome/Edge/Brave/Firefox)"))?;
+    let browser = find_browser()?;
 
     match browser.kind {
         BrowserKind::Chromium => {
@@ -316,13 +315,14 @@ enum BrowserKind {
 }
 
 /// Find an installed browser, checking PATH and standard install locations.
-fn find_browser() -> Option<Browser> {
-    // (path, kind) candidates, most-preferred first.
+fn find_browser() -> Result<Browser> {
     let mut cands: Vec<(std::path::PathBuf, BrowserKind)> = Vec::new();
+    let mut checked: Vec<String> = Vec::new();
 
-    // Environment-based paths (Windows/macOS/Linux standard locations).
     let env_paths: Vec<std::path::PathBuf> = if cfg!(windows) {
-        let pf = std::env::var("ProgramFiles").unwrap_or_else(|_| "C:\\Program Files".into());
+        let pf = std::env::var("ProgramFiles")
+            .or_else(|_| std::env::var("ProgramW6432"))
+            .unwrap_or_else(|_| "C:\\Program Files".into());
         let pf86 =
             std::env::var("ProgramFiles(x86)").unwrap_or_else(|_| "C:\\Program Files (x86)".into());
         let local = std::env::var("LOCALAPPDATA").unwrap_or_default();
@@ -332,6 +332,7 @@ fn find_browser() -> Option<Browser> {
             std::path::PathBuf::from(&local).join("Google/Chrome/Application/chrome.exe"),
             std::path::PathBuf::from(&pf).join("Microsoft/Edge/Application/msedge.exe"),
             std::path::PathBuf::from(&pf86).join("Microsoft/Edge/Application/msedge.exe"),
+            std::path::PathBuf::from(&local).join("Microsoft/Edge/Application/msedge.exe"),
             std::path::PathBuf::from(&pf).join("BraveSoftware/Brave-Browser/Application/brave.exe"),
             std::path::PathBuf::from(&pf86)
                 .join("BraveSoftware/Brave-Browser/Application/brave.exe"),
@@ -364,18 +365,19 @@ fn find_browser() -> Option<Browser> {
         ]
     };
 
-    for p in env_paths {
+    for p in &env_paths {
+        checked.push(p.display().to_string());
         if p.exists() {
             let kind = if p.to_string_lossy().to_lowercase().contains("firefox") {
                 BrowserKind::Firefox
             } else {
                 BrowserKind::Chromium
             };
-            cands.push((p, kind));
+            cands.push((p.clone(), kind));
         }
     }
 
-    // PATH names (Linux/macOS).
+    // PATH names.
     let path_names = [
         ("google-chrome", BrowserKind::Chromium),
         ("google-chrome-stable", BrowserKind::Chromium),
@@ -387,15 +389,55 @@ fn find_browser() -> Option<Browser> {
         ("firefox", BrowserKind::Firefox),
     ];
     for (name, kind) in path_names {
+        checked.push(format!("PATH:{name}"));
         if let Some(p) = in_path(name) {
             cands.push((p, kind));
         }
     }
 
-    cands
-        .into_iter()
-        .next()
-        .map(|(path, kind)| Browser { path, kind })
+    // Windows fallback: `where`.
+    if cfg!(windows) {
+        for name in ["chrome", "msedge", "brave", "firefox"] {
+            if let Some(p) = where_cmd(name) {
+                checked.push(format!("where:{name}={}", p.display()));
+                let kind = if name == "firefox" {
+                    BrowserKind::Firefox
+                } else {
+                    BrowserKind::Chromium
+                };
+                cands.push((p, kind));
+            }
+        }
+    }
+
+    if let Some((path, kind)) = cands.into_iter().next() {
+        return Ok(Browser { path, kind });
+    }
+
+    let mut msg = String::from("no supported browser found. Checked:\n");
+    for c in checked {
+        msg.push_str("  - ");
+        msg.push_str(&c);
+        msg.push('\n');
+    }
+    msg.push_str("OS hint: if this is a headless/remote box, run Freecamp on the machine that has the browser.\n");
+    Err(Error::other(msg))
+}
+
+/// Windows `where` fallback.
+fn where_cmd(name: &str) -> Option<std::path::PathBuf> {
+    let out = std::process::Command::new("where")
+        .arg(name)
+        .output()
+        .ok()?;
+    if !out.status.success() {
+        return None;
+    }
+    let text = String::from_utf8_lossy(&out.stdout);
+    text.lines()
+        .map(|l| l.trim().to_string())
+        .find(|l| !l.is_empty())
+        .map(std::path::PathBuf::from)
 }
 
 /// Look up an executable in PATH (cross-platform, no external `which`).
