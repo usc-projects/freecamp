@@ -13,8 +13,6 @@
 //! Sizes confirmed across pages: `_10` (~120 px), `_2` (~350 px), `_7` (~700 px),
 //! `_0` (original).
 
-use crate::bandcamp::url::art_id_str;
-
 /// A detected image container format.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ImageFormat {
@@ -105,14 +103,11 @@ impl ArtworkSize {
 
 /// Build the artwork URL for an art id and size.
 ///
-/// The extension is left generic (`.jpg`) because the real format is detected
-/// from the response bytes; the original (`_0`) is what we download.
+/// Bandcamp's real format is `https://f4.bcbits.com/img/a{art_id}_{size}.jpg`
+/// — the `a` prefix is concatenated directly with the (unpadded) art id.
+/// The extension is generic because the real format is detected from bytes.
 pub fn artwork_url(art_id: u64, size: ArtworkSize) -> String {
-    format!(
-        "https://f4.bcbits.com/img/a/{}{}.jpg",
-        art_id_str(art_id),
-        size.suffix()
-    )
+    format!("https://f4.bcbits.com/img/a{}{}.jpg", art_id, size.suffix())
 }
 
 /// Build a thumbnail URL at roughly the given pixel size (for the UI preview).
@@ -139,14 +134,18 @@ mod tests {
     use super::*;
 
     #[test]
-    fn url_uses_padded_id_and_size() {
+    fn url_uses_art_id_and_size() {
         assert_eq!(
             artwork_url(42, ArtworkSize::Original),
-            "https://f4.bcbits.com/img/a/0000000042_0.jpg"
+            "https://f4.bcbits.com/img/a42_0.jpg"
         );
         assert_eq!(
             artwork_url(42, ArtworkSize::Large),
-            "https://f4.bcbits.com/img/a/0000000042_7.jpg"
+            "https://f4.bcbits.com/img/a42_7.jpg"
+        );
+        assert_eq!(
+            artwork_url(2565137311, ArtworkSize::Medium),
+            "https://f4.bcbits.com/img/a2565137311_2.jpg"
         );
     }
 

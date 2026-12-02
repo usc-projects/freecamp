@@ -30,6 +30,16 @@ All notable changes to Freecamp are documented here. The format follows
 - Russian concept + protocol documentation; GitHub + GitLab CI and release
   workflows.
 - 43 unit tests; `cargo fmt`, `clippy -D warnings`, `build -D warnings` green.
+- Download pipeline (orchestrator): fetch/parse → resolve (free flow or 128k
+  stream) → multi-connection resumable download → ZIP unpack → tag → `info.txt`
+  → signature-typed artwork, with per-track/per-album concurrency, cooperative
+  cancellation and persisted resume state.
+- Mail providers now read full message bodies; free flow fixed to POST the
+  host-root `/email_download`; album free detection reads the offer from
+  `albumRelease[]` (price 0.0).
+- Artwork URL format corrected to `img/a{art_id}_{size}.jpg` (unpadded id).
+- CLI `download` now performs real end-to-end downloads (verified: a free album
+  → 10 tagged MP3s + 3000×3000 cover + info.txt).
 
 ### Changed
 - (none yet)

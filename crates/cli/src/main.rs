@@ -4,14 +4,18 @@
 //! `--json` for machine-readable output and uses stable exit codes.
 //!
 //! Exit codes: `0` success, `1` general error, `2` bad arguments, `3` network/
-//! protocol error.
+//! protocol error, `130` cancelled.
 
+use std::io::IsTerminal;
+use std::path::PathBuf;
 use std::process::ExitCode;
 use std::sync::Arc;
 
 use clap::{Parser, Subcommand};
 use freecamp_core::bandcamp::url::classify_url;
-use freecamp_core::http::ClientOptions;
+use freecamp_core::config::Settings;
+use freecamp_core::http::{build_client, ClientOptions};
+use freecamp_core::pipeline::{FnReporter, LogLevel, Pipeline, Progress, RunOptions};
 
 #[derive(Parser)]
 #[command(
@@ -29,6 +33,9 @@ struct Cli {
     /// Bandcamp identity cookie value.
     #[arg(long, global = true)]
     identity: Option<String>,
+    /// Download format for free releases (flac, mp3-320, mp3-v0, aac, ogg, alac, wav, aiff).
+    #[arg(long, global = true, default_value = "flac")]
+    format: String,
     #[command(subcommand)]
     cmd: Cmd,
 }
@@ -40,7 +47,7 @@ enum Cmd {
         /// Release, track or /music URLs.
         urls: Vec<String>,
     },
-    /// Download the given release URLs to the current directory.
+    /// Download the given release URLs.
     Download {
         /// Release, track or /music URLs.
         urls: Vec<String>,
@@ -80,45 +87,46 @@ fn main() -> ExitCode {
             let json = cli.json;
             let cookies = cli.cookies.clone();
             let identity = cli.identity.clone();
-            rt.block_on(run_fetch(json, cookies, identity, urls))
+            let format = cli.format.clone();
+            let cli2 = Cli {
+                json,
+                cookies,
+                identity,
+                format,
+                cmd: Cmd::Version,
+            };
+            rt.block_on(run_fetch(&cli2, urls))
         }
         Cmd::Download { urls, out } => {
             let json = cli.json;
             let cookies = cli.cookies.clone();
             let identity = cli.identity.clone();
-            rt.block_on(run_download(json, cookies, identity, urls, out))
+            let format = cli.format.clone();
+            let cli2 = Cli {
+                json,
+                cookies,
+                identity,
+                format,
+                cmd: Cmd::Version,
+            };
+            rt.block_on(run_download(&cli2, urls, out))
         }
     }
 }
 
-fn build_client(
-    cookies: Option<String>,
-    identity: Option<String>,
-) -> freecamp_core::Result<reqwest::Client> {
+fn make_client(cli: &Cli) -> freecamp_core::Result<reqwest::Client> {
     let opts = ClientOptions {
-        cookie_file: cookies.map(std::path::PathBuf::from),
-        identity,
+        cookie_file: cli.cookies.as_ref().map(PathBuf::from),
+        identity: cli.identity.clone(),
         ..Default::default()
     };
-    default_client_with(opts)
+    build_client(&opts)
 }
 
-fn default_client_with(opts: ClientOptions) -> freecamp_core::Result<reqwest::Client> {
-    freecamp_core::http::build_client(&opts)
-}
-
-async fn run_fetch(
-    json: bool,
-    cookies: Option<String>,
-    identity: Option<String>,
-    urls: Vec<String>,
-) -> ExitCode {
-    let client = match build_client(cookies, identity) {
+async fn run_fetch(cli: &Cli, urls: Vec<String>) -> ExitCode {
+    let client = match make_client(cli) {
         Ok(c) => c,
-        Err(e) => {
-            report_err(json, &e.to_string(), 1);
-            return ExitCode::from(1);
-        }
+        Err(e) => return report_err(cli.json, &e.to_string(), 1),
     };
 
     let mut results = Vec::new();
@@ -134,7 +142,7 @@ async fn run_fetch(
         }));
     }
 
-    if json {
+    if cli.json {
         println!("{}", serde_json::to_string_pretty(&results).unwrap());
     } else {
         for r in &results {
@@ -142,7 +150,14 @@ async fn run_fetch(
             if let Some(err) = r["result"]["error"].as_str() {
                 println!("  error: {err}");
             } else {
-                println!("  {}", r["result"]);
+                let res = &r["result"];
+                println!("  title:  {}", res["title"].as_str().unwrap_or(""));
+                println!("  artist: {}", res["artist"].as_str().unwrap_or(""));
+                println!("  tracks: {}", res["tracks"].as_u64().unwrap_or(0));
+                println!("  free:   {}", res["is_free"].as_bool().unwrap_or(false));
+                if let Some(releases) = res["releases"].as_u64() {
+                    println!("  releases: {releases}");
+                }
             }
         }
     }
@@ -194,114 +209,94 @@ async fn fetch_discography(
     freecamp_core::bandcamp::discography::parse_discography(&html)
 }
 
-async fn run_download(
-    json: bool,
-    cookies: Option<String>,
-    identity: Option<String>,
-    urls: Vec<String>,
-    out: String,
-) -> ExitCode {
-    let client = match build_client(cookies, identity) {
-        Ok(c) => Arc::new(c),
-        Err(e) => {
-            report_err(json, &e.to_string(), 1);
-            return ExitCode::from(1);
-        }
+async fn run_download(cli: &Cli, urls: Vec<String>, out: String) -> ExitCode {
+    let client = match make_client(cli) {
+        Ok(c) => c,
+        Err(e) => return report_err(cli.json, &e.to_string(), 1),
     };
-    let out = std::path::PathBuf::from(out);
-    let cancel = Arc::new(freecamp_core::download::CancelFlag::new());
-    let opts = freecamp_core::download::DownloadOptions::default();
 
-    let mut failures = 0;
-    for raw in &urls {
-        let norm = classify_url(raw);
-        match norm.kind {
-            freecamp_core::bandcamp::url::UrlKind::Track
-            | freecamp_core::bandcamp::url::UrlKind::Album => {
-                match fetch_page(&client, norm.url.as_str()).await {
-                    Ok(page) => {
-                        for (i, t) in page.to_tracks().iter().enumerate() {
-                            if t.stream_url.is_empty() {
-                                continue;
-                            }
-                            let dest = out.join(format!("{}_{:02}.mp3", safe(&page.title), i + 1));
-                            let res = freecamp_core::download::download_file(
-                                &client,
-                                &t.stream_url,
-                                &dest,
-                                &opts,
-                                &cancel,
-                            )
-                            .await;
-                            match res {
-                                Ok(p) => {
-                                    if json {
-                                        println!(
-                                            "{}",
-                                            serde_json::json!({ "file": dest, "received": p.received() })
-                                        );
-                                    } else {
-                                        println!(
-                                            "downloaded {} ({} bytes)",
-                                            dest.display(),
-                                            p.received()
-                                        );
-                                    }
-                                }
-                                Err(e) => {
-                                    failures += 1;
-                                    report_err(json, &format!("{}: {e}", dest.display()), 3);
-                                    if e.to_string().contains("cancelled") {
-                                        return ExitCode::from(3);
-                                    }
-                                }
-                            }
-                        }
+    // Configure options from CLI + defaults.
+    let fmt = freecamp_core::bandcamp::download::DownloadFormat::from_name(&cli.format);
+    let settings = Settings {
+        download_path: out.clone(),
+        free: freecamp_core::config::FreeSettings {
+            format: cli.format.clone(),
+            ..Default::default()
+        },
+        ..Default::default()
+    };
+
+    let mut free = freecamp_core::free::FreeOptions::default();
+    if let Some(fmt) = fmt {
+        free.format = fmt;
+    }
+
+    let opts = RunOptions {
+        settings,
+        free,
+        out_dir: PathBuf::from(&out),
+        state_file: PathBuf::from(&out).join(".freecamp-state.json"),
+    };
+
+    // Reporter: JSON lines or human lines.
+    let json = cli.json;
+    let human = !json && std::io::stderr().is_terminal();
+    let reporter: Arc<dyn freecamp_core::pipeline::ProgressReporter> =
+        Arc::new(FnReporter::new(move |ev: Progress| {
+            if json {
+                println!("{}", serde_json::to_string(&ev).unwrap());
+            } else if human {
+                match ev {
+                    Progress::Log { level, message } => {
+                        let tag = match level {
+                            LogLevel::Info => "info",
+                            LogLevel::Warn => "warn",
+                            LogLevel::Error => "error",
+                        };
+                        eprintln!("[{tag}] {message}");
                     }
-                    Err(e) => {
-                        failures += 1;
-                        report_err(json, &format!("fetch {}: {e}", norm.url), 3);
-                    }
+                    Progress::Done { name } => eprintln!("done: {name}"),
+                    Progress::Failed { title, message } => eprintln!("failed: {title}: {message}"),
+                    _ => {}
                 }
             }
-            _ => {
-                if json {
-                    println!(
-                        "{}",
-                        serde_json::json!({ "skipped": raw, "reason": "not a track/album" })
-                    );
-                } else {
-                    println!("skipped {raw} (not a track/album)");
-                }
-            }
+        }));
+
+    let pipeline = Pipeline::new(client, opts, reporter);
+
+    // Ctrl-C cancels.
+    let p2 = pipeline.clone();
+    tokio::spawn(async move {
+        if tokio::signal::ctrl_c().await.is_ok() {
+            p2.cancel();
         }
-    }
+    });
 
-    if failures > 0 {
-        ExitCode::from(3)
-    } else {
-        ExitCode::SUCCESS
-    }
-}
-
-fn safe(s: &str) -> String {
-    s.chars()
-        .map(|c| {
-            if c.is_alphanumeric() || c == ' ' || c == '-' {
-                c
+    match pipeline.run(&urls).await {
+        Ok(summary) => {
+            if json {
+                println!(
+                    "{}",
+                    serde_json::json!({ "ok": true, "jobs": summary.jobs, "files": summary.files })
+                );
             } else {
-                '_'
+                println!("done: {} job(s), {} file(s)", summary.jobs, summary.files);
             }
-        })
-        .collect::<String>()
-        .trim()
-        .to_string()
+            ExitCode::SUCCESS
+        }
+        Err(freecamp_core::Error::Cancelled) => {
+            let _ = report_err(json, "cancelled", 130);
+            ExitCode::from(130)
+        }
+        Err(e) => report_err(json, &e.to_string(), 3),
+    }
 }
 
-fn report_err(json: bool, msg: &str, _code: u8) {
+fn report_err(json: bool, msg: &str, code: u8) -> ExitCode {
     if json {
         println!("{}", serde_json::json!({ "error": msg }));
     } else {
         eprintln!("error: {msg}");
     }
+    ExitCode::from(code)
 }

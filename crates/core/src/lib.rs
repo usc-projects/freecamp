@@ -22,6 +22,7 @@
 //! The GUI and CLI crates depend on this library; all long-running work is
 //! meant to run on worker tasks so the user interface never blocks.
 
+pub mod archive;
 pub mod artwork;
 pub mod bandcamp;
 pub mod config;
@@ -34,6 +35,7 @@ pub mod info;
 pub mod mail;
 pub mod model;
 pub mod pattern;
+pub mod pipeline;
 pub mod tags;
 pub mod version;
 
