@@ -26,6 +26,7 @@ pub mod archive;
 pub mod artwork;
 pub mod auth;
 pub mod bandcamp;
+pub mod captcha;
 pub mod collection;
 pub mod config;
 pub mod download;

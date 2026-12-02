@@ -267,7 +267,10 @@ pub async fn login_with_captcha(
     let body = resp.text().await?;
 
     // 2FA: redirected to confirm_login / LoginConfirm page.
-    if body.contains("LoginConfirm") || body.contains("confirm_login") || body.contains("two-factor") {
+    if body.contains("LoginConfirm")
+        || body.contains("confirm_login")
+        || body.contains("two-factor")
+    {
         return Err(Error::other(
             "2FA required: open the emailed login_confirmed link",
         ));
@@ -275,7 +278,11 @@ pub async fn login_with_captcha(
     // Success: identity set.
     for sc in &set_cookies {
         if sc.starts_with("identity=") {
-            let val = sc.split(';').next().unwrap_or("").trim_start_matches("identity=");
+            let val = sc
+                .split(';')
+                .next()
+                .unwrap_or("")
+                .trim_start_matches("identity=");
             return Ok(val.to_string());
         }
     }
