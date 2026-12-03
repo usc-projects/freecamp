@@ -33,6 +33,9 @@ All notable changes to Freecamp are documented here. The format follows
 - GUI collection fetch: identity-only purchased items, checkboxes and
   download-selected with stop/resume; identity can be saved encrypted from
   Settings.
+- GUI theme/skin editor: palette colour pickers (background, surface, text,
+  accent, progress, progress alt), progress gradient/preset, reset; palette is
+  applied to egui visuals and progress bars.
 - GUI settings dialog: theme, cover size, download path/pattern and engine
   tuning, artwork (including PNG alpha stripping), free-download providers, and
   portable/user/registry config location with Save/Reload.
