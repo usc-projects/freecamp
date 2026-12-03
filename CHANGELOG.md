@@ -27,6 +27,11 @@ All notable changes to Freecamp are documented here. The format follows
 - CLI (`fetch`/`download`/`version`, `--json`) and an egui GUI shell with
   decoupled layout (links+Fetch, log, release list, cover, tag panel, bottom
   bar with path/pattern/Download·Settings·About, dark/light).
+- **Interactive CAPTCHA sessions** — independent implementation using a local
+  TLS-intercepting proxy, a disposable browser profile with temporary CA trust,
+  and the installed browser (no extension, WebDriver/Selenium, browser account
+  or permanent profile change). The local MITM interception concept was
+  suggested by Gemini.
 - Russian concept + protocol documentation; GitHub + GitLab CI and release
   workflows.
 - 43 unit tests; `cargo fmt`, `clippy -D warnings`, `build -D warnings` green.
