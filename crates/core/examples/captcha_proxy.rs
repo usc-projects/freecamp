@@ -4,6 +4,15 @@ use std::io::Write;
 use std::time::Duration;
 
 fn main() {
+    // Init logging so tracing::info!/warn! from the library are visible.
+    // Default INFO; override with RUST_LOG (e.g. RUST_LOG=debug).
+    let level = std::env::var("RUST_LOG").unwrap_or_else(|_| "info".into());
+    let filter = tracing_subscriber::EnvFilter::new(level);
+    tracing_subscriber::fmt()
+        .with_env_filter(filter)
+        .with_target(false)
+        .init();
+
     let host = std::env::args().nth(1).expect("host e.g. bandcamp.com");
     let sitekey = std::env::args().nth(2).expect("sitekey");
 
