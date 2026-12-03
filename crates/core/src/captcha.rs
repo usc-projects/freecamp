@@ -301,8 +301,26 @@ function onSubmit(t){{fetch('{TOKEN_PATH}',{{method:'POST',body:t}});}}
     )
 }
 
+/// Install the ring CryptoProvider once (reqwest + our rustls may enable both
+/// ring and aws-lc-rs, so rustls cannot auto-select). Safe to call repeatedly.
+fn ensure_crypto_provider() {
+    use std::sync::atomic::{AtomicBool, Ordering};
+    static DONE: AtomicBool = AtomicBool::new(false);
+    if DONE.swap(true, Ordering::SeqCst) {
+        return;
+    }
+    if rustls::crypto::ring::default_provider()
+        .install_default()
+        .is_err()
+    {
+        // Another provider was already installed; that is fine.
+        tracing::debug!("a CryptoProvider was already installed");
+    }
+}
+
 /// Build a self-signed TLS config for the target host (MITM only for it).
 fn tls_config(host: &str) -> Result<rustls::ServerConfig> {
+    ensure_crypto_provider();
     use rustls::pki_types::{CertificateDer, PrivateKeyDer};
     let key = rcgen::generate_simple_self_signed(vec![host.to_string()])
         .map_err(|e| Error::other(format!("cert gen: {e}")))?;
