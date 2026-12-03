@@ -113,6 +113,7 @@ fn start_proxy(challenge: Challenge, tx: mpsc::Sender<String>) -> Result<ProxyHa
     let stop2 = stop.clone();
     let host = challenge.host.clone();
     let sitekey = challenge.sitekey.clone();
+    let tls = tls_config(&host).ok().map(std::sync::Arc::new);
 
     thread::spawn(move || {
         for stream in listener.incoming() {
@@ -124,8 +125,9 @@ fn start_proxy(challenge: Challenge, tx: mpsc::Sender<String>) -> Result<ProxyHa
             let sitekey = sitekey.clone();
             let tx = tx.clone();
             let stop = stop2.clone();
+            let tls = tls.clone();
             thread::spawn(move || {
-                let _ = handle_conn(stream, &host, &sitekey, &tx, &stop);
+                let _ = handle_conn(stream, &host, &sitekey, &tx, &stop, tls);
             });
         }
     });
@@ -140,6 +142,7 @@ fn handle_conn(
     sitekey: &str,
     tx: &mpsc::Sender<String>,
     stop: &Arc<std::sync::atomic::AtomicBool>,
+    tls: Option<Arc<rustls::ServerConfig>>,
 ) -> std::io::Result<()> {
     // Read request line + headers.
     let mut buf = Vec::new();
@@ -171,7 +174,10 @@ fn handle_conn(
         let hostport = target;
         let host = hostport.split(':').next().unwrap_or("");
         if host.eq_ignore_ascii_case(target_host) {
-            // We don't serve https; but be graceful.
+            // HSTS site: do a TLS MITM with a self-signed cert for the target.
+            if let Some(cfg) = tls {
+                return serve_tls(stream, cfg, sitekey, tx, stop);
+            }
             let _ = stream.write_all(b"HTTP/1.1 404 Not Found\r\n\r\n");
             return Ok(());
         }
@@ -293,6 +299,83 @@ fn captcha_page(sitekey: &str) -> String {
 function onSubmit(t){{fetch('{TOKEN_PATH}',{{method:'POST',body:t}});}}
 </script></body></html>"#
     )
+}
+
+/// Build a self-signed TLS config for the target host (MITM only for it).
+fn tls_config(host: &str) -> Result<rustls::ServerConfig> {
+    use rustls::pki_types::{CertificateDer, PrivateKeyDer};
+    let key = rcgen::generate_simple_self_signed(vec![host.to_string()])
+        .map_err(|e| Error::other(format!("cert gen: {e}")))?;
+    let cert = CertificateDer::from(key.cert.der().to_vec());
+    let privkey = PrivateKeyDer::Pkcs8(key.key_pair.serialize_der().into());
+    rustls::ServerConfig::builder()
+        .with_no_client_auth()
+        .with_single_cert(vec![cert], privkey)
+        .map_err(|e| Error::other(format!("tls config: {e}")))
+}
+
+/// Serve the captcha page over TLS (inside a CONNECT tunnel) for the target.
+fn serve_tls(
+    stream: TcpStream,
+    cfg: Arc<rustls::ServerConfig>,
+    sitekey: &str,
+    tx: &mpsc::Sender<String>,
+    stop: &Arc<std::sync::atomic::AtomicBool>,
+) -> std::io::Result<()> {
+    let conn = rustls::ServerConnection::new(cfg).map_err(std::io::Error::other)?;
+    let mut tls = rustls::StreamOwned::new(conn, stream);
+    // Read the decrypted request headers.
+    let mut buf = Vec::new();
+    let mut tmp = [0u8; 1024];
+    let header_end;
+    loop {
+        let n = tls.read(&mut tmp)?;
+        if n == 0 {
+            return Ok(());
+        }
+        buf.extend_from_slice(&tmp[..n]);
+        if let Some(pos) = find(&buf, b"\r\n\r\n") {
+            header_end = pos + 4;
+            break;
+        }
+        if buf.len() > 64 * 1024 {
+            return Ok(());
+        }
+    }
+    let head = String::from_utf8_lossy(&buf[..header_end]).to_string();
+    let mut lines = head.split("\r\n");
+    let request_line = lines.next().unwrap_or("");
+    let mut parts = request_line.split_whitespace();
+    let method = parts.next().unwrap_or("");
+    let path = parts.next().unwrap_or("");
+
+    if method == "POST" && path.starts_with(TOKEN_PATH) {
+        let clen = header_get(&head, "content-length")
+            .and_then(|s| s.parse::<usize>().ok())
+            .unwrap_or(0);
+        let mut body = buf[header_end..].to_vec();
+        while body.len() < clen {
+            let n = tls.read(&mut tmp)?;
+            if n == 0 {
+                break;
+            }
+            body.extend_from_slice(&tmp[..n]);
+        }
+        let token = String::from_utf8_lossy(&body).trim().to_string();
+        let _ = tx.send(token);
+        let _ =
+            tls.write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\nok");
+        stop.store(true, std::sync::atomic::Ordering::SeqCst);
+        return Ok(());
+    }
+    let page = captcha_page(sitekey);
+    let resp = format!(
+        "HTTP/1.1 200 OK\r\nContent-Type: text/html; charset=utf-8\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+        page.len(),
+        page
+    );
+    tls.write_all(resp.as_bytes())?;
+    Ok(())
 }
 
 fn split_target(target: &str) -> (String, String) {

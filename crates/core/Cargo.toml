@@ -28,6 +28,8 @@ rand.workspace = true
 sha2.workspace = true
 aes-gcm.workspace = true
 zip.workspace = true
+rustls.workspace = true
+rcgen.workspace = true
 
 [dev-dependencies]
 tokio = { workspace = true }
