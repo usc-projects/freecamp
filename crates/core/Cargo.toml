@@ -36,6 +36,7 @@ sysinfo.workspace = true
 [dev-dependencies]
 tokio = { workspace = true }
 tempfile = "3"
+tracing-subscriber.workspace = true
 
 [target.'cfg(windows)'.dependencies]
 winreg = "0.52"
