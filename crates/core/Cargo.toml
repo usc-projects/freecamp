@@ -30,6 +30,7 @@ aes-gcm.workspace = true
 zip.workspace = true
 rustls.workspace = true
 ring.workspace = true
+time.workspace = true
 rcgen.workspace = true
 sysinfo.workspace = true
 

@@ -359,15 +359,49 @@ fn ensure_crypto_provider() {
     }
 }
 
-/// Build a self-signed TLS config for the target host (MITM only for it).
+/// Build a proper TLS config for the target host (MITM only for it):
+/// a temporary Root CA + a server cert signed by it (valid dates, SAN, EKU).
+/// Returns (ServerConfig, leaf_cert_der).
 fn tls_config(host: &str) -> Result<(rustls::ServerConfig, Vec<u8>)> {
     ensure_crypto_provider();
+    use rcgen::{
+        BasicConstraints, CertificateParams, ExtendedKeyUsagePurpose, IsCa, KeyPair,
+        KeyUsagePurpose,
+    };
     use rustls::pki_types::{CertificateDer, PrivateKeyDer};
-    let key = rcgen::generate_simple_self_signed(vec![host.to_string()])
-        .map_err(|e| Error::other(format!("cert gen: {e}")))?;
-    let cert_der = key.cert.der().to_vec();
+
+    // Temporary Root CA.
+    let mut ca =
+        CertificateParams::new(vec![]).map_err(|e| Error::other(format!("ca params: {e}")))?;
+    ca.is_ca = IsCa::Ca(BasicConstraints::Unconstrained);
+    ca.key_usages = vec![KeyUsagePurpose::KeyCertSign, KeyUsagePurpose::CrlSign];
+    let now = time::OffsetDateTime::now_utc();
+    ca.not_before = now - time::Duration::days(1);
+    ca.not_after = now + time::Duration::days(365);
+    let ca_key = KeyPair::generate().map_err(|e| Error::other(format!("ca key: {e}")))?;
+    let ca_cert = ca
+        .self_signed(&ca_key)
+        .map_err(|e| Error::other(format!("ca self-sign: {e}")))?;
+
+    // Server cert signed by the CA, with SAN + serverAuth EKU + valid dates.
+    let mut srv = CertificateParams::new(vec![host.to_string()])
+        .map_err(|e| Error::other(format!("srv params: {e}")))?;
+    srv.is_ca = IsCa::NoCa;
+    srv.extended_key_usages = vec![ExtendedKeyUsagePurpose::ServerAuth];
+    srv.key_usages = vec![
+        KeyUsagePurpose::DigitalSignature,
+        KeyUsagePurpose::KeyEncipherment,
+    ];
+    srv.not_before = now - time::Duration::days(1);
+    srv.not_after = now + time::Duration::days(365);
+    let srv_key = KeyPair::generate().map_err(|e| Error::other(format!("srv key: {e}")))?;
+    let srv_cert = srv
+        .signed_by(&srv_key, &ca_cert, &ca_key)
+        .map_err(|e| Error::other(format!("srv sign: {e}")))?;
+
+    let cert_der = srv_cert.der().to_vec();
     let cert = CertificateDer::from(cert_der.clone());
-    let privkey = PrivateKeyDer::Pkcs8(key.key_pair.serialize_der().into());
+    let privkey = PrivateKeyDer::Pkcs8(srv_key.serialize_der().into());
     let cfg = rustls::ServerConfig::builder()
         .with_no_client_auth()
         .with_single_cert(vec![cert], privkey)
