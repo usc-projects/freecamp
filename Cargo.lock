@@ -1312,6 +1312,7 @@ version = "0.0.0"
 dependencies = [
  "aes-gcm",
  "async-trait",
+ "base64 0.22.1",
  "directories",
  "futures",
  "html-escape",

@@ -57,12 +57,13 @@ pub async fn solve_with(
 ) -> Result<String> {
     let (tx, rx) = mpsc::channel::<String>();
     tracing::info!(state = "LAUNCH_REQUESTED", browser = %browser.name, "captcha session");
-    let (proxy, cert_der) = start_proxy(challenge.clone(), tx)?;
+    let (proxy, material) = start_proxy(challenge.clone(), tx)?;
     let port = proxy.port;
 
     let url = format!("https://{}{}", challenge.host, CAPTCHA_PATH);
     let proxy_url = format!("http://127.0.0.1:{port}");
-    let mut launched = crate::browser_launch::launch(&browser, &proxy_url, &url)?;
+    let mut launched =
+        crate::browser_launch::launch(&browser, &proxy_url, &url, Some(&material.spki_b64))?;
     tracing::info!(
         state = "PROCESS_CREATED",
         launcher = launched.launcher_pid(),
@@ -90,14 +91,17 @@ pub async fn solve_with(
         }
     }
 
-    // Firefox: trust our self-signed cert via cert_override.txt (temp profile only).
+    // Firefox: import the Root CA into the temp profile's NSS db (certutil).
     if browser.kind == crate::browser::BrowserKind::Firefox {
-        if let Err(e) = crate::browser_launch::write_firefox_cert_override(
-            &launched.profile_dir,
-            &challenge.host,
-            &cert_der,
-        ) {
-            tracing::warn!("cert_override.txt: {e}");
+        if let Err(e) =
+            crate::browser_launch::import_firefox_ca(&launched.profile_dir, &material.ca_der)
+        {
+            tracing::warn!(error = %e, "NSS CA import failed; falling back to cert_override.txt");
+            let _ = crate::browser_launch::write_firefox_cert_override(
+                &launched.profile_dir,
+                &challenge.host,
+                &material.leaf_der,
+            );
         }
     }
 
@@ -144,7 +148,10 @@ impl ProxyHandle {
 }
 
 /// Start the proxy on a free port. Returns a handle with the chosen port.
-fn start_proxy(challenge: Challenge, tx: mpsc::Sender<String>) -> Result<(ProxyHandle, Vec<u8>)> {
+fn start_proxy(
+    challenge: Challenge,
+    tx: mpsc::Sender<String>,
+) -> Result<(ProxyHandle, TlsMaterial)> {
     let listener =
         TcpListener::bind("127.0.0.1:0").map_err(|e| Error::other(format!("proxy bind: {e}")))?;
     let port = listener
@@ -155,8 +162,8 @@ fn start_proxy(challenge: Challenge, tx: mpsc::Sender<String>) -> Result<(ProxyH
     let stop2 = stop.clone();
     let host = challenge.host.clone();
     let sitekey = challenge.sitekey.clone();
-    let (tls_cfg, cert_der) = tls_config(&host)?;
-    let tls = std::sync::Arc::new(tls_cfg);
+    let material = tls_config(&host)?;
+    let tls = material.cfg.clone();
 
     thread::spawn(move || {
         for stream in listener.incoming() {
@@ -175,7 +182,7 @@ fn start_proxy(challenge: Challenge, tx: mpsc::Sender<String>) -> Result<(ProxyH
         }
     });
 
-    Ok((ProxyHandle { port, stop }, cert_der))
+    Ok((ProxyHandle { port, stop }, material))
 }
 
 /// Handle one client connection (one request, keep-alive not needed).
@@ -362,7 +369,7 @@ fn ensure_crypto_provider() {
 /// Build a proper TLS config for the target host (MITM only for it):
 /// a temporary Root CA + a server cert signed by it (valid dates, SAN, EKU).
 /// Returns (ServerConfig, leaf_cert_der).
-fn tls_config(host: &str) -> Result<(rustls::ServerConfig, Vec<u8>)> {
+fn tls_config(host: &str) -> Result<TlsMaterial> {
     ensure_crypto_provider();
     use rcgen::{
         BasicConstraints, CertificateParams, DnType, ExtendedKeyUsagePurpose, IsCa, KeyPair,
@@ -405,14 +412,49 @@ fn tls_config(host: &str) -> Result<(rustls::ServerConfig, Vec<u8>)> {
         .map_err(|e| Error::other(format!("srv sign: {e}")))?;
 
     let cert_der = srv_cert.der().to_vec();
+    let ca_der = ca_cert.der().to_vec();
     let leaf = CertificateDer::from(cert_der.clone());
-    let ca = CertificateDer::from(ca_cert.der().to_vec());
+    let ca = CertificateDer::from(ca_der.clone());
     let privkey = PrivateKeyDer::Pkcs8(srv_key.serialize_der().into());
     let cfg = rustls::ServerConfig::builder()
         .with_no_client_auth()
         .with_single_cert(vec![leaf, ca], privkey)
         .map_err(|e| Error::other(format!("tls config: {e}")))?;
-    Ok((cfg, cert_der))
+
+    // SHA-256 of the leaf SubjectPublicKeyInfo (for Chromium SPKI exception).
+    let spki = build_spki(srv_key.public_key_raw());
+    let spki_hash = ring::digest::digest(&ring::digest::SHA256, &spki);
+    let spki_b64 = base64::Engine::encode(
+        &base64::engine::general_purpose::STANDARD,
+        spki_hash.as_ref(),
+    );
+
+    Ok(TlsMaterial {
+        cfg: std::sync::Arc::new(cfg),
+        leaf_der: cert_der,
+        ca_der,
+        spki_b64,
+    })
+}
+
+/// TLS material for one session.
+pub struct TlsMaterial {
+    pub cfg: std::sync::Arc<rustls::ServerConfig>,
+    pub leaf_der: Vec<u8>,
+    pub ca_der: Vec<u8>,
+    pub spki_b64: String,
+}
+
+/// Build the DER-encoded SubjectPublicKeyInfo for an ECDSA P-256 raw public key
+/// (0x04 || X || Y), with the standard P-256 SPKI prefix.
+fn build_spki(raw: &[u8]) -> Vec<u8> {
+    // SEQUENCE { SEQUENCE { OID ecPublicKey, OID prime256v1 }, BIT STRING { 0x04 X Y } }
+    let mut spki = vec![
+        0x30, 0x59, 0x30, 0x13, 0x06, 0x07, 0x2a, 0x86, 0x48, 0xce, 0x3d, 0x02, 0x01, 0x06, 0x08,
+        0x2a, 0x86, 0x48, 0xce, 0x3d, 0x03, 0x01, 0x07, 0x03, 0x42, 0x00,
+    ];
+    spki.extend_from_slice(raw);
+    spki
 }
 
 /// Serve the captcha page over TLS (inside a CONNECT tunnel) for the target.

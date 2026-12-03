@@ -73,7 +73,13 @@ impl Launched {
 }
 
 /// Build the argument list for a browser launch (pure; testable).
-pub fn build_args(browser: &Browser, profile_dir: &Path, proxy: &str, url: &str) -> Vec<String> {
+pub fn build_args(
+    browser: &Browser,
+    profile_dir: &Path,
+    proxy: &str,
+    url: &str,
+    spki_b64: Option<&str>,
+) -> Vec<String> {
     match browser.kind {
         BrowserKind::Chromium => {
             let mut a: Vec<String> = vec![
@@ -87,6 +93,9 @@ pub fn build_args(browser: &Browser, profile_dir: &Path, proxy: &str, url: &str)
                 "--disable-default-apps".into(),
                 format!("--proxy-server={proxy}"),
             ];
+            if let Some(b64) = spki_b64 {
+                a.push(format!("--ignore-certificate-errors-spki-list={b64}"));
+            }
             let mut feats: Vec<&str> = vec!["HttpsUpgrades"];
             if browser.name.to_lowercase().contains("edge") {
                 feats.push("msEdgeSidebarV2");
@@ -182,10 +191,15 @@ pub fn write_firefox_cert_override(profile_dir: &Path, host: &str, cert_der: &[u
 }
 
 /// Launch a browser with an isolated profile through the proxy.
-pub fn launch(browser: &Browser, proxy: &str, url: &str) -> Result<Launched> {
+pub fn launch(
+    browser: &Browser,
+    proxy: &str,
+    url: &str,
+    spki_b64: Option<&str>,
+) -> Result<Launched> {
     let profile_dir = unique_profile_dir();
     prepare_profile(browser, &profile_dir, proxy)?;
-    let args = build_args(browser, &profile_dir, proxy, url);
+    let args = build_args(browser, &profile_dir, proxy, url, spki_b64);
 
     tracing::info!(
         browser = %browser.name,
@@ -345,6 +359,54 @@ pub fn deploy_firefox_policies(install_dir: &Path) -> Result<PathBuf> {
     Ok(path)
 }
 
+/// Import the Freecamp Root CA into the temp Firefox profile's NSS db (certutil).
+/// Trust as an SSL server CA (C,,). Requires `certutil` (NSS) on PATH.
+pub fn import_firefox_ca(profile_dir: &Path, ca_der: &[u8]) -> Result<()> {
+    let db = format!("sql:{}", profile_dir.display());
+    // Init the NSS db (empty password).
+    let init = std::process::Command::new("certutil")
+        .args(["-d", &db, "-N", "--empty-password"])
+        .output();
+    match init {
+        Ok(o) if o.status.success() => {}
+        Ok(o) => {
+            tracing::warn!(stderr = %String::from_utf8_lossy(&o.stderr), "certutil init failed");
+        }
+        Err(e) => {
+            tracing::warn!(error = %e, "certutil not found; Firefox will need a manual exception");
+            return Err(Error::other("certutil not available"));
+        }
+    }
+    // Write CA to a temp file.
+    let ca_path = profile_dir.join("freecamp_ca.der");
+    std::fs::write(&ca_path, ca_der).map_err(|e| Error::io(&ca_path, e))?;
+    let out = std::process::Command::new("certutil")
+        .args([
+            "-d",
+            &db,
+            "-A",
+            "-n",
+            "Freecamp Local Root CA",
+            "-t",
+            "C,,",
+            "-i",
+        ])
+        .arg(&ca_path)
+        .output();
+    let _ = std::fs::remove_file(&ca_path);
+    match out {
+        Ok(o) if o.status.success() => {
+            tracing::info!("Freecamp Root CA imported into Firefox NSS db (C,,)");
+            Ok(())
+        }
+        Ok(o) => {
+            tracing::warn!(stderr = %String::from_utf8_lossy(&o.stderr), "certutil import failed");
+            Err(Error::other("certutil import failed"))
+        }
+        Err(e) => Err(Error::other(format!("certutil: {e}"))),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -362,6 +424,7 @@ mod tests {
             Path::new(r"C:\tmp\prof"),
             "http://127.0.0.1:8888",
             "http://x/y",
+            Some("SPKIB64"),
         );
         assert!(args.iter().any(|a| a == "--user-data-dir=C:\\tmp\\prof"));
         assert!(args.iter().any(|a| a == "--disable-extensions"));
@@ -376,12 +439,15 @@ mod tests {
             .any(|a| a == "--proxy-server=http://127.0.0.1:8888"));
         assert_eq!(args.last().unwrap(), "http://x/y");
         assert!(!args.iter().any(|a| a.contains("msEdgeSidebarV2")));
+        assert!(args
+            .iter()
+            .any(|a| a == "--ignore-certificate-errors-spki-list=SPKIB64"));
     }
 
     #[test]
     fn edge_args_include_sidebar_flag() {
         let b = chromium("msedge");
-        let args = build_args(&b, Path::new(r"C:\tmp\p"), "http://p", "http://x");
+        let args = build_args(&b, Path::new(r"C:\tmp\p"), "http://p", "http://x", None);
         assert!(args
             .iter()
             .any(|a| a == "--disable-features=HttpsUpgrades,msEdgeSidebarV2"));
@@ -390,7 +456,7 @@ mod tests {
     #[test]
     fn firefox_args_and_prefs() {
         let b = make_browser_for_test(PathBuf::from("/usr/bin/firefox"), "test");
-        let args = build_args(&b, Path::new("/tmp/p"), "http://p", "http://x");
+        let args = build_args(&b, Path::new("/tmp/p"), "http://p", "http://x", None);
         assert_eq!(args[0], "-no-remote");
         assert_eq!(args[1], "-profile");
         assert_eq!(args[2], "/tmp/p");
