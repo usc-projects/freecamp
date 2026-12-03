@@ -5,7 +5,7 @@
 **A fast, compact, cross-platform Bandcamp downloader written in pure Rust.**
 
 [![License: GPL v3](https://img.shields.io/badge/License-GPLv3-blue.svg)](LICENSE)
-[![Version](https://img.shields.io/badge/version-0.0.1.6-green.svg](VERSION)]
+[![Version](https://img.shields.io/badge/version-0.0.1.7-green.svg](VERSION)]
 [![Platform](https://img.shields.io/badge/platform-Windows%20%7C%20Linux%20%7C%20macOS-lightgrey.svg)](#)
 
 Freecamp downloads albums and tracks from Bandcamp — 128 kbps streams and
@@ -43,7 +43,7 @@ scriptable CLI for agents and automation.
 - **Localisation-ready** — Lua-backed translation architecture (English UI now,
   more languages later).
 - **CLI for agents** — every operation is scriptable with `--json` output.
-- **Interactive CAPTCHA sessions** — an independent implementation using a
+- **Interactive CAPTCHA sessions** — an original implementation using a
   local TLS-intercepting proxy, a disposable browser profile with temporary CA
   trust, and the installed browser. No extension, WebDriver/Selenium, browser
   account, or permanent profile change is required; the proxy, profile, CA and
@@ -102,7 +102,7 @@ or later**. See [`LICENSE`](LICENSE).
 
 - **Concept** — Peter Sølvert, USC Code.
 - **Code** — Baidu ERNIE-5.5-Flash.
-- **Local TLS MITM interception concept** — suggested by Gemini.
+- **Original CAPTCHA-session idea; local TLS MITM interception** — suggested by Gemini.
 
 ## Trademarks
 
