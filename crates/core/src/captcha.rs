@@ -107,14 +107,14 @@ pub async fn solve_with(
         if let Ok(t) = rx.try_recv() {
             break t;
         }
-        let alive = launched
-            .browser_pid
-            .map(crate::browser_launch::process_running)
-            .unwrap_or(false);
+        // Session is alive while ANY process references the temp profile
+        // (the launcher may exit; the real browser keeps the profile).
+        let alive = crate::browser_launch::profile_in_use(&launched.profile_dir);
         if !alive {
+            tracing::info!(state = "BROWSER_EXITED", profile = %launched.profile_dir.display(), "no process references the profile");
             proxy.shutdown();
             let _ = std::fs::remove_dir_all(&launched.profile_dir);
-            return Err(Error::other("browser closed before captcha was solved"));
+            return Ok(String::new());
         }
         if tokio::time::Instant::now() > deadline {
             proxy.shutdown();
@@ -400,11 +400,12 @@ fn tls_config(host: &str) -> Result<(rustls::ServerConfig, Vec<u8>)> {
         .map_err(|e| Error::other(format!("srv sign: {e}")))?;
 
     let cert_der = srv_cert.der().to_vec();
-    let cert = CertificateDer::from(cert_der.clone());
+    let leaf = CertificateDer::from(cert_der.clone());
+    let ca = CertificateDer::from(ca_cert.der().to_vec());
     let privkey = PrivateKeyDer::Pkcs8(srv_key.serialize_der().into());
     let cfg = rustls::ServerConfig::builder()
         .with_no_client_auth()
-        .with_single_cert(vec![cert], privkey)
+        .with_single_cert(vec![leaf, ca], privkey)
         .map_err(|e| Error::other(format!("tls config: {e}")))?;
     Ok((cfg, cert_der))
 }
@@ -425,12 +426,19 @@ fn serve_tls(
     tracing::info!("serve_tls: sent 200 Connection Established, starting TLS handshake");
     let conn = rustls::ServerConnection::new(cfg).map_err(std::io::Error::other)?;
     let mut tls = rustls::StreamOwned::new(conn, stream);
-    // Read the decrypted request headers.
+    tracing::info!("TLS handshake started");
+    // Read the decrypted request headers (drives the handshake).
     let mut buf = Vec::new();
     let mut tmp = [0u8; 1024];
     let header_end;
     loop {
-        let n = tls.read(&mut tmp)?;
+        let n = match tls.read(&mut tmp) {
+            Ok(n) => n,
+            Err(e) => {
+                tracing::warn!(error = %e, "TLS handshake failed");
+                return Err(e);
+            }
+        };
         if n == 0 {
             return Ok(());
         }
@@ -443,6 +451,13 @@ fn serve_tls(
             return Ok(());
         }
     }
+    let sni = tls.conn.server_name().unwrap_or("");
+    let ver = tls
+        .conn
+        .protocol_version()
+        .map(|v| v.as_str().unwrap_or("?"))
+        .unwrap_or("?");
+    tracing::info!(sni, version = ver, "TLS handshake completed");
     let head = String::from_utf8_lossy(&buf[..header_end]).to_string();
     let mut lines = head.split("\r\n");
     let request_line = lines.next().unwrap_or("");

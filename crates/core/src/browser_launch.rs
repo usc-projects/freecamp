@@ -135,7 +135,7 @@ pub fn prepare_profile(browser: &Browser, profile_dir: &Path, proxy: &str) -> Re
 pub fn firefox_proxy_prefs(proxy: &str) -> String {
     let (host, port) = parse_proxy(proxy);
     format!(
-        "user_pref(\"network.proxy.type\", 1);\nuser_pref(\"network.proxy.http\", \"{host}\");\nuser_pref(\"network.proxy.http_port\", {port});\nuser_pref(\"network.proxy.ssl\", \"{host}\");\nuser_pref(\"network.proxy.ssl_port\", {port});\nuser_pref(\"network.proxy.no_proxies_on\", \"localhost, 127.0.0.1\");\n"
+        "user_pref(\"network.proxy.type\", 1);\nuser_pref(\"network.proxy.http\", \"{host}\");\nuser_pref(\"network.proxy.http_port\", {port});\nuser_pref(\"network.proxy.ssl\", \"{host}\");\nuser_pref(\"network.proxy.ssl_port\", {port});\nuser_pref(\"network.proxy.share_proxy_settings\", true);\nuser_pref(\"network.proxy.no_proxies_on\", \"\");\n"
     )
 }
 
@@ -211,6 +211,12 @@ pub fn wait_for_browser_process(profile_dir: &Path, startup_timeout: Duration) -
         }
         std::thread::sleep(Duration::from_millis(250));
     }
+}
+
+/// True if ANY process currently references the temp profile (real browser alive).
+/// This distinguishes the launcher exiting from the actual browser session.
+pub fn profile_in_use(profile_dir: &Path) -> bool {
+    find_pid_by_cmdline(&profile_dir.to_string_lossy()).is_some()
 }
 
 /// True if a process with `pid` currently exists.
