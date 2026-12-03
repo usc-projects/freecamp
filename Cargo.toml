@@ -62,8 +62,21 @@ base64 = "0.22"
 sysinfo = "0.33"
 
 [profile.dev]
-# Keep debug builds fast to link (full debug info makes huge binaries slow to link).
-debug = "line-tables-only"
+# Line-tables-only debug info: keeps backtraces useful but small (fast to link).
+debug = 1
+
+[profile.test]
+debug = 1
+
+# Build scripts / proc-macros don't need debug info; skipping it shrinks the
+# target dir and speeds up builds. Does not affect application crate debug info.
+[profile.dev.build-override]
+debug = 0
+incremental = false
+
+[profile.test.build-override]
+debug = 0
+incremental = false
 
 [profile.release]
 opt-level = "z"
