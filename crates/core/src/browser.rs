@@ -34,10 +34,12 @@ pub enum BrowserKind {
     Firefox,
 }
 
-/// Result of discovery: the chosen browser (if any) plus diagnostics.
+/// Result of discovery: all browsers found (preference-ranked), the chosen one,
+/// and a diagnostic log.
 #[derive(Debug, Clone, Default)]
 pub struct Discovery {
     pub browser: Option<Browser>,
+    pub all: Vec<Browser>,
     pub diagnostics: Vec<String>,
 }
 
@@ -45,7 +47,7 @@ thread_local! {
     static CACHE: std::cell::RefCell<Option<Discovery>> = const { std::cell::RefCell::new(None) };
 }
 
-/// Discover a browser (cached per thread).
+/// Discover a browser (cached per thread). Returns the best candidate.
 pub fn find() -> Result<Browser> {
     let d = discover();
     match d.browser.clone() {
@@ -65,6 +67,13 @@ pub fn discover() -> Discovery {
         *c = Some(d.clone());
         d
     })
+}
+
+/// Discover **all** browsers (deduped, preference-ranked) plus diagnostics.
+/// Used by the interactive browser-selection dialog.
+pub fn discover_all() -> (Vec<Browser>, Vec<String>) {
+    let d = discover();
+    (d.all, d.diagnostics)
 }
 
 fn diagnostics_message(d: &Discovery) -> String {
@@ -125,9 +134,9 @@ fn discover_uncached() -> Discovery {
         }
     }
 
-    // De-duplicate by normalized path, then rank.
-    let selected = select(cands);
-    if let Some(b) = &selected {
+    // De-duplicate by normalized path, then rank by preference.
+    let all = rank(cands);
+    if let Some(b) = all.first() {
         diag.push(format!(
             "selected: {} ({}) via {}",
             b.name,
@@ -136,13 +145,14 @@ fn discover_uncached() -> Discovery {
         ));
     }
     Discovery {
-        browser: selected,
+        browser: all.first().cloned(),
+        all,
         diagnostics: diag,
     }
 }
 
-/// De-duplicate and pick the best candidate by preference order.
-fn select(cands: Vec<Browser>) -> Option<Browser> {
+/// De-duplicate by normalized path and sort by preference rank.
+fn rank(cands: Vec<Browser>) -> Vec<Browser> {
     let mut seen = std::collections::HashSet::new();
     let mut uniq: Vec<Browser> = Vec::new();
     for b in cands {
@@ -151,7 +161,8 @@ fn select(cands: Vec<Browser>) -> Option<Browser> {
             uniq.push(b);
         }
     }
-    uniq.into_iter().min_by_key(|b| preference_rank(&b.name))
+    uniq.sort_by_key(|b| preference_rank(&b.name));
+    uniq
 }
 
 /// Deterministic preference rank (lower = preferred).
@@ -186,6 +197,12 @@ fn make_browser(path: PathBuf, method: &'static str, version: Option<String>) ->
         method,
         version,
     }
+}
+
+/// Construct a browser for tests (deterministic, no filesystem).
+#[cfg(test)]
+pub(crate) fn make_browser_for_test(path: PathBuf, method: &'static str) -> Browser {
+    make_browser(path, method, None)
 }
 
 fn browser_name(path: &std::path::Path) -> String {
@@ -446,8 +463,8 @@ mod tests {
             b("Chrome", r"C:\c\chrome.exe"),
             b("Edge", r"C:\e\msedge.exe"),
         ];
-        let sel = select(cands).unwrap();
-        assert_eq!(sel.name, "Edge");
+        let all = rank(cands);
+        assert_eq!(all[0].name, "Edge");
     }
 
     #[test]
@@ -456,10 +473,11 @@ mod tests {
             b("Chrome", r"C:\c\chrome.exe"),
             b("Chrome", r"c:\C\chrome.EXE"),
         ];
-        let sel = select(cands).unwrap();
-        assert_eq!(sel.name, "Chrome");
-        // Only one unique path should remain; select returns one.
-        assert!(sel
+        let all = rank(cands);
+        assert_eq!(all.len(), 1);
+        assert_eq!(all[0].name, "Chrome");
+        // Only one unique path should remain.
+        assert!(all[0]
             .path
             .to_string_lossy()
             .to_lowercase()

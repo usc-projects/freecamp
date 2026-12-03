@@ -1,28 +1,51 @@
 //! Local captcha solve via MITM proxy + browser.
 //! Run: cargo run -p freecamp-core --example captcha_proxy -- <host> <sitekey>
+use std::io::Write;
 use std::time::Duration;
-#[tokio::main]
-async fn main() {
+
+fn main() {
     let host = std::env::args().nth(1).expect("host e.g. bandcamp.com");
     let sitekey = std::env::args().nth(2).expect("sitekey");
-    // Show browser discovery diagnostics first.
-    let d = freecamp_core::browser::discover();
-    for line in &d.diagnostics {
+
+    // Browser discovery + interactive selection if no override.
+    let (all, diag) = freecamp_core::browser::discover_all();
+    for line in &diag {
         println!("  {line}");
     }
-    match &d.browser {
-        Some(b) => println!("using {} ({})", b.name, b.path.display()),
-        None => {
-            println!("no browser found; set FREECAMP_BROWSER=<path>");
-            return;
+    let browser = if std::env::var("FREECAMP_BROWSER").is_ok() {
+        all.into_iter().next()
+    } else if all.is_empty() {
+        println!("no browser found; set FREECAMP_BROWSER=<path>");
+        return;
+    } else if all.len() == 1 {
+        all.into_iter().next()
+    } else {
+        println!("\nSelect a browser:");
+        for (i, b) in all.iter().enumerate() {
+            println!("  {}) {} ({})", i + 1, b.name, b.path.display());
         }
-    }
+        print!("choice [1]: ");
+        std::io::stdout().flush().ok();
+        let mut s = String::new();
+        std::io::stdin().read_line(&mut s).ok();
+        let idx = s.trim().parse::<usize>().unwrap_or(1).saturating_sub(1);
+        let n = all.len();
+        all.into_iter().nth(idx.min(n - 1))
+    };
+
+    let browser = match browser {
+        Some(b) => b,
+        None => return,
+    };
+    println!("using {} ({})", browser.name, browser.path.display());
+
     let ch = freecamp_core::captcha::Challenge {
         host: host.clone(),
         sitekey,
     };
     println!("launching browser for {host}; solve the captcha…");
-    match freecamp_core::captcha::solve(ch, Duration::from_secs(300)).await {
+    let rt = tokio::runtime::Runtime::new().unwrap();
+    match rt.block_on(freecamp_core::captcha::solve(ch, Duration::from_secs(300))) {
         Ok(t) => println!("TOKEN len={}", t.len()),
         Err(e) => println!("ERR: {e}"),
     }
