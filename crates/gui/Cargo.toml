@@ -17,6 +17,9 @@ freecamp-core = { path = "../core" }
 image.workspace = true
 reqwest.workspace = true
 eframe.workspace = true
+lucide-static-svg.workspace = true
+usvg.workspace = true
+resvg.workspace = true
 egui.workspace = true
 rfd.workspace = true
 tokio.workspace = true

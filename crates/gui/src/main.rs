@@ -8,11 +8,12 @@
 
 mod worker;
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 
 use eframe::egui;
 use egui::{Align, Color32, Context, Layout, RichText, Sense};
+use lucide_static_svg::Icon;
 use worker::{Command, Event, LogLevel, TrackRow, Worker};
 
 fn main() -> eframe::Result<()> {
@@ -85,6 +86,7 @@ struct FreecampApp {
     dark: bool,
     show_settings: bool,
     show_about: bool,
+    icons: HashMap<String, egui::TextureHandle>,
 }
 
 impl FreecampApp {
@@ -133,6 +135,7 @@ impl FreecampApp {
             dark,
             show_settings: false,
             show_about: false,
+            icons: HashMap::new(),
         }
     }
 
@@ -461,7 +464,7 @@ impl FreecampApp {
                         egui::TextEdit::singleline(&mut self.settings.download_path)
                             .desired_width(300.0),
                     );
-                    if ui.button("📁").clicked() {
+                    if icon_button(ui, &mut self.icons, Icon::FolderOpen, 18.0).clicked() {
                         if let Some(p) = rfd::FileDialog::new().pick_folder() {
                             self.settings.download_path = p.display().to_string();
                         }
@@ -770,7 +773,7 @@ impl eframe::App for FreecampApp {
                     egui::TextEdit::singleline(&mut self.settings.download_path)
                         .desired_width(200.0),
                 );
-                if ui.button("📁").clicked() {
+                if icon_button(ui, &mut self.icons, Icon::FolderOpen, 18.0).clicked() {
                     if let Some(p) = rfd::FileDialog::new().pick_folder() {
                         self.settings.download_path = p.display().to_string();
                     }
@@ -875,9 +878,8 @@ impl eframe::App for FreecampApp {
                                     egui::TextEdit::singleline(u)
                                         .desired_width(ui.available_width() - 24.0),
                                 );
-                                if ui
-                                    .add_enabled(!self.downloading, egui::Button::new("✕"))
-                                    .clicked()
+                                if !self.downloading
+                                    && icon_button(ui, &mut self.icons, Icon::X, 14.0).clicked()
                                 {
                                     to_remove = Some(i);
                                 }
@@ -888,9 +890,8 @@ impl eframe::App for FreecampApp {
                         }
                     });
                 ui.horizontal(|ui| {
-                    if ui
-                        .add_enabled(!self.downloading, egui::Button::new("➕ Add"))
-                        .clicked()
+                    if !self.downloading
+                        && icon_button(ui, &mut self.icons, Icon::Plus, 16.0).clicked()
                     {
                         self.urls.push(String::new());
                     }
@@ -1029,27 +1030,32 @@ impl FreecampApp {
                 }
                 any = true;
                 let row_selected = a.selected;
-                let icons = album_icons(a);
+                let has_own_cover = a.tracks.iter().any(|t| t.has_own_cover);
                 ui.horizontal(|ui| {
                     ui.add_enabled(
                         !self.downloading,
                         egui::Checkbox::without_text(&mut a.selected),
                     );
-                    let exp = if a.expanded { "▾" } else { "▸" };
-                    if ui
-                        .add_enabled(!self.downloading, egui::Button::new(exp))
-                        .clicked()
-                    {
+                    let exp = if a.expanded {
+                        Icon::ChevronDown
+                    } else {
+                        Icon::ChevronRight
+                    };
+                    if !self.downloading && icon_button(ui, &mut self.icons, exp, 14.0).clicked() {
                         a.expanded = !a.expanded;
                     }
                     ui.label(RichText::new(&a.title).strong());
                     if a.is_free {
                         ui.colored_label(accent, "FREE");
                     }
-                    ui.label(RichText::new(icons).color(Color32::GRAY));
-                    if ui
-                        .add_enabled(!self.downloading, egui::Button::new("🖼"))
-                        .clicked()
+                    if has_own_cover {
+                        icon_image(ui, &mut self.icons, Icon::Image, 12.0);
+                    }
+                    if a.is_free {
+                        icon_image(ui, &mut self.icons, Icon::Star, 12.0);
+                    }
+                    if !self.downloading
+                        && icon_button(ui, &mut self.icons, Icon::Image, 16.0).clicked()
                     {
                         if let Some(id) = a.art_id {
                             request_art = Some(id);
@@ -1081,7 +1087,7 @@ impl FreecampApp {
                                 ui.colored_label(accent, "FREE");
                             }
                             if t.has_own_cover {
-                                ui.label("🖼");
+                                icon_image(ui, &mut self.icons, Icon::Image, 12.0);
                             }
                             if !t.is_available {
                                 ui.colored_label(Color32::RED, "N/A");
@@ -1197,17 +1203,6 @@ impl FreecampApp {
     }
 }
 
-fn album_icons(a: &AlbumRow) -> String {
-    let mut s = String::new();
-    if a.tracks.iter().any(|t| t.has_own_cover) {
-        s.push('🖼');
-    }
-    if a.is_free {
-        s.push('★');
-    }
-    s
-}
-
 fn progress_bar(ui: &mut egui::Ui, fraction: f32, accent: Color32, alt: Color32, gradient: &str) {
     let w = 120.0;
     let (rect, _) = ui.allocate_exact_size(egui::vec2(w, 14.0), Sense::hover());
@@ -1226,6 +1221,72 @@ fn progress_bar(ui: &mut egui::Ui, fraction: f32, accent: Color32, alt: Color32,
             ui.painter().rect_filled(alt_rect, 3.0, alt);
         }
     }
+}
+
+fn icon_texture(
+    ctx: &Context,
+    cache: &mut HashMap<String, egui::TextureHandle>,
+    icon: Icon,
+) -> egui::TextureHandle {
+    let key = icon.to_string();
+    if let Some(t) = cache.get(&key) {
+        return t.clone();
+    }
+    let svg = std::str::from_utf8(icon.svg_bytes()).unwrap_or("");
+    let image = usvg::Tree::from_str(svg, &usvg::Options::default())
+        .ok()
+        .and_then(|tree| {
+            let size = tree.size();
+            let scale = 64.0 / size.width().max(size.height()).max(1.0);
+            let w = ((size.width() * scale).ceil() as u32).max(1);
+            let h = ((size.height() * scale).ceil() as u32).max(1);
+            let mut pixmap = resvg::tiny_skia::Pixmap::new(w, h)?;
+            resvg::render(
+                &tree,
+                resvg::tiny_skia::Transform::default(),
+                &mut pixmap.as_mut(),
+            );
+            let mut rgba = Vec::with_capacity((w * h * 4) as usize);
+            for px in pixmap.data().chunks_exact(4) {
+                rgba.extend_from_slice(px);
+            }
+            Some(egui::ColorImage::from_rgba_unmultiplied(
+                [w as usize, h as usize],
+                &rgba,
+            ))
+        })
+        .unwrap_or_else(|| egui::ColorImage::new([1, 1], Color32::TRANSPARENT));
+    let tex = ctx.load_texture(key.clone(), image, egui::TextureOptions::LINEAR);
+    cache.insert(key, tex.clone());
+    tex
+}
+
+fn icon_button(
+    ui: &mut egui::Ui,
+    cache: &mut HashMap<String, egui::TextureHandle>,
+    icon: Icon,
+    size: f32,
+) -> egui::Response {
+    let tex = icon_texture(ui.ctx(), cache, icon);
+    ui.add(
+        egui::Image::new(&tex)
+            .fit_to_exact_size(egui::vec2(size, size))
+            .sense(Sense::click()),
+    )
+}
+
+fn icon_image(
+    ui: &mut egui::Ui,
+    cache: &mut HashMap<String, egui::TextureHandle>,
+    icon: Icon,
+    size: f32,
+) -> egui::Response {
+    let tex = icon_texture(ui.ctx(), cache, icon);
+    ui.add(
+        egui::Image::new(&tex)
+            .fit_to_exact_size(egui::vec2(size, size))
+            .sense(Sense::hover()),
+    )
 }
 
 fn color_row(
