@@ -209,7 +209,7 @@ async fn handle_fetch_collection(
             return;
         }
     };
-    let resp = match client
+    let account = match client
         .get("https://bandcamp.com/account")
         .send()
         .await
@@ -220,6 +220,45 @@ async fn handle_fetch_collection(
             let _ = ev_tx.send(Event::Log {
                 level: LogLevel::Error,
                 message: format!("collection: {e} (identity cookie required)"),
+            });
+            return;
+        }
+    };
+    let account_html = match account.text().await {
+        Ok(h) => h,
+        Err(e) => {
+            let _ = ev_tx.send(Event::Log {
+                level: LogLevel::Error,
+                message: format!("collection read: {e}"),
+            });
+            return;
+        }
+    };
+    // The owner download links render on the public fan page, not /account.
+    let decoded = account_html.replace("&quot;", "\"");
+    let username = decoded
+        .find("\"username\":\"")
+        .and_then(|p| {
+            let rest = &decoded[p + 12..];
+            rest.find('\"').map(|e| rest[..e].to_string())
+        })
+        .unwrap_or_default();
+    let collection_url = if username.is_empty() {
+        "https://bandcamp.com/account".to_string()
+    } else {
+        format!("https://bandcamp.com/{username}")
+    };
+    let resp = match client
+        .get(&collection_url)
+        .send()
+        .await
+        .and_then(|r| r.error_for_status())
+    {
+        Ok(r) => r,
+        Err(e) => {
+            let _ = ev_tx.send(Event::Log {
+                level: LogLevel::Error,
+                message: format!("collection {collection_url}: {e}"),
             });
             return;
         }
