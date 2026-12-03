@@ -366,6 +366,66 @@ impl FreecampApp {
                         });
                     self.settings.cover_size = size;
                 });
+                ui.add_space(4.0);
+                ui.label("Palette:");
+                color_row(
+                    ui,
+                    "Background",
+                    &mut self.settings.palette.background,
+                    Color32::from_rgb(30, 30, 30),
+                );
+                color_row(
+                    ui,
+                    "Surface",
+                    &mut self.settings.palette.surface,
+                    Color32::from_rgb(45, 45, 45),
+                );
+                color_row(
+                    ui,
+                    "Text",
+                    &mut self.settings.palette.text,
+                    Color32::from_rgb(230, 230, 230),
+                );
+                color_row(
+                    ui,
+                    "Accent",
+                    &mut self.settings.palette.accent,
+                    Color32::from_rgb(46, 160, 90),
+                );
+                color_row(
+                    ui,
+                    "Progress",
+                    &mut self.settings.palette.progress,
+                    Color32::from_rgb(46, 160, 90),
+                );
+                color_row(
+                    ui,
+                    "Progress alt",
+                    &mut self.settings.palette.progress_alt,
+                    Color32::from_rgb(120, 220, 140),
+                );
+                if ui.button("Reset palette").clicked() {
+                    self.settings.palette = Default::default();
+                }
+                ui.horizontal(|ui| {
+                    ui.label("Progress gradient:");
+                    let mut g = self.settings.progress_style.gradient.clone();
+                    egui::ComboBox::from_id_salt("gradient")
+                        .selected_text(if g.is_empty() { "none" } else { &g })
+                        .show_ui(ui, |ui| {
+                            for v in ["none", "horizontal", "vertical"] {
+                                ui.selectable_value(&mut g, v.to_string(), v);
+                            }
+                        });
+                    self.settings.progress_style.gradient = g;
+                });
+                ui.horizontal(|ui| {
+                    ui.label("Progress preset:");
+                    ui.add(
+                        egui::TextEdit::singleline(&mut self.settings.progress_style.preset)
+                            .desired_width(160.0),
+                    );
+                });
 
                 ui.separator();
                 ui.heading("Downloads");
@@ -595,14 +655,50 @@ impl eframe::App for FreecampApp {
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
         self.drain_events();
 
-        // Theme.
-        ctx.set_visuals(if self.dark {
+        // Theme + palette.
+        let palette = self.settings.palette.clone();
+        let mut visuals = if self.dark {
             egui::Visuals::dark()
         } else {
             egui::Visuals::light()
-        });
+        };
+        if let Some(c) = palette.background {
+            let c = theme_color(c);
+            visuals.panel_fill = c;
+            visuals.window_fill = c;
+            visuals.extreme_bg_color = c;
+        }
+        if let Some(c) = palette.surface {
+            let c = theme_color(c);
+            visuals.widgets.inactive.bg_fill = c;
+            visuals.widgets.hovered.bg_fill = c;
+            visuals.widgets.active.bg_fill = c;
+        }
+        if let Some(c) = palette.text {
+            let c = theme_color(c);
+            visuals.widgets.inactive.fg_stroke.color = c;
+            visuals.widgets.hovered.fg_stroke.color = c;
+            visuals.widgets.active.fg_stroke.color = c;
+        }
+        if let Some(c) = palette.accent {
+            let c = theme_color(c);
+            visuals.hyperlink_color = c;
+            visuals.selection.bg_fill = c;
+        }
+        ctx.set_visuals(visuals);
 
-        let accent = Color32::from_rgb(46, 160, 90);
+        let accent = palette
+            .accent
+            .map(theme_color)
+            .unwrap_or(Color32::from_rgb(46, 160, 90));
+        let progress_color = palette
+            .progress
+            .map(theme_color)
+            .unwrap_or(Color32::from_rgb(46, 160, 90));
+        let progress_alt = palette
+            .progress_alt
+            .map(theme_color)
+            .unwrap_or(Color32::from_rgb(120, 220, 140));
         let danger = Color32::from_rgb(200, 60, 60);
 
         // Top bar.
@@ -756,8 +852,9 @@ impl eframe::App for FreecampApp {
             });
 
         // Centre: smart release list.
+        let gradient = self.settings.progress_style.gradient.clone();
         egui::CentralPanel::default().show(ctx, |ui| {
-            self.release_list_ui(ui, accent);
+            self.release_list_ui(ui, accent, progress_color, progress_alt, &gradient);
         });
 
         // Right column: cover + tags.
@@ -775,7 +872,14 @@ impl eframe::App for FreecampApp {
 }
 
 impl FreecampApp {
-    fn release_list_ui(&mut self, ui: &mut egui::Ui, accent: Color32) {
+    fn release_list_ui(
+        &mut self,
+        ui: &mut egui::Ui,
+        accent: Color32,
+        progress_color: Color32,
+        progress_alt: Color32,
+        gradient: &str,
+    ) {
         ui.horizontal(|ui| {
             ui.label(RichText::new("Releases").strong());
             ui.add_space(8.0);
@@ -887,7 +991,7 @@ impl FreecampApp {
                         if self.downloading {
                             let f = album_frac.get(&a.id).copied().unwrap_or(0.0);
                             if f > 0.0 {
-                                progress_bar(ui, f, accent);
+                                progress_bar(ui, f, progress_color, progress_alt, gradient);
                             }
                         }
                     });
@@ -1036,19 +1140,47 @@ fn album_icons(a: &AlbumRow) -> String {
     s
 }
 
-fn progress_bar(ui: &mut egui::Ui, fraction: f32, accent: Color32) {
+fn progress_bar(ui: &mut egui::Ui, fraction: f32, accent: Color32, alt: Color32, gradient: &str) {
     let w = 120.0;
     let (rect, _) = ui.allocate_exact_size(egui::vec2(w, 14.0), Sense::hover());
     ui.painter()
         .rect_filled(rect, 3.0, Color32::from_rgb(50, 50, 50));
     let fill = rect.width() * fraction.clamp(0.0, 1.0);
     if fill > 0.0 {
-        ui.painter().rect_filled(
-            egui::Rect::from_min_size(rect.min, egui::vec2(fill, rect.height())),
-            3.0,
-            accent,
-        );
+        let fill_rect = egui::Rect::from_min_size(rect.min, egui::vec2(fill, rect.height()));
+        ui.painter().rect_filled(fill_rect, 3.0, accent);
+        if gradient != "none" && fill > 4.0 {
+            let alt_w = (fill * 0.35).min(fill);
+            let alt_rect = egui::Rect::from_min_size(
+                egui::pos2(fill_rect.max.x - alt_w, fill_rect.min.y),
+                egui::vec2(alt_w, fill_rect.height()),
+            );
+            ui.painter().rect_filled(alt_rect, 3.0, alt);
+        }
     }
+}
+
+fn color_row(
+    ui: &mut egui::Ui,
+    label: &str,
+    slot: &mut Option<freecamp_core::config::ThemeColor>,
+    default: Color32,
+) {
+    ui.horizontal(|ui| {
+        ui.label(label);
+        let mut c = slot.map(theme_color).unwrap_or(default);
+        ui.color_edit_button_srgba(&mut c);
+        *slot = Some(freecamp_core::config::ThemeColor {
+            r: c.r(),
+            g: c.g(),
+            b: c.b(),
+            a: c.a(),
+        });
+    });
+}
+
+fn theme_color(c: freecamp_core::config::ThemeColor) -> Color32 {
+    Color32::from_rgba_unmultiplied(c.r, c.g, c.b, c.a)
 }
 /// Decode downloaded cover bytes into an egui ColorImage (UI thread).
 fn decode_cover(bytes: &[u8]) -> Option<egui::ColorImage> {
