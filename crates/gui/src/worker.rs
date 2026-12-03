@@ -9,8 +9,10 @@ use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 
+use freecamp_core::bandcamp::download::DownloadFormat;
 use freecamp_core::bandcamp::page::{parse_album_page, AlbumPage};
 use freecamp_core::bandcamp::url::{classify_url, UrlKind};
+use freecamp_core::collection::{parse_collection, CollectionItem};
 use freecamp_core::config::Settings;
 use freecamp_core::http::{build_client, ClientOptions};
 use freecamp_core::pipeline::{FnReporter, Pipeline, Progress, RunOptions};
@@ -20,12 +22,16 @@ use freecamp_core::pipeline::{FnReporter, Pipeline, Progress, RunOptions};
 pub enum Command {
     /// Fetch releases from URLs (no download).
     Fetch { urls: Vec<String> },
+    /// Fetch the signed-in user's purchased collection.
+    FetchCollection,
     /// Start downloading the given URLs.
     Download {
         urls: Vec<String>,
         out_dir: String,
         pattern: String,
     },
+    /// Download selected collection items.
+    DownloadCollection(Vec<CollectionItem>),
     /// Stop the current download.
     Stop,
     /// Request a cover preview image by art id.
@@ -76,6 +82,13 @@ pub enum Event {
     Finished { jobs: usize, files: usize },
     /// A per-job failure.
     Failed { title: String, message: String },
+    /// A purchased collection item.
+    CollectionItem {
+        item_id: u64,
+        item_type: String,
+        title: String,
+        download_url: Option<String>,
+    },
     /// Fetch finished.
     FetchDone,
     /// Cover preview bytes (decoded on the UI thread).
@@ -143,6 +156,9 @@ async fn run_worker(
                 handle_fetch(&settings, &urls, &ev_tx).await;
                 let _ = ev_tx.send(Event::FetchDone);
             }
+            Command::FetchCollection => {
+                handle_fetch_collection(&settings, &ev_tx).await;
+            }
             Command::Download {
                 urls,
                 out_dir,
@@ -150,8 +166,14 @@ async fn run_worker(
             } => {
                 handle_download(&settings, &urls, &out_dir, &pattern, &ev_tx).await;
             }
+            Command::DownloadCollection(items) => {
+                handle_collection_download(&settings, &items, &ev_tx).await;
+            }
             Command::Stop => {
                 STOP.store(true, Ordering::SeqCst);
+                if let Some(c) = COLLECTION_CANCEL.get() {
+                    c.cancel();
+                }
             }
             Command::Cover { art_id } => {
                 handle_cover(art_id, &ev_tx).await;
@@ -169,6 +191,198 @@ async fn run_worker(
 }
 
 static STOP: AtomicBool = AtomicBool::new(false);
+
+static COLLECTION_CANCEL: std::sync::OnceLock<freecamp_core::download::CancelFlag> =
+    std::sync::OnceLock::new();
+
+async fn handle_fetch_collection(
+    settings: &Settings,
+    ev_tx: &tokio::sync::mpsc::UnboundedSender<Event>,
+) {
+    let client = match make_client(settings) {
+        Ok(c) => c,
+        Err(e) => {
+            let _ = ev_tx.send(Event::Log {
+                level: LogLevel::Error,
+                message: format!("client: {e}"),
+            });
+            return;
+        }
+    };
+    let resp = match client
+        .get("https://bandcamp.com/account")
+        .send()
+        .await
+        .and_then(|r| r.error_for_status())
+    {
+        Ok(r) => r,
+        Err(e) => {
+            let _ = ev_tx.send(Event::Log {
+                level: LogLevel::Error,
+                message: format!("collection: {e} (identity cookie required)"),
+            });
+            return;
+        }
+    };
+    let html = match resp.text().await {
+        Ok(h) => h,
+        Err(e) => {
+            let _ = ev_tx.send(Event::Log {
+                level: LogLevel::Error,
+                message: format!("collection read: {e}"),
+            });
+            return;
+        }
+    };
+    match parse_collection(&html) {
+        Ok(items) => {
+            let _ = ev_tx.send(Event::Log {
+                level: LogLevel::Info,
+                message: format!("collection: {} item(s)", items.len()),
+            });
+            for it in items {
+                let _ = ev_tx.send(Event::CollectionItem {
+                    item_id: it.item_id,
+                    item_type: it.item_type,
+                    title: it.title,
+                    download_url: it.download_url,
+                });
+            }
+        }
+        Err(e) => {
+            let _ = ev_tx.send(Event::Log {
+                level: LogLevel::Warn,
+                message: format!("collection parse: {e}"),
+            });
+        }
+    }
+}
+
+fn collection_safe(s: &str) -> String {
+    s.chars()
+        .map(|c| {
+            if c.is_alphanumeric() || c == ' ' || c == '-' || c == '_' {
+                c
+            } else {
+                '_'
+            }
+        })
+        .collect::<String>()
+        .trim()
+        .to_string()
+}
+
+async fn handle_collection_download(
+    settings: &Settings,
+    items: &[CollectionItem],
+    ev_tx: &tokio::sync::mpsc::UnboundedSender<Event>,
+) {
+    let client = match make_client(settings) {
+        Ok(c) => c,
+        Err(e) => {
+            let _ = ev_tx.send(Event::Log {
+                level: LogLevel::Error,
+                message: format!("client: {e}"),
+            });
+            return;
+        }
+    };
+    let cancel = COLLECTION_CANCEL.get_or_init(freecamp_core::download::CancelFlag::new);
+    cancel.reset();
+    let format = DownloadFormat::from_name(&settings.free.format).unwrap_or(DownloadFormat::Flac);
+    let out_dir = std::path::PathBuf::from(&settings.download_path);
+    let mut files = 0usize;
+    let mut jobs = 0usize;
+    for it in items {
+        if cancel.is_cancelled() {
+            break;
+        }
+        let Some(page_url) = it.download_url.as_deref() else {
+            continue;
+        };
+        jobs += 1;
+        let title = if it.title.trim().is_empty() {
+            format!("item-{}", it.item_id)
+        } else {
+            it.title.clone()
+        };
+        let dir = out_dir.join(collection_safe(&title));
+        if let Err(e) = tokio::fs::create_dir_all(&dir).await {
+            let _ = ev_tx.send(Event::Log {
+                level: LogLevel::Error,
+                message: format!("mkdir {}: {e}", dir.display()),
+            });
+            continue;
+        }
+        let direct =
+            match freecamp_core::free::resolve_collection_download_url(&client, page_url, format)
+                .await
+            {
+                Ok(u) => u,
+                Err(e) => {
+                    let _ = ev_tx.send(Event::Log {
+                        level: LogLevel::Error,
+                        message: format!("resolve {title}: {e}"),
+                    });
+                    continue;
+                }
+            };
+        let dest = dir.join(format!("{}.zip", collection_safe(&title)));
+        let opts = freecamp_core::download::DownloadOptions {
+            connections: settings.download.max_connections_per_file.max(1),
+            resume: settings.download.resume,
+            delete_incomplete_on_failure: settings.download.delete_incomplete_on_failure,
+        };
+        let _ = ev_tx.send(Event::Progress {
+            name: title.clone(),
+            fraction: 0.01,
+        });
+        match freecamp_core::download::download_file(&client, &direct, &dest, &opts, cancel).await {
+            Ok(_) => {
+                let is_zip = tokio::fs::read(&dest)
+                    .await
+                    .map(|b| b.len() >= 4 && &b[0..4] == b"PK\x03\x04")
+                    .unwrap_or(false);
+                if is_zip {
+                    match freecamp_core::archive::unpack(&dest, &dir) {
+                        Ok(unpacked) => {
+                            let _ = tokio::fs::remove_file(&dest).await;
+                            files += unpacked.len();
+                            for f in unpacked {
+                                let _ = ev_tx.send(Event::FileDone {
+                                    name: f.display().to_string(),
+                                });
+                            }
+                        }
+                        Err(e) => {
+                            let _ = ev_tx.send(Event::Log {
+                                level: LogLevel::Warn,
+                                message: format!("unpack {title}: {e}"),
+                            });
+                        }
+                    }
+                } else {
+                    files += 1;
+                    let _ = ev_tx.send(Event::FileDone {
+                        name: dest.display().to_string(),
+                    });
+                }
+                let _ = ev_tx.send(Event::Progress {
+                    name: title.clone(),
+                    fraction: 1.0,
+                });
+                let _ = ev_tx.send(Event::ReleaseDone { title, files: 1 });
+            }
+            Err(e) => {
+                let _ = ev_tx.send(Event::Failed {
+                    title,
+                    message: e.to_string(),
+                });
+            }
+        }
+    }
+    let _ = ev_tx.send(Event::Finished { jobs, files });
+}
 
 fn make_client(settings: &Settings) -> freecamp_core::Result<reqwest::Client> {
     // Identity is the only cookie needed; load it from the encrypted store.
