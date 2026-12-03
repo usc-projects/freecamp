@@ -27,6 +27,9 @@ All notable changes to Freecamp are documented here. The format follows
 - CLI (`fetch`/`download`/`version`, `--json`) and an egui GUI shell with
   decoupled layout (links+Fetch, log, release list, cover, tag panel, bottom
   bar with path/pattern/Download·Settings·About, dark/light).
+- GUI collection fetch: identity-only purchased items, checkboxes and
+  download-selected with stop/resume; identity can be saved encrypted from
+  Settings.
 - GUI settings dialog: theme, cover size, download path/pattern and engine
   tuning, artwork (including PNG alpha stripping), free-download providers, and
   portable/user/registry config location with Save/Reload.

@@ -44,6 +44,15 @@ struct AlbumRow {
     expanded: bool,
 }
 
+/// A purchased item in the user's collection.
+struct CollectionRow {
+    item_id: u64,
+    item_type: String,
+    title: String,
+    download_url: Option<String>,
+    selected: bool,
+}
+
 /// The application state.
 struct FreecampApp {
     worker: Worker,
@@ -55,6 +64,8 @@ struct FreecampApp {
 
     albums: Vec<AlbumRow>,
     standalone_tracks: Vec<(TrackRow, String, bool)>,
+    collection: Vec<CollectionRow>,
+    identity_input: String,
 
     log: Vec<(LogLevel, String)>,
     selected_log_autoscroll: bool,
@@ -98,6 +109,8 @@ impl FreecampApp {
             filter: String::new(),
             albums: Vec::new(),
             standalone_tracks: Vec::new(),
+            collection: Vec::new(),
+            identity_input: freecamp_core::auth::load_identity(&exe_dir).unwrap_or_default(),
             log: vec![(LogLevel::Info, "Freecamp ready.".to_string())],
             selected_log_autoscroll: true,
             downloading: false,
@@ -177,6 +190,21 @@ impl FreecampApp {
                     };
                     self.standalone_tracks.push((tr, url, false));
                 }
+                Event::CollectionItem {
+                    item_id,
+                    item_type,
+                    title,
+                    download_url,
+                } => {
+                    self.push_log(LogLevel::Info, format!("collection: {title} ({item_type})"));
+                    self.collection.push(CollectionRow {
+                        item_id,
+                        item_type,
+                        title,
+                        download_url,
+                        selected: false,
+                    });
+                }
                 Event::Log { level, message } => self.push_log(level, message),
                 Event::Progress { name, fraction } => {
                     self.progress.insert(name, fraction);
@@ -237,6 +265,29 @@ impl FreecampApp {
             out_dir: self.settings.download_path.clone(),
             pattern: self.settings.pattern.clone(),
         });
+    }
+
+    fn start_collection_download(&mut self) {
+        let items: Vec<freecamp_core::collection::CollectionItem> = self
+            .collection
+            .iter()
+            .filter(|c| c.selected && c.download_url.is_some())
+            .map(|c| freecamp_core::collection::CollectionItem {
+                item_id: c.item_id,
+                item_type: c.item_type.clone(),
+                tralbum_id: c.item_id,
+                title: c.title.clone(),
+                download_url: c.download_url.clone(),
+            })
+            .collect();
+        if items.is_empty() {
+            self.push_log(LogLevel::Warn, "no collection items selected");
+            return;
+        }
+        self.downloading = true;
+        self.progress.clear();
+        self.done_files.clear();
+        self.worker.send(Command::DownloadCollection(items));
     }
 
     /// Request a cover preview for an art id (loaded by the worker).
@@ -432,6 +483,25 @@ impl FreecampApp {
                 ui.separator();
                 ui.heading("Configuration");
                 ui.horizontal(|ui| {
+                    ui.label("Identity:");
+                    ui.add(
+                        egui::TextEdit::singleline(&mut self.identity_input)
+                            .password(true)
+                            .desired_width(260.0),
+                    );
+                    if ui.button("Save identity").clicked() {
+                        match freecamp_core::auth::save_identity(
+                            &exe_dir(),
+                            self.identity_input.trim(),
+                        ) {
+                            Ok(()) => {
+                                self.push_log(LogLevel::Info, "identity saved (encrypted auth.dat)")
+                            }
+                            Err(e) => self.push_log(LogLevel::Error, format!("save identity: {e}")),
+                        }
+                    }
+                });
+                ui.horizontal(|ui| {
                     ui.label("Location:");
                     let mut loc = self.settings.location;
                     egui::ComboBox::from_id_salt("config_location")
@@ -507,6 +577,13 @@ impl FreecampApp {
             self.show_about = false;
         }
     }
+}
+
+fn exe_dir() -> PathBuf {
+    std::env::current_exe()
+        .ok()
+        .and_then(|p| p.parent().map(|p| p.to_path_buf()))
+        .unwrap_or_else(|| PathBuf::from("."))
 }
 
 fn is_system_light() -> bool {
@@ -597,6 +674,13 @@ impl eframe::App for FreecampApp {
                 ui.horizontal(|ui| {
                     ui.label(RichText::new("Links").strong());
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                        if ui
+                            .add_enabled(!self.downloading, egui::Button::new("Collection"))
+                            .clicked()
+                        {
+                            self.push_log(LogLevel::Info, "fetching collection");
+                            self.worker.send(Command::FetchCollection);
+                        }
                         if ui
                             .add_enabled(!self.downloading, egui::Button::new("Fetch releases"))
                             .clicked()
@@ -723,6 +807,35 @@ impl FreecampApp {
             });
         });
         ui.separator();
+
+        if !self.collection.is_empty() {
+            ui.horizontal(|ui| {
+                ui.label(RichText::new("Collection").strong());
+                ui.label(RichText::new(format!("({})", self.collection.len())).small());
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    if ui
+                        .add_enabled(!self.downloading, egui::Button::new("Download selected"))
+                        .clicked()
+                    {
+                        self.start_collection_download();
+                    }
+                });
+            });
+            for c in &mut self.collection {
+                ui.horizontal(|ui| {
+                    ui.add_enabled(
+                        !self.downloading && c.download_url.is_some(),
+                        egui::Checkbox::without_text(&mut c.selected),
+                    );
+                    ui.label(RichText::new(&c.title).strong());
+                    ui.label(RichText::new(&c.item_type).small().color(Color32::GRAY));
+                    if c.download_url.is_none() {
+                        ui.colored_label(Color32::GRAY, "no download link");
+                    }
+                });
+            }
+            ui.separator();
+        }
 
         let filter = self.filter.to_lowercase();
         let matches = |s: &str| filter.is_empty() || s.to_lowercase().contains(&filter);
