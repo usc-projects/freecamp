@@ -5,7 +5,7 @@ use std::time::Duration;
 
 // Bandcamp login page reCAPTCHA Enterprise public site key (from
 // enterprise.js?render=... on bandcamp.com/login). Not a secret.
-const DEFAULT_SITEKEY: &str = "6LeBNSocAAAAADrhkgX9-hQq4E4K1P_HVzB7IDFD";
+const DEFAULT_SITEKEY: &str = "6LfhSPgSAAAAAPwto_qzHuwSmjgfrkg35xXXu_8K";
 
 fn main() {
     let host = std::env::args()

@@ -93,15 +93,12 @@ pub async fn solve_with(
 
     // Firefox: import the Root CA into the temp profile's NSS db (certutil).
     if browser.kind == crate::browser::BrowserKind::Firefox {
-        if let Err(e) =
-            crate::browser_launch::import_firefox_ca(&launched.profile_dir, &material.ca_der)
-        {
-            tracing::warn!(error = %e, "NSS CA import failed; falling back to cert_override.txt");
-            let _ = crate::browser_launch::write_firefox_cert_override(
-                &launched.profile_dir,
-                &challenge.host,
-                &material.leaf_der,
-            );
+        if let Err(e) = crate::browser_launch::import_firefox_ca(
+            &browser.path,
+            &launched.profile_dir,
+            &material.ca_der,
+        ) {
+            tracing::warn!(error = %e, "Firefox profile CA import failed; continuing without CA trust (manual exception may be needed)");
         }
     }
 
@@ -333,17 +330,31 @@ fn tunnel(mut client: TcpStream, hostport: &str) -> std::io::Result<()> {
     Ok(())
 }
 
-/// The captcha HTML page (reCAPTCHA v2 checkbox).
+/// The captcha HTML page.
+///
+/// Bandcamp's login uses **invisible reCAPTCHA** (its JS calls
+/// `Captcha.renderInvisible()` then `execute(callback)`), not a checkbox and
+/// not v3 score. We reproduce that: render invisible, then execute to obtain a
+/// token (a challenge may appear if Google deems it necessary).
 fn captcha_page(sitekey: &str) -> String {
     format!(
         r#"<!doctype html><html><head><meta charset="utf-8">
 <title>Freecamp captcha</title>
-<script src="https://www.google.com/recaptcha/enterprise.js?render=explicit" async defer></script>
+<script src="https://www.google.com/recaptcha/api.js?onload=onReady&render=explicit" async defer></script>
 <style>body{{font-family:sans-serif;padding:2rem}}</style></head>
 <body><h1>Freecamp captcha</h1>
-<p>Solve the captcha; the window closes automatically.</p>
-<div class="g-recaptcha" data-sitekey="{sitekey}" data-callback="onSubmit"></div>
+<p id="status">Preparing…</p>
+<div id="rc"></div>
 <script>
+var widgetId=null;
+function onReady(){{
+  try {{
+    if(!window.grecaptcha){{document.getElementById('status').textContent='grecaptcha missing';return;}}
+    widgetId=grecaptcha.render('rc',{{sitekey:'{sitekey}',invisible:true,callback:onSubmit}});
+    document.getElementById('status').textContent='Executing…';
+    grecaptcha.execute(widgetId);
+  }}catch(e){{document.getElementById('status').textContent='ERR:'+e;}}
+}}
 function onSubmit(t){{fetch('{TOKEN_PATH}',{{method:'POST',body:t}});}}
 </script></body></html>"#
     )
@@ -589,6 +600,7 @@ mod tests {
     fn captcha_page_has_sitekey() {
         let p = captcha_page("ABC123");
         assert!(p.contains("ABC123"));
-        assert!(p.contains("recaptcha/enterprise.js"));
+        assert!(p.contains("recaptcha/api.js"));
+        assert!(p.contains("invisible:true"));
     }
 }
