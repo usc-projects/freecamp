@@ -61,6 +61,7 @@ pub fn build_args(browser: &Browser, profile_dir: &Path, proxy: &str, url: &str)
                 "--disable-background-networking".into(),
                 "--disable-component-update".into(),
                 "--disable-default-apps".into(),
+                "--ignore-certificate-errors".into(),
                 format!("--proxy-server={proxy}"),
             ];
             // Combine disable-features into one flag (later flags override).

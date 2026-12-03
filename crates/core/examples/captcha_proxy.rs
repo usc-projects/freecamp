@@ -43,9 +43,13 @@ fn main() {
         host: host.clone(),
         sitekey,
     };
-    println!("launching browser for {host}; solve the captcha…");
+    println!("launching {} for {host}; solve the captcha…", browser.name);
     let rt = tokio::runtime::Runtime::new().unwrap();
-    match rt.block_on(freecamp_core::captcha::solve(ch, Duration::from_secs(300))) {
+    match rt.block_on(freecamp_core::captcha::solve_with(
+        browser,
+        ch,
+        Duration::from_secs(300),
+    )) {
         Ok(t) => println!("TOKEN len={}", t.len()),
         Err(e) => println!("ERR: {e}"),
     }
