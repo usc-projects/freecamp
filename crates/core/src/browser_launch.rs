@@ -200,9 +200,17 @@ pub fn launch(
     proxy: &str,
     url: &str,
     spki_b64: Option<&str>,
+    ca_der: Option<&[u8]>,
 ) -> Result<Launched> {
     let profile_dir = unique_profile_dir();
     prepare_profile(browser, &profile_dir, proxy)?;
+    // Import the CA before the browser starts so Firefox reads the trust db
+    // during profile initialization (writing it after startup is racy).
+    if browser.kind == BrowserKind::Firefox {
+        if let Some(ca) = ca_der {
+            import_firefox_ca(&browser.path, &profile_dir, ca)?;
+        }
+    }
     let args = build_args(browser, &profile_dir, proxy, url, spki_b64);
 
     tracing::info!(
@@ -403,14 +411,17 @@ fn find_nss_certutil(browser_path: &Path) -> Option<PathBuf> {
 /// Trust as an SSL server CA (C,,). Uses the Mozilla NSS certutil only.
 pub fn import_firefox_ca(browser_path: &Path, profile_dir: &Path, ca_der: &[u8]) -> Result<()> {
     // Mozilla NSS certutil is not bundled with Firefox and the upstream
-    // nss-tools project is archived; writing cert9.db directly risks corrupting
-    // the profile. If certutil is absent, log and let the user accept a manual
-    // certificate exception (the token flow still works).
+    // nss-tools project is archived. If it is absent, write the one-time
+    // profile's NSS databases directly (see write_nss_cert9db).
     let certutil = match find_nss_certutil(browser_path) {
         Some(p) => p,
         None => {
-            // No certutil: write the NSS cert9.db directly (one-time temp profile).
+            // No certutil: write the NSS databases directly (one-time temp
+            // profile). key4.db is normally created by Firefox, but create a
+            // minimal one if it is not there yet so NSS does not see a cert db
+            // without its key db.
             tracing::info!("NSS certutil not found; writing cert9.db directly");
+            write_nss_key4db(profile_dir)?;
             return write_nss_cert9db(profile_dir, "Freecamp Local Root CA", ca_der);
         }
     };
@@ -574,37 +585,24 @@ mod tests {
     }
 }
 
-/// Write a minimal NSS cert9.db (SQLite) trusting `ca_der` as an SSL server CA.
+/// Write a minimal NSS key4.db if it does not already exist.
 ///
-/// Mirrors what `certutil -A ... -t "C,,"` produces: a single cert row plus the
-/// NSS trust attributes (`CKA_NSS_TRUST_*`). The temp profile is one-time and
-/// deleted after the session, so a minimal db is sufficient.
-///
-/// NSS attribute numbers (vendor-defined, from pkcs11n.h):
-/// `CKA_NSS_TRUST_BASE = 0xCE536350`; serverAuth=+8, clientAuth=+9,
-/// codeSigning=+10, email=+11. Trust value for `C` (CA) on serverAuth is
-/// `CKA_TRUST_CA|CKA_TRUST_SERVER_AUTH` = 0x40|0x08 = 0x48.
-pub fn write_nss_cert9db(profile_dir: &Path, nickname: &str, ca_der: &[u8]) -> Result<()> {
-    use rusqlite::{Connection, OptionalExtension};
+/// Firefox normally creates this file while starting. NSS only needs the
+/// `nssPrivate` and `metaData` tables to exist; missing attribute columns are
+/// added by NSS when it opens the database read-write.
+pub fn write_nss_key4db(profile_dir: &Path) -> Result<()> {
+    use rusqlite::Connection;
+
     std::fs::create_dir_all(profile_dir).map_err(|e| Error::io(profile_dir, e))?;
-    let db_path = profile_dir.join("cert9.db");
+    let db_path = profile_dir.join("key4.db");
+    if db_path.exists() {
+        return Ok(());
+    }
     let conn = Connection::open(&db_path)
         .map_err(|e| Error::other(format!("open {}: {e}", db_path.display())))?;
-
-    // Minimal NSS sql schema (attribute columns a{N}).
     conn.execute_batch(
-        "CREATE TABLE IF NOT EXISTS certs (
-            id INTEGER PRIMARY KEY,
-            a3 TEXT,
-            a81 TEXT,
-            a101 TEXT,
-            a102 BLOB,
-            a108 BLOB,
-            a17 BLOB,
-            a3461272408 INTEGER,
-            a3461272409 INTEGER,
-            a3461272410 INTEGER,
-            a3461272411 INTEGER
+        "CREATE TABLE IF NOT EXISTS nssPrivate (
+            id INTEGER PRIMARY KEY UNIQUE ON CONFLICT ABORT
         );
         CREATE TABLE IF NOT EXISTS metaData (
             id INTEGER PRIMARY KEY UNIQUE ON CONFLICT REPLACE,
@@ -612,41 +610,180 @@ pub fn write_nss_cert9db(profile_dir: &Path, nickname: &str, ca_der: &[u8]) -> R
             item2
         );",
     )
-    .map_err(|e| Error::other(format!("cert9 schema: {e}")))?;
+    .map_err(|e| Error::other(format!("key4 schema: {e}")))?;
+    tracing::info!(db = %db_path.display(), "wrote minimal NSS key4.db");
+    Ok(())
+}
 
-    // metaData version row (NSS uses this to detect schema version).
-    let has_meta: Option<i64> = conn
-        .query_row("SELECT id FROM metaData WHERE id=1", [], |r| r.get(0))
-        .optional()
-        .map_err(|e| Error::other(format!("meta query: {e}")))?;
-    if has_meta.is_none() {
-        conn.execute(
-            "INSERT INTO metaData (id, item1, item2) VALUES (1, 'version', '9')",
-            [],
-        )
-        .map_err(|e| Error::other(format!("meta insert: {e}")))?;
+/// Read one DER TLV element, returning its tag and content slice.
+fn der_element<'a>(data: &'a [u8], pos: &mut usize) -> Result<(u8, &'a [u8])> {
+    if *pos >= data.len() {
+        return Err(Error::other("DER: unexpected end of data"));
+    }
+    let tag = data[*pos];
+    *pos += 1;
+    if *pos >= data.len() {
+        return Err(Error::other("DER: missing length"));
+    }
+    let first = data[*pos];
+    *pos += 1;
+    let len = if first & 0x80 == 0 {
+        first as usize
+    } else {
+        let n = (first & 0x7f) as usize;
+        if n == 0 || n > 4 || *pos + n > data.len() {
+            return Err(Error::other("DER: unsupported length"));
+        }
+        let mut l = 0usize;
+        for _ in 0..n {
+            l = (l << 8) | data[*pos] as usize;
+            *pos += 1;
+        }
+        l
+    };
+    let end = *pos + len;
+    if end > data.len() {
+        return Err(Error::other("DER: truncated value"));
+    }
+    let value = &data[*pos..end];
+    *pos = end;
+    Ok((tag, value))
+}
+
+/// Extract the serial, issuer and subject DER fields from a certificate.
+fn cert_fields(ca_der: &[u8]) -> Result<(Vec<u8>, Vec<u8>, Vec<u8>)> {
+    let mut p = 0;
+    let (tag, cert_content) = der_element(ca_der, &mut p)?;
+    if tag != 0x30 {
+        return Err(Error::other("certificate is not a DER sequence"));
+    }
+    let mut q = 0;
+    let (tag, tbs) = der_element(cert_content, &mut q)?;
+    if tag != 0x30 {
+        return Err(Error::other("TBSCertificate is not a DER sequence"));
     }
 
-    // Compute a simple subject/issuer string from the DER (best-effort; NSS
-    // re-parses the cert from a17 anyway).
-    let subject = format!("CN={nickname}");
-    let issuer = subject.clone();
-    let cka_id: [u8; 20] = rand::random();
+    let mut r = 0;
+    let first_start = r;
+    let (first_tag, _) = der_element(tbs, &mut r)?;
+    let serial_start = if first_tag == 0xa0 {
+        // version [0] EXPLICIT; serial follows it.
+        r
+    } else {
+        // No version field; the first element is the serial number.
+        r = first_start;
+        first_start
+    };
+    let (tag, _) = der_element(tbs, &mut r)?;
+    if tag != 0x02 {
+        return Err(Error::other("serial number is not an INTEGER"));
+    }
+    let serial = tbs[serial_start..r].to_vec();
 
+    let _signature = der_element(tbs, &mut r)?;
+
+    let issuer_start = r;
+    let (tag, _) = der_element(tbs, &mut r)?;
+    if tag != 0x30 {
+        return Err(Error::other("issuer is not a sequence"));
+    }
+    let issuer = tbs[issuer_start..r].to_vec();
+
+    let _validity = der_element(tbs, &mut r)?;
+
+    let subject_start = r;
+    let (tag, _) = der_element(tbs, &mut r)?;
+    if tag != 0x30 {
+        return Err(Error::other("subject is not a sequence"));
+    }
+    let subject = tbs[subject_start..r].to_vec();
+
+    Ok((serial, issuer, subject))
+}
+
+fn be_u32(v: u32) -> Vec<u8> {
+    v.to_be_bytes().to_vec()
+}
+
+/// Write a minimal NSS cert9.db (SQLite) trusting `ca_der` as an SSL server CA.
+///
+/// Mirrors `certutil -A -n <name> -t "C,,"`: a certificate object plus a
+/// separate NSS trust object. The temp profile is one-time and deleted after
+/// the session, so a minimal db is sufficient.
+///
+/// NSS stores attributes in columns named `a` + the attribute number in hex
+/// (for example CKA_VALUE 0x11 -> `a11`). Trust uses the standard PKCS#11
+/// trust attributes (CKA_PKCS_TRUST_*), not the NSS vendor trust attributes.
+pub fn write_nss_cert9db(profile_dir: &Path, nickname: &str, ca_der: &[u8]) -> Result<()> {
+    use rusqlite::Connection;
+
+    std::fs::create_dir_all(profile_dir).map_err(|e| Error::io(profile_dir, e))?;
+    let db_path = profile_dir.join("cert9.db");
+    let conn = Connection::open(&db_path)
+        .map_err(|e| Error::other(format!("open {}: {e}", db_path.display())))?;
+
+    conn.execute_batch(
+        "CREATE TABLE IF NOT EXISTS nssPublic (
+            id INTEGER PRIMARY KEY UNIQUE ON CONFLICT ABORT,
+            a0 BLOB, a1 BLOB, a2 BLOB, a3 BLOB, a11 BLOB, a80 BLOB,
+            a81 BLOB, a82 BLOB, a101 BLOB, a102 BLOB, a170 BLOB, a8c BLOB,
+            a62c BLOB, a62d BLOB, a62e BLOB, a62f BLOB, a635 BLOB
+        );",
+    )
+    .map_err(|e| Error::other(format!("cert9 schema: {e}")))?;
+
+    let (serial, issuer, subject) = cert_fields(ca_der)?;
+    let cka_id: [u8; 20] = rand::random();
+    let sha256 = ring::digest::digest(&ring::digest::SHA256, ca_der);
+    let label = nickname.as_bytes().to_vec();
+
+    // Certificate object (CKO_CERTIFICATE = 1, CKC_X_509 = 0).
     conn.execute(
-        "INSERT INTO certs (id, a3, a81, a101, a102, a108, a17,
-            a3461272408, a3461272409, a3461272410, a3461272411)
-         VALUES (1, ?1, ?2, ?3, ?4, ?5, ?6, 72, 0, 0, 0)",
+        "INSERT INTO nssPublic
+            (id, a0, a1, a2, a3, a11, a80, a81, a82, a101, a102, a170)
+         VALUES (1, ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)",
         rusqlite::params![
-            nickname,
+            be_u32(1),
+            vec![1u8],
+            vec![0u8],
+            label,
+            ca_der.to_vec(),
+            be_u32(0),
             issuer,
+            serial,
             subject,
             cka_id.to_vec(),
-            Vec::new(),
-            ca_der.to_vec(),
+            be_u32(1),
         ],
     )
     .map_err(|e| Error::other(format!("cert insert: {e}")))?;
+
+    // Trust object (CKO_NSS_TRUST = 11). `C,,` means serverAuth is a trusted
+    // anchor (CKT_TRUST_ANCHOR = 2); clientAuth/codeSigning/email are
+    // CKT_TRUST_MUST_VERIFY_TRUST (4). a8c is CKA_NAME_HASH_ALGORITHM =
+    // CKM_SHA256 (0x250), and a635 is the SHA-256 hash of the certificate.
+    conn.execute(
+        "INSERT INTO nssPublic
+            (id, a0, a1, a2, a3, a81, a82, a170, a8c,
+             a62c, a62d, a62e, a62f, a635)
+         VALUES (2, ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13)",
+        rusqlite::params![
+            be_u32(11),
+            vec![1u8],
+            vec![0u8],
+            b"\xa5\x00\x5a".to_vec(),
+            issuer,
+            serial,
+            be_u32(1),
+            be_u32(0x250),
+            be_u32(2),
+            be_u32(4),
+            be_u32(4),
+            be_u32(4),
+            sha256.as_ref().to_vec(),
+        ],
+    )
+    .map_err(|e| Error::other(format!("trust insert: {e}")))?;
 
     tracing::info!(db = %db_path.display(), nickname, "wrote NSS cert9.db (C,, serverAuth)");
     Ok(())
@@ -659,19 +796,31 @@ mod nssdb_tests {
     #[test]
     fn writes_cert9db_with_ca() {
         let dir = unique_profile_dir();
-        let ca = b"fake-ca-der-bytes";
-        write_nss_cert9db(&dir, "Freecamp Local Root CA", ca).unwrap();
+        let cert = rcgen::generate_simple_self_signed(vec!["localhost".to_string()]).unwrap();
+        let ca = cert.cert.der();
+        write_nss_cert9db(&dir, "Freecamp Local Root CA", ca.as_ref()).unwrap();
         assert!(dir.join("cert9.db").is_file());
-        // Verify the row + trust via rusqlite.
+
         let conn = rusqlite::Connection::open(dir.join("cert9.db")).unwrap();
-        let nickname: String = conn
-            .query_row("SELECT a3 FROM certs WHERE id=1", [], |r| r.get(0))
+        let nickname: Vec<u8> = conn
+            .query_row("SELECT a3 FROM nssPublic WHERE id=1", [], |r| r.get(0))
             .unwrap();
-        assert_eq!(nickname, "Freecamp Local Root CA");
-        let trust: i64 = conn
-            .query_row("SELECT a3461272408 FROM certs WHERE id=1", [], |r| r.get(0))
+        assert_eq!(nickname, b"Freecamp Local Root CA");
+        let cert_der: Vec<u8> = conn
+            .query_row("SELECT a11 FROM nssPublic WHERE id=1", [], |r| r.get(0))
             .unwrap();
-        assert_eq!(trust, 0x48); // C | serverAuth
+        assert_eq!(cert_der, ca.as_ref());
+
+        // Trust object: serverAuth = CKT_TRUST_ANCHOR (2), hash = SHA-256.
+        let server_auth: Vec<u8> = conn
+            .query_row("SELECT a62c FROM nssPublic WHERE id=2", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(server_auth, 2u32.to_be_bytes());
+        let hash_alg: Vec<u8> = conn
+            .query_row("SELECT a8c FROM nssPublic WHERE id=2", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(hash_alg, 0x250u32.to_be_bytes());
+
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

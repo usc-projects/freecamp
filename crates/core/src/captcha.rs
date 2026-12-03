@@ -62,8 +62,15 @@ pub async fn solve_with(
 
     let url = format!("https://{}{}", challenge.host, CAPTCHA_PATH);
     let proxy_url = format!("http://127.0.0.1:{port}");
-    let mut launched =
-        crate::browser_launch::launch(&browser, &proxy_url, &url, Some(&material.spki_b64))?;
+    let firefox_ca = (browser.kind == crate::browser::BrowserKind::Firefox)
+        .then_some(material.ca_der.as_slice());
+    let mut launched = crate::browser_launch::launch(
+        &browser,
+        &proxy_url,
+        &url,
+        Some(&material.spki_b64),
+        firefox_ca,
+    )?;
     tracing::info!(
         state = "PROCESS_CREATED",
         launcher = launched.launcher_pid(),
@@ -88,17 +95,6 @@ pub async fn solve_with(
             proxy.shutdown();
             launched.close();
             return Err(e);
-        }
-    }
-
-    // Firefox: import the Root CA into the temp profile's NSS db (certutil).
-    if browser.kind == crate::browser::BrowserKind::Firefox {
-        if let Err(e) = crate::browser_launch::import_firefox_ca(
-            &browser.path,
-            &launched.profile_dir,
-            &material.ca_der,
-        ) {
-            tracing::warn!(error = %e, "Firefox profile CA import failed; continuing without CA trust (manual exception may be needed)");
         }
     }
 
