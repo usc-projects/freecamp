@@ -365,17 +365,20 @@ fn ensure_crypto_provider() {
 fn tls_config(host: &str) -> Result<(rustls::ServerConfig, Vec<u8>)> {
     ensure_crypto_provider();
     use rcgen::{
-        BasicConstraints, CertificateParams, ExtendedKeyUsagePurpose, IsCa, KeyPair,
+        BasicConstraints, CertificateParams, DnType, ExtendedKeyUsagePurpose, IsCa, KeyPair,
         KeyUsagePurpose,
     };
     use rustls::pki_types::{CertificateDer, PrivateKeyDer};
 
-    // Temporary Root CA.
+    let now = time::OffsetDateTime::now_utc();
+
+    // Temporary Root CA (distinct subject, CA:TRUE, keyCertSign/cRLSign).
     let mut ca =
         CertificateParams::new(vec![]).map_err(|e| Error::other(format!("ca params: {e}")))?;
+    ca.distinguished_name
+        .push(DnType::CommonName, "Freecamp Local Root CA");
     ca.is_ca = IsCa::Ca(BasicConstraints::Unconstrained);
     ca.key_usages = vec![KeyUsagePurpose::KeyCertSign, KeyUsagePurpose::CrlSign];
-    let now = time::OffsetDateTime::now_utc();
     ca.not_before = now - time::Duration::days(1);
     ca.not_after = now + time::Duration::days(365);
     let ca_key = KeyPair::generate().map_err(|e| Error::other(format!("ca key: {e}")))?;
@@ -383,9 +386,11 @@ fn tls_config(host: &str) -> Result<(rustls::ServerConfig, Vec<u8>)> {
         .self_signed(&ca_key)
         .map_err(|e| Error::other(format!("ca self-sign: {e}")))?;
 
-    // Server cert signed by the CA, with SAN + serverAuth EKU + valid dates.
+    // Server cert (subject CN=host, issuer=CA, SAN, serverAuth, CA:FALSE).
     let mut srv = CertificateParams::new(vec![host.to_string()])
         .map_err(|e| Error::other(format!("srv params: {e}")))?;
+    srv.distinguished_name
+        .push(DnType::CommonName, host.to_string());
     srv.is_ca = IsCa::NoCa;
     srv.extended_key_usages = vec![ExtendedKeyUsagePurpose::ServerAuth];
     srv.key_usages = vec![
