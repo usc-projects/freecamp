@@ -340,7 +340,7 @@ fn captcha_page(sitekey: &str) -> String {
     format!(
         r#"<!doctype html><html><head><meta charset="utf-8">
 <title>Freecamp captcha</title>
-<script src="https://www.google.com/recaptcha/api.js?onload=onReady&render=explicit" async defer></script>
+<script src="https://www.google.com/recaptcha/api.js?onload=onReady" async defer></script>
 <style>body{{font-family:sans-serif;padding:2rem}}</style></head>
 <body><h1>Freecamp captcha</h1>
 <p id="status">Preparing…</p>
@@ -350,9 +350,8 @@ var widgetId=null;
 function onReady(){{
   try {{
     if(!window.grecaptcha){{document.getElementById('status').textContent='grecaptcha missing';return;}}
-    widgetId=grecaptcha.render('rc',{{sitekey:'{sitekey}',invisible:true,callback:onSubmit}});
-    document.getElementById('status').textContent='Executing…';
-    grecaptcha.execute(widgetId);
+    widgetId=grecaptcha.render('rc',{{sitekey:'{sitekey}',callback:onSubmit}});
+    document.getElementById('status').textContent='Solve the captcha below';
   }}catch(e){{document.getElementById('status').textContent='ERR:'+e;}}
 }}
 function onSubmit(t){{fetch('{TOKEN_PATH}',{{method:'POST',body:t}});}}
@@ -601,6 +600,7 @@ mod tests {
         let p = captcha_page("ABC123");
         assert!(p.contains("ABC123"));
         assert!(p.contains("recaptcha/api.js"));
-        assert!(p.contains("invisible:true"));
+        assert!(p.contains("grecaptcha.render"));
+        assert!(p.contains("api.js"));
     }
 }
