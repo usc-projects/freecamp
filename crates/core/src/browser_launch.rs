@@ -1,41 +1,46 @@
 //! Isolated browser launching for CAPTCHA solving.
 //!
 //! Every launch uses a **fresh, unique temporary profile** (never the user's
-//! real profile, never another instance's). Chromium browsers get a hardened
-//! flag set; Firefox gets a temporary profile with a `user.js` that disables
-//! extensions/telemetry/updates. The local MITM proxy is preserved unchanged.
+//! real profile). Chromium browsers get a hardened flag set; Firefox gets a
+//! temporary profile with a `user.js` that disables first-run/telemetry/
+//! extensions. The local MITM proxy is preserved unchanged.
 //!
-//! The profile is kept alive for the whole browser session and removed only
-//! after the browser process has exited (via [`Launched::close`]). If the
-//! initiating process dies, the temp dir is left for the OS to reap — we never
-//! delete directories outside the one we created.
+//! Because a browser's launcher process often spawns the real browser and exits
+//! (Firefox especially), lifecycle is tracked by **scanning process command
+//! lines for the unique temp profile path** — not by the spawned child alone.
 
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command};
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use crate::browser::{Browser, BrowserKind};
 use crate::error::{Error, Result};
 
 /// A browser process launched with an isolated profile.
 pub struct Launched {
-    pub child: Child,
+    /// The launcher process (may exit early; not the real browser).
+    launcher: Child,
     pub profile_dir: PathBuf,
     pub args: Vec<String>,
+    /// The real browser pid, once detected.
+    pub browser_pid: Option<u32>,
 }
 
 impl Launched {
-    /// The browser process id, if still running.
-    pub fn pid(&self) -> u32 {
-        self.child.id()
+    /// The browser process id (real browser, once detected).
+    pub fn pid(&self) -> Option<u32> {
+        self.browser_pid
     }
 
-    /// Terminate the browser (best-effort), wait for it to exit, then remove
-    /// the temporary profile. Never touches anything outside `profile_dir`.
+    /// Terminate the browser (launcher + real process), wait, then remove the
+    /// temporary profile. Never touches anything outside `profile_dir`.
     pub fn close(mut self) {
-        let _ = self.child.kill();
-        let _ = self.child.wait();
+        if let Some(pid) = self.browser_pid {
+            kill_pid(pid);
+        }
+        let _ = self.launcher.kill();
+        let _ = self.launcher.wait();
         let result = std::fs::remove_dir_all(&self.profile_dir);
         tracing::info!(
             profile = %self.profile_dir.display(),
@@ -46,9 +51,6 @@ impl Launched {
 }
 
 /// Build the argument list for a browser launch (pure; testable).
-///
-/// `profile_dir` is the isolated temp profile. `proxy` is the local proxy URL.
-/// `url` is the captcha page URL. The proxy flag is preserved as before.
 pub fn build_args(browser: &Browser, profile_dir: &Path, proxy: &str, url: &str) -> Vec<String> {
     match browser.kind {
         BrowserKind::Chromium => {
@@ -61,10 +63,8 @@ pub fn build_args(browser: &Browser, profile_dir: &Path, proxy: &str, url: &str)
                 "--disable-background-networking".into(),
                 "--disable-component-update".into(),
                 "--disable-default-apps".into(),
-                "--ignore-certificate-errors".into(),
                 format!("--proxy-server={proxy}"),
             ];
-            // Combine disable-features into one flag (later flags override).
             let mut feats: Vec<&str> = vec!["HttpsUpgrades"];
             if browser.name.to_lowercase().contains("edge") {
                 feats.push("msEdgeSidebarV2");
@@ -73,18 +73,16 @@ pub fn build_args(browser: &Browser, profile_dir: &Path, proxy: &str, url: &str)
             a.push(url.to_string());
             a
         }
-        BrowserKind::Firefox => {
-            vec![
-                "-no-remote".into(),
-                "-profile".into(),
-                profile_dir.display().to_string(),
-                url.to_string(),
-            ]
-        }
+        BrowserKind::Firefox => vec![
+            "-no-remote".into(),
+            "-profile".into(),
+            profile_dir.display().to_string(),
+            url.to_string(),
+        ],
     }
 }
 
-/// Firefox `user.js` preferences written into the temp profile.
+/// Firefox `user.js` preferences (first-run/telemetry/extensions disabled).
 pub const FIREFOX_PREFS: &str = r#"user_pref("extensions.enabledScopes", 0);
 user_pref("extensions.autoDisableScopes", 15);
 user_pref("app.update.enabled", false);
@@ -92,6 +90,15 @@ user_pref("browser.shell.checkDefaultBrowser", false);
 user_pref("browser.startup.homepage_override.mstone", "ignore");
 user_pref("toolkit.telemetry.enabled", false);
 user_pref("datareporting.healthreport.uploadEnabled", false);
+user_pref("datareporting.policy.dataSubmissionEnabled", false);
+user_pref("browser.aboutwelcome.enabled", false);
+user_pref("browser.startup.homepage", "about:blank");
+user_pref("browser.startup.page", 0);
+user_pref("startup.homepage_welcome_url", "");
+user_pref("startup.homepage_welcome_url.additional", "");
+user_pref("browser.messaging.whatsNew.enabled", false);
+user_pref("browser.uitour.enabled", false);
+user_pref("browser.shell.skipDefaultBrowserCheck", true);
 "#;
 
 /// Create a unique temporary profile directory (does not create it yet).
@@ -116,10 +123,16 @@ pub fn prepare_profile(browser: &Browser, profile_dir: &Path) -> Result<()> {
     Ok(())
 }
 
+/// Write a Firefox `cert_override.txt` trusting the given leaf cert (DER).
+/// Format: `<host>\t<sha256-hex>\tM`. Only affects the temp profile.
+pub fn write_firefox_cert_override(profile_dir: &Path, host: &str, cert_der: &[u8]) -> Result<()> {
+    let hash = ring::digest::digest(&ring::digest::SHA256, cert_der);
+    let hex: String = hash.as_ref().iter().map(|b| format!("{b:02x}")).collect();
+    let path = profile_dir.join("cert_override.txt");
+    std::fs::write(&path, format!("{host}\t{hex}\tM\n")).map_err(|e| Error::io(&path, e))
+}
+
 /// Launch a browser with an isolated profile through the proxy.
-///
-/// Returns a [`Launched`] handle; call [`Launched::close`] when done to
-/// terminate the browser and clean up the profile.
 pub fn launch(browser: &Browser, proxy: &str, url: &str) -> Result<Launched> {
     let profile_dir = unique_profile_dir();
     prepare_profile(browser, &profile_dir)?;
@@ -135,22 +148,73 @@ pub fn launch(browser: &Browser, proxy: &str, url: &str) -> Result<Launched> {
 
     let mut cmd = Command::new(&browser.path);
     cmd.args(&args);
-    let child = match cmd.spawn() {
+    let launcher = match cmd.spawn() {
         Ok(c) => c,
         Err(e) => {
             return Err(Error::other(format!(
                 "launch {}: {e}",
                 browser.path.display()
-            )));
+            )))
         }
     };
-    tracing::info!(pid = child.id(), "browser started");
+    tracing::info!(pid = launcher.id(), "browser launcher started");
 
     Ok(Launched {
-        child,
+        launcher,
         profile_dir,
         args,
+        browser_pid: None,
     })
+}
+
+/// Wait until a process whose command line contains `profile_dir` appears.
+/// Returns the real browser pid. `startup_timeout` bounds the wait.
+pub fn wait_for_browser_process(profile_dir: &Path, startup_timeout: Duration) -> Result<u32> {
+    let needle = profile_dir.to_string_lossy().to_string();
+    let deadline = SystemTime::now() + startup_timeout;
+    loop {
+        if let Some(pid) = find_pid_by_cmdline(&needle) {
+            return Ok(pid);
+        }
+        if SystemTime::now() > deadline {
+            return Err(Error::other(format!(
+                "browser did not start within {}s (profile {})",
+                startup_timeout.as_secs(),
+                profile_dir.display()
+            )));
+        }
+        std::thread::sleep(Duration::from_millis(250));
+    }
+}
+
+/// True if a process with `pid` currently exists.
+pub fn process_running(pid: u32) -> bool {
+    let mut sys = sysinfo::System::new();
+    sys.refresh_processes(sysinfo::ProcessesToUpdate::All, true);
+    sys.process(sysinfo::Pid::from_u32(pid)).is_some()
+}
+
+/// Find a pid whose command line contains `needle` (the temp profile path).
+fn find_pid_by_cmdline(needle: &str) -> Option<u32> {
+    let mut sys = sysinfo::System::new();
+    sys.refresh_processes(sysinfo::ProcessesToUpdate::All, true);
+    for (pid, process) in sys.processes() {
+        for arg in process.cmd() {
+            if arg.to_string_lossy().contains(needle) {
+                return Some(pid.as_u32());
+            }
+        }
+    }
+    None
+}
+
+/// Kill a process by pid (best-effort, cross-platform via sysinfo).
+fn kill_pid(pid: u32) {
+    let mut sys = sysinfo::System::new();
+    sys.refresh_processes(sysinfo::ProcessesToUpdate::All, true);
+    if let Some(p) = sys.process(sysinfo::Pid::from_u32(pid)) {
+        let _ = p.kill();
+    }
 }
 
 #[cfg(test)]
@@ -183,7 +247,6 @@ mod tests {
             .iter()
             .any(|a| a == "--proxy-server=http://127.0.0.1:8888"));
         assert_eq!(args.last().unwrap(), "http://x/y");
-        // No edge flag for chrome.
         assert!(!args.iter().any(|a| a.contains("msEdgeSidebarV2")));
     }
 
@@ -204,14 +267,13 @@ mod tests {
         assert_eq!(args[1], "-profile");
         assert_eq!(args[2], "/tmp/p");
         assert!(FIREFOX_PREFS.contains("extensions.enabledScopes"));
-        assert!(FIREFOX_PREFS.contains("toolkit.telemetry.enabled"));
+        assert!(FIREFOX_PREFS.contains("browser.aboutwelcome.enabled"));
+        assert!(FIREFOX_PREFS.contains("datareporting.policy.dataSubmissionEnabled"));
     }
 
     #[test]
     fn unique_profile_dirs_differ() {
-        let a = unique_profile_dir();
-        let b = unique_profile_dir();
-        assert_ne!(a, b);
+        assert_ne!(unique_profile_dir(), unique_profile_dir());
     }
 
     #[test]
@@ -232,5 +294,23 @@ mod tests {
         assert!(dir.is_dir());
         assert!(!dir.join("user.js").exists());
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn firefox_cert_override_written() {
+        let dir = unique_profile_dir();
+        std::fs::create_dir_all(&dir).unwrap();
+        write_firefox_cert_override(&dir, "bandcamp.com", b"fakecert").unwrap();
+        let content = std::fs::read_to_string(dir.join("cert_override.txt")).unwrap();
+        assert!(content.starts_with("bandcamp.com\t"));
+        assert!(content.ends_with("\tM\n"));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn wait_for_browser_process_times_out() {
+        let dir = unique_profile_dir();
+        let r = wait_for_browser_process(&dir, Duration::from_millis(300));
+        assert!(r.is_err());
     }
 }

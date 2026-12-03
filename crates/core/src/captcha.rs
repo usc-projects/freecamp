@@ -56,20 +56,49 @@ pub async fn solve_with(
     timeout: std::time::Duration,
 ) -> Result<String> {
     let (tx, rx) = mpsc::channel::<String>();
-    let proxy = start_proxy(challenge.clone(), tx)?;
+    let (proxy, cert_der) = start_proxy(challenge.clone(), tx)?;
     let port = proxy.port;
 
     let url = format!("http://{}{}", challenge.host, CAPTCHA_PATH);
     let proxy_url = format!("http://127.0.0.1:{port}");
     let mut launched = crate::browser_launch::launch(&browser, &proxy_url, &url)?;
 
-    // Poll for token; abort if the browser exits without solving.
+    // Wait for the REAL browser process (launcher may exit early).
+    let startup = std::time::Duration::from_secs(60);
+    match crate::browser_launch::wait_for_browser_process(&launched.profile_dir, startup) {
+        Ok(pid) => {
+            launched.browser_pid = Some(pid);
+            tracing::info!(pid, "browser process detected");
+        }
+        Err(e) => {
+            proxy.shutdown();
+            launched.close();
+            return Err(e);
+        }
+    }
+
+    // Firefox: trust our self-signed cert via cert_override.txt (temp profile only).
+    if browser.kind == crate::browser::BrowserKind::Firefox {
+        if let Err(e) = crate::browser_launch::write_firefox_cert_override(
+            &launched.profile_dir,
+            &challenge.host,
+            &cert_der,
+        ) {
+            tracing::warn!("cert_override.txt: {e}");
+        }
+    }
+
+    // Poll for token; abort if the actual browser exits without solving.
     let deadline = tokio::time::Instant::now() + timeout;
     let token = loop {
         if let Ok(t) = rx.try_recv() {
             break t;
         }
-        if let Ok(Some(_)) = launched.child.try_wait() {
+        let alive = launched
+            .browser_pid
+            .map(crate::browser_launch::process_running)
+            .unwrap_or(false);
+        if !alive {
             proxy.shutdown();
             let _ = std::fs::remove_dir_all(&launched.profile_dir);
             return Err(Error::other("browser closed before captcha was solved"));
@@ -102,7 +131,7 @@ impl ProxyHandle {
 }
 
 /// Start the proxy on a free port. Returns a handle with the chosen port.
-fn start_proxy(challenge: Challenge, tx: mpsc::Sender<String>) -> Result<ProxyHandle> {
+fn start_proxy(challenge: Challenge, tx: mpsc::Sender<String>) -> Result<(ProxyHandle, Vec<u8>)> {
     let listener =
         TcpListener::bind("127.0.0.1:0").map_err(|e| Error::other(format!("proxy bind: {e}")))?;
     let port = listener
@@ -113,7 +142,8 @@ fn start_proxy(challenge: Challenge, tx: mpsc::Sender<String>) -> Result<ProxyHa
     let stop2 = stop.clone();
     let host = challenge.host.clone();
     let sitekey = challenge.sitekey.clone();
-    let tls = tls_config(&host).ok().map(std::sync::Arc::new);
+    let (tls_cfg, cert_der) = tls_config(&host)?;
+    let tls = std::sync::Arc::new(tls_cfg);
 
     thread::spawn(move || {
         for stream in listener.incoming() {
@@ -132,7 +162,7 @@ fn start_proxy(challenge: Challenge, tx: mpsc::Sender<String>) -> Result<ProxyHa
         }
     });
 
-    Ok(ProxyHandle { port, stop })
+    Ok((ProxyHandle { port, stop }, cert_der))
 }
 
 /// Handle one client connection (one request, keep-alive not needed).
@@ -142,7 +172,7 @@ fn handle_conn(
     sitekey: &str,
     tx: &mpsc::Sender<String>,
     stop: &Arc<std::sync::atomic::AtomicBool>,
-    tls: Option<Arc<rustls::ServerConfig>>,
+    tls: Arc<rustls::ServerConfig>,
 ) -> std::io::Result<()> {
     // Read request line + headers.
     let mut buf = Vec::new();
@@ -175,11 +205,7 @@ fn handle_conn(
         let host = hostport.split(':').next().unwrap_or("");
         if host.eq_ignore_ascii_case(target_host) {
             // HSTS site: do a TLS MITM with a self-signed cert for the target.
-            if let Some(cfg) = tls {
-                return serve_tls(stream, cfg, sitekey, tx, stop);
-            }
-            let _ = stream.write_all(b"HTTP/1.1 404 Not Found\r\n\r\n");
-            return Ok(());
+            return serve_tls(stream, tls, sitekey, tx, stop);
         }
         return tunnel(stream, hostport);
     }
@@ -319,17 +345,19 @@ fn ensure_crypto_provider() {
 }
 
 /// Build a self-signed TLS config for the target host (MITM only for it).
-fn tls_config(host: &str) -> Result<rustls::ServerConfig> {
+fn tls_config(host: &str) -> Result<(rustls::ServerConfig, Vec<u8>)> {
     ensure_crypto_provider();
     use rustls::pki_types::{CertificateDer, PrivateKeyDer};
     let key = rcgen::generate_simple_self_signed(vec![host.to_string()])
         .map_err(|e| Error::other(format!("cert gen: {e}")))?;
-    let cert = CertificateDer::from(key.cert.der().to_vec());
+    let cert_der = key.cert.der().to_vec();
+    let cert = CertificateDer::from(cert_der.clone());
     let privkey = PrivateKeyDer::Pkcs8(key.key_pair.serialize_der().into());
-    rustls::ServerConfig::builder()
+    let cfg = rustls::ServerConfig::builder()
         .with_no_client_auth()
         .with_single_cert(vec![cert], privkey)
-        .map_err(|e| Error::other(format!("tls config: {e}")))
+        .map_err(|e| Error::other(format!("tls config: {e}")))?;
+    Ok((cfg, cert_der))
 }
 
 /// Serve the captcha page over TLS (inside a CONNECT tunnel) for the target.
