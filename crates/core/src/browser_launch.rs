@@ -395,13 +395,87 @@ fn find_nss_certutil(browser_path: &Path) -> Option<PathBuf> {
     cands.into_iter().find(|p| p.is_file())
 }
 
+/// Official Mozilla NSS tools (Windows x86_64) — source of `certutil.exe`.
+/// Freecamp downloads this into `<install>/utilities/` when certutil is absent.
+const NSS_TOOLS_URL: &str =
+    "https://ftp.mozilla.org/pub/security/nss/releases/NSS_3_107/NSS_3_107_Windows_x86_64.zip";
+
+/// Ensure a Mozilla NSS `certutil.exe` is available, downloading the official
+/// NSS tools into `<install_dir>/utilities/` if not found. Returns its path.
+///
+/// The download is from ftp.mozilla.org (official Mozilla). The archive is
+/// extracted into the app's utilities folder; certutil.exe needs its sibling
+/// DLLs, so the whole package is kept there.
+pub fn ensure_nss_certutil(install_dir: &Path) -> Result<PathBuf> {
+    let util = install_dir.join("utilities");
+    let existing = util.join("certutil.exe");
+    if existing.is_file() {
+        return Ok(existing);
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = (install_dir, NSS_TOOLS_URL);
+        Err(Error::other("NSS certutil download is Windows-only"))
+    }
+    #[cfg(windows)]
+    {
+        use std::io::Read;
+        tracing::info!(url = NSS_TOOLS_URL, "downloading Mozilla NSS tools");
+        let mut bytes = Vec::new();
+        ureq::get(NSS_TOOLS_URL)
+            .call()
+            .map_err(|e| Error::other(format!("NSS tools download: {e}")))?
+            .into_reader()
+            .read_to_end(&mut bytes)
+            .map_err(|e| Error::other(format!("NSS tools read: {e}")))?;
+        std::fs::create_dir_all(&util).map_err(|e| Error::io(&util, e))?;
+        let zip_path = util.join("nss.zip");
+        std::fs::write(&zip_path, &bytes).map_err(|e| Error::io(&zip_path, e))?;
+        let file = std::fs::File::open(&zip_path).map_err(|e| Error::io(&zip_path, e))?;
+        let mut zip = zip::ZipArchive::new(file).map_err(|e| Error::other(format!("zip: {e}")))?;
+        let mut found = None;
+        for i in 0..zip.len() {
+            let mut e = zip
+                .by_index(i)
+                .map_err(|er| Error::other(format!("zip entry: {er}")))?;
+            let name = e.name().to_string();
+            let out = util.join(&name);
+            if e.is_dir() {
+                std::fs::create_dir_all(&out).map_err(|er| Error::io(&out, er))?;
+            } else {
+                if let Some(p) = out.parent() {
+                    std::fs::create_dir_all(p).map_err(|er| Error::io(p, er))?;
+                }
+                let mut f = std::fs::File::create(&out).map_err(|er| Error::io(&out, er))?;
+                std::io::copy(&mut e, &mut f).map_err(|er| Error::io(&out, er))?;
+                if name.ends_with("certutil.exe") {
+                    found = Some(out);
+                }
+            }
+        }
+        let _ = std::fs::remove_file(&zip_path);
+        found.ok_or_else(|| Error::other("certutil.exe not found in NSS package"))
+    }
+}
+
 /// Import the Freecamp Root CA into the temp Firefox profile's NSS db (certutil).
 /// Trust as an SSL server CA (C,,). Uses the Mozilla NSS certutil only.
 pub fn import_firefox_ca(browser_path: &Path, profile_dir: &Path, ca_der: &[u8]) -> Result<()> {
-    let certutil = find_nss_certutil(browser_path).ok_or_else(|| {
-        tracing::warn!("Mozilla NSS certutil not found (only Microsoft certutil or none); cannot import CA into Firefox profile");
-        Error::other("NSS certutil not available")
-    })?;
+    // Find NSS certutil; if absent, download the official Mozilla NSS tools
+    // into <install>/utilities/ (opt-in, from ftp.mozilla.org).
+    let certutil = match find_nss_certutil(browser_path) {
+        Some(p) => p,
+        None => {
+            let install_dir = browser_path.parent().unwrap_or_else(|| Path::new("."));
+            match ensure_nss_certutil(install_dir) {
+                Ok(p) => p,
+                Err(e) => {
+                    tracing::warn!(error = %e, "Mozilla NSS certutil unavailable and download failed; cannot import CA into Firefox profile");
+                    return Err(e);
+                }
+            }
+        }
+    };
     let db = format!("sql:{}", profile_dir.display());
     tracing::info!(certutil = %certutil.display(), db = %db, "using NSS certutil");
 
