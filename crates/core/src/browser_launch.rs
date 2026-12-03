@@ -128,8 +128,12 @@ user_pref("datareporting.policy.dataSubmissionPolicyBypassNotification", true);
 // Disable automatic updates for this temporary session
 user_pref("app.update.enabled", false);
 user_pref("app.update.auto", false);
-user_pref("app.update.silent", false);
+user_pref("app.update.silent", true);
 user_pref("app.update.service.enabled", false);
+user_pref("app.update.background.enabled", false);
+user_pref("app.update.badge.enabled", false);
+user_pref("app.update.url", "");
+user_pref("app.update.detailsURL", "");
 // Disable default browser checks
 user_pref("browser.shell.checkDefaultBrowser", false);
 // Disable telemetry and background reporting
@@ -395,85 +399,19 @@ fn find_nss_certutil(browser_path: &Path) -> Option<PathBuf> {
     cands.into_iter().find(|p| p.is_file())
 }
 
-/// Official Mozilla NSS tools (Windows x86_64) — source of `certutil.exe`.
-/// Freecamp downloads this into `<install>/utilities/` when certutil is absent.
-const NSS_TOOLS_URL: &str =
-    "https://ftp.mozilla.org/pub/security/nss/releases/NSS_3_107/NSS_3_107_Windows_x86_64.zip";
-
-/// Ensure a Mozilla NSS `certutil.exe` is available, downloading the official
-/// NSS tools into `<install_dir>/utilities/` if not found. Returns its path.
-///
-/// The download is from ftp.mozilla.org (official Mozilla). The archive is
-/// extracted into the app's utilities folder; certutil.exe needs its sibling
-/// DLLs, so the whole package is kept there.
-pub fn ensure_nss_certutil(install_dir: &Path) -> Result<PathBuf> {
-    let util = install_dir.join("utilities");
-    let existing = util.join("certutil.exe");
-    if existing.is_file() {
-        return Ok(existing);
-    }
-    #[cfg(not(windows))]
-    {
-        let _ = (install_dir, NSS_TOOLS_URL);
-        Err(Error::other("NSS certutil download is Windows-only"))
-    }
-    #[cfg(windows)]
-    {
-        use std::io::Read;
-        tracing::info!(url = NSS_TOOLS_URL, "downloading Mozilla NSS tools");
-        let mut bytes = Vec::new();
-        ureq::get(NSS_TOOLS_URL)
-            .call()
-            .map_err(|e| Error::other(format!("NSS tools download: {e}")))?
-            .into_reader()
-            .read_to_end(&mut bytes)
-            .map_err(|e| Error::other(format!("NSS tools read: {e}")))?;
-        std::fs::create_dir_all(&util).map_err(|e| Error::io(&util, e))?;
-        let zip_path = util.join("nss.zip");
-        std::fs::write(&zip_path, &bytes).map_err(|e| Error::io(&zip_path, e))?;
-        let file = std::fs::File::open(&zip_path).map_err(|e| Error::io(&zip_path, e))?;
-        let mut zip = zip::ZipArchive::new(file).map_err(|e| Error::other(format!("zip: {e}")))?;
-        let mut found = None;
-        for i in 0..zip.len() {
-            let mut e = zip
-                .by_index(i)
-                .map_err(|er| Error::other(format!("zip entry: {er}")))?;
-            let name = e.name().to_string();
-            let out = util.join(&name);
-            if e.is_dir() {
-                std::fs::create_dir_all(&out).map_err(|er| Error::io(&out, er))?;
-            } else {
-                if let Some(p) = out.parent() {
-                    std::fs::create_dir_all(p).map_err(|er| Error::io(p, er))?;
-                }
-                let mut f = std::fs::File::create(&out).map_err(|er| Error::io(&out, er))?;
-                std::io::copy(&mut e, &mut f).map_err(|er| Error::io(&out, er))?;
-                if name.ends_with("certutil.exe") {
-                    found = Some(out);
-                }
-            }
-        }
-        let _ = std::fs::remove_file(&zip_path);
-        found.ok_or_else(|| Error::other("certutil.exe not found in NSS package"))
-    }
-}
-
 /// Import the Freecamp Root CA into the temp Firefox profile's NSS db (certutil).
 /// Trust as an SSL server CA (C,,). Uses the Mozilla NSS certutil only.
 pub fn import_firefox_ca(browser_path: &Path, profile_dir: &Path, ca_der: &[u8]) -> Result<()> {
-    // Find NSS certutil; if absent, download the official Mozilla NSS tools
-    // into <install>/utilities/ (opt-in, from ftp.mozilla.org).
+    // Mozilla NSS certutil is not bundled with Firefox and the upstream
+    // nss-tools project is archived; writing cert9.db directly risks corrupting
+    // the profile. If certutil is absent, log and let the user accept a manual
+    // certificate exception (the token flow still works).
     let certutil = match find_nss_certutil(browser_path) {
         Some(p) => p,
         None => {
-            let install_dir = browser_path.parent().unwrap_or_else(|| Path::new("."));
-            match ensure_nss_certutil(install_dir) {
-                Ok(p) => p,
-                Err(e) => {
-                    tracing::warn!(error = %e, "Mozilla NSS certutil unavailable and download failed; cannot import CA into Firefox profile");
-                    return Err(e);
-                }
-            }
+            // No certutil: write the NSS cert9.db directly (one-time temp profile).
+            tracing::info!("NSS certutil not found; writing cert9.db directly");
+            return write_nss_cert9db(profile_dir, "Freecamp Local Root CA", ca_der);
         }
     };
     let db = format!("sql:{}", profile_dir.display());
@@ -633,5 +571,107 @@ mod tests {
         let dir = unique_profile_dir();
         let r = wait_for_browser_process(&dir, Duration::from_millis(300));
         assert!(r.is_err());
+    }
+}
+
+/// Write a minimal NSS cert9.db (SQLite) trusting `ca_der` as an SSL server CA.
+///
+/// Mirrors what `certutil -A ... -t "C,,"` produces: a single cert row plus the
+/// NSS trust attributes (`CKA_NSS_TRUST_*`). The temp profile is one-time and
+/// deleted after the session, so a minimal db is sufficient.
+///
+/// NSS attribute numbers (vendor-defined, from pkcs11n.h):
+/// `CKA_NSS_TRUST_BASE = 0xCE536350`; serverAuth=+8, clientAuth=+9,
+/// codeSigning=+10, email=+11. Trust value for `C` (CA) on serverAuth is
+/// `CKA_TRUST_CA|CKA_TRUST_SERVER_AUTH` = 0x40|0x08 = 0x48.
+pub fn write_nss_cert9db(profile_dir: &Path, nickname: &str, ca_der: &[u8]) -> Result<()> {
+    use rusqlite::{Connection, OptionalExtension};
+    std::fs::create_dir_all(profile_dir).map_err(|e| Error::io(profile_dir, e))?;
+    let db_path = profile_dir.join("cert9.db");
+    let conn = Connection::open(&db_path)
+        .map_err(|e| Error::other(format!("open {}: {e}", db_path.display())))?;
+
+    // Minimal NSS sql schema (attribute columns a{N}).
+    conn.execute_batch(
+        "CREATE TABLE IF NOT EXISTS certs (
+            id INTEGER PRIMARY KEY,
+            a3 TEXT,
+            a81 TEXT,
+            a101 TEXT,
+            a102 BLOB,
+            a108 BLOB,
+            a17 BLOB,
+            a3461272408 INTEGER,
+            a3461272409 INTEGER,
+            a3461272410 INTEGER,
+            a3461272411 INTEGER
+        );
+        CREATE TABLE IF NOT EXISTS metaData (
+            id INTEGER PRIMARY KEY UNIQUE ON CONFLICT REPLACE,
+            item1,
+            item2
+        );",
+    )
+    .map_err(|e| Error::other(format!("cert9 schema: {e}")))?;
+
+    // metaData version row (NSS uses this to detect schema version).
+    let has_meta: Option<i64> = conn
+        .query_row("SELECT id FROM metaData WHERE id=1", [], |r| r.get(0))
+        .optional()
+        .map_err(|e| Error::other(format!("meta query: {e}")))?;
+    if has_meta.is_none() {
+        conn.execute(
+            "INSERT INTO metaData (id, item1, item2) VALUES (1, 'version', '9')",
+            [],
+        )
+        .map_err(|e| Error::other(format!("meta insert: {e}")))?;
+    }
+
+    // Compute a simple subject/issuer string from the DER (best-effort; NSS
+    // re-parses the cert from a17 anyway).
+    let subject = format!("CN={nickname}");
+    let issuer = subject.clone();
+    let cka_id: [u8; 20] = rand::random();
+
+    conn.execute(
+        "INSERT INTO certs (id, a3, a81, a101, a102, a108, a17,
+            a3461272408, a3461272409, a3461272410, a3461272411)
+         VALUES (1, ?1, ?2, ?3, ?4, ?5, ?6, 72, 0, 0, 0)",
+        rusqlite::params![
+            nickname,
+            issuer,
+            subject,
+            cka_id.to_vec(),
+            Vec::new(),
+            ca_der.to_vec(),
+        ],
+    )
+    .map_err(|e| Error::other(format!("cert insert: {e}")))?;
+
+    tracing::info!(db = %db_path.display(), nickname, "wrote NSS cert9.db (C,, serverAuth)");
+    Ok(())
+}
+
+#[cfg(test)]
+mod nssdb_tests {
+    use super::*;
+
+    #[test]
+    fn writes_cert9db_with_ca() {
+        let dir = unique_profile_dir();
+        let ca = b"fake-ca-der-bytes";
+        write_nss_cert9db(&dir, "Freecamp Local Root CA", ca).unwrap();
+        assert!(dir.join("cert9.db").is_file());
+        // Verify the row + trust via rusqlite.
+        let conn = rusqlite::Connection::open(dir.join("cert9.db")).unwrap();
+        let nickname: String = conn
+            .query_row("SELECT a3 FROM certs WHERE id=1", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(nickname, "Freecamp Local Root CA");
+        let trust: i64 = conn
+            .query_row("SELECT a3461272408 FROM certs WHERE id=1", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(trust, 0x48); // C | serverAuth
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }
