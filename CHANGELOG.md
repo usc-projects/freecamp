@@ -27,6 +27,9 @@ All notable changes to Freecamp are documented here. The format follows
 - CLI (`fetch`/`download`/`version`, `--json`) and an egui GUI shell with
   decoupled layout (links+Fetch, log, release list, cover, tag panel, bottom
   bar with path/pattern/Download·Settings·About, dark/light).
+- Collection: fetch the owner download links from the public fan page
+  (`bandcamp.com/<username>`), not `/account`; decode `&amp;` in download
+  hrefs. Verified live: 5 items, FLAC URL resolves (HTTP 200).
 - GUI collection fetch: identity-only purchased items, checkboxes and
   download-selected with stop/resume; identity can be saved encrypted from
   Settings.

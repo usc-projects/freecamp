@@ -63,7 +63,7 @@ pub fn parse_collection(html: &str) -> Result<Vec<CollectionItem>> {
             let href = tail.find("href=\"")? + 6;
             let rest = &tail[href..];
             let end = rest.find('"')?;
-            Some(rest[..end].to_string())
+            Some(rest[..end].replace("&amp;", "&"))
         });
 
         if let Some(item_id) = item_id {
