@@ -33,6 +33,8 @@ All notable changes to Freecamp are documented here. The format follows
 - GUI collection fetch: identity-only purchased items, checkboxes and
   download-selected with stop/resume; identity can be saved encrypted from
   Settings.
+- GUI icons: Lucide static SVG icons rendered with `usvg`/`resvg`
+  (folder, add/remove, cover, expand, free/cover markers).
 - Lua localisation: `i18n/<lang>.lua` catalogs loaded with `mlua`
   (vendored Lua 5.4), English fallback, language selector in Settings;
   `i18n/ru.lua` included.
