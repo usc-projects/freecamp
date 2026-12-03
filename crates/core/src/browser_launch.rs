@@ -416,12 +416,10 @@ pub fn import_firefox_ca(browser_path: &Path, profile_dir: &Path, ca_der: &[u8])
     let certutil = match find_nss_certutil(browser_path) {
         Some(p) => p,
         None => {
-            // No certutil: write the NSS databases directly (one-time temp
-            // profile). key4.db is normally created by Firefox, but create a
-            // minimal one if it is not there yet so NSS does not see a cert db
-            // without its key db.
+            // No certutil: write the cert9.db directly (one-time temp profile).
+            // Firefox creates a valid key4.db itself during startup; writing a
+            // minimal one here makes NSS reject the profile.
             tracing::info!("NSS certutil not found; writing cert9.db directly");
-            write_nss_key4db(profile_dir)?;
             return write_nss_cert9db(profile_dir, "Freecamp Local Root CA", ca_der);
         }
     };
@@ -585,36 +583,6 @@ mod tests {
     }
 }
 
-/// Write a minimal NSS key4.db if it does not already exist.
-///
-/// Firefox normally creates this file while starting. NSS only needs the
-/// `nssPrivate` and `metaData` tables to exist; missing attribute columns are
-/// added by NSS when it opens the database read-write.
-pub fn write_nss_key4db(profile_dir: &Path) -> Result<()> {
-    use rusqlite::Connection;
-
-    std::fs::create_dir_all(profile_dir).map_err(|e| Error::io(profile_dir, e))?;
-    let db_path = profile_dir.join("key4.db");
-    if db_path.exists() {
-        return Ok(());
-    }
-    let conn = Connection::open(&db_path)
-        .map_err(|e| Error::other(format!("open {}: {e}", db_path.display())))?;
-    conn.execute_batch(
-        "CREATE TABLE IF NOT EXISTS nssPrivate (
-            id INTEGER PRIMARY KEY UNIQUE ON CONFLICT ABORT
-        );
-        CREATE TABLE IF NOT EXISTS metaData (
-            id INTEGER PRIMARY KEY UNIQUE ON CONFLICT REPLACE,
-            item1,
-            item2
-        );",
-    )
-    .map_err(|e| Error::other(format!("key4 schema: {e}")))?;
-    tracing::info!(db = %db_path.display(), "wrote minimal NSS key4.db");
-    Ok(())
-}
-
 /// Read one DER TLV element, returning its tag and content slice.
 fn der_element<'a>(data: &'a [u8], pos: &mut usize) -> Result<(u8, &'a [u8])> {
     if *pos >= data.len() {
@@ -722,15 +690,8 @@ pub fn write_nss_cert9db(profile_dir: &Path, nickname: &str, ca_der: &[u8]) -> R
     let conn = Connection::open(&db_path)
         .map_err(|e| Error::other(format!("open {}: {e}", db_path.display())))?;
 
-    conn.execute_batch(
-        "CREATE TABLE IF NOT EXISTS nssPublic (
-            id INTEGER PRIMARY KEY UNIQUE ON CONFLICT ABORT,
-            a0 BLOB, a1 BLOB, a2 BLOB, a3 BLOB, a11 BLOB, a80 BLOB,
-            a81 BLOB, a82 BLOB, a101 BLOB, a102 BLOB, a170 BLOB, a8c BLOB,
-            a62c BLOB, a62d BLOB, a62e BLOB, a62f BLOB, a635 BLOB
-        );",
-    )
-    .map_err(|e| Error::other(format!("cert9 schema: {e}")))?;
+    conn.execute_batch(include_str!("nss_public.sql"))
+        .map_err(|e| Error::other(format!("cert9 schema: {e}")))?;
 
     let (serial, issuer, subject) = cert_fields(ca_der)?;
     let cka_id: [u8; 20] = rand::random();
