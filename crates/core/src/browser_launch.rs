@@ -41,11 +41,28 @@ impl Launched {
     /// Terminate the browser (launcher + real process), wait, then remove the
     /// temporary profile. Never touches anything outside `profile_dir`.
     pub fn close(mut self) {
-        if let Some(pid) = self.browser_pid {
+        // Kill the REAL browser process(es) referencing the temp profile
+        // (the launcher pid may already be gone).
+        if let Some(pid) = find_pid_by_cmdline(&self.profile_dir.to_string_lossy()) {
+            tracing::info!(pid, "closing browser process");
             kill_pid(pid);
         }
         let _ = self.launcher.kill();
         let _ = self.launcher.wait();
+
+        // Wait (bounded) for all processes to release the profile.
+        let deadline = std::time::Instant::now() + Duration::from_secs(10);
+        while profile_in_use(&self.profile_dir) {
+            if std::time::Instant::now() > deadline {
+                // Force-kill any remaining process holding the profile.
+                if let Some(pid) = find_pid_by_cmdline(&self.profile_dir.to_string_lossy()) {
+                    kill_pid(pid);
+                }
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(200));
+        }
+
         let result = std::fs::remove_dir_all(&self.profile_dir);
         tracing::info!(
             profile = %self.profile_dir.display(),
@@ -88,22 +105,28 @@ pub fn build_args(browser: &Browser, profile_dir: &Path, proxy: &str, url: &str)
 }
 
 /// Firefox `user.js` preferences (first-run/telemetry/extensions disabled).
-pub const FIREFOX_PREFS: &str = r#"user_pref("extensions.enabledScopes", 0);
-user_pref("extensions.autoDisableScopes", 15);
-user_pref("app.update.enabled", false);
-user_pref("browser.shell.checkDefaultBrowser", false);
+pub const FIREFOX_PREFS: &str = r#"// Disable Firefox onboarding
+user_pref("browser.aboutwelcome.enabled", false);
+user_pref("trailhead.firstrun.didSeeAboutWelcome", true);
 user_pref("browser.startup.homepage_override.mstone", "ignore");
+user_pref("startup.homepage_welcome_url", "");
+user_pref("startup.homepage_welcome_url.additional", "");
+user_pref("startup.homepage_override_url", "");
+// Suppress Terms of Use notification
+user_pref("termsofuse.bypassNotification", true);
+// Suppress first-run data submission notification
+user_pref("datareporting.policy.dataSubmissionPolicyBypassNotification", true);
+// Disable automatic updates for this temporary session
+user_pref("app.update.enabled", false);
+user_pref("app.update.auto", false);
+user_pref("app.update.silent", false);
+user_pref("app.update.service.enabled", false);
+// Disable default browser checks
+user_pref("browser.shell.checkDefaultBrowser", false);
+// Disable telemetry and background reporting
 user_pref("toolkit.telemetry.enabled", false);
 user_pref("datareporting.healthreport.uploadEnabled", false);
 user_pref("datareporting.policy.dataSubmissionEnabled", false);
-user_pref("browser.aboutwelcome.enabled", false);
-user_pref("browser.startup.homepage", "about:blank");
-user_pref("browser.startup.page", 0);
-user_pref("startup.homepage_welcome_url", "");
-user_pref("startup.homepage_welcome_url.additional", "");
-user_pref("browser.messaging.whatsNew.enabled", false);
-user_pref("browser.uitour.enabled", false);
-user_pref("browser.shell.skipDefaultBrowserCheck", true);
 "#;
 
 /// Create a unique temporary profile directory (does not create it yet).
@@ -371,9 +394,9 @@ mod tests {
         assert_eq!(args[0], "-no-remote");
         assert_eq!(args[1], "-profile");
         assert_eq!(args[2], "/tmp/p");
-        assert!(FIREFOX_PREFS.contains("extensions.enabledScopes"));
-        assert!(FIREFOX_PREFS.contains("browser.aboutwelcome.enabled"));
-        assert!(FIREFOX_PREFS.contains("datareporting.policy.dataSubmissionEnabled"));
+        assert!(FIREFOX_PREFS.contains("trailhead.firstrun.didSeeAboutWelcome"));
+        assert!(FIREFOX_PREFS.contains("termsofuse.bypassNotification"));
+        assert!(FIREFOX_PREFS.contains("app.update.auto"));
     }
 
     #[test]
