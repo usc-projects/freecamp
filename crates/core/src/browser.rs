@@ -151,11 +151,23 @@ fn discover_uncached() -> Discovery {
     }
 }
 
-/// De-duplicate by normalized path and sort by preference rank.
+/// De-duplicate by normalized path, drop versioned-dir hardlinks when a
+/// canonical sibling exists, and sort by preference rank.
 fn rank(cands: Vec<Browser>) -> Vec<Browser> {
+    // Which file names have a non-versioned (canonical) candidate?
+    let canonical: std::collections::HashSet<String> = cands
+        .iter()
+        .filter(|b| !parent_is_versioned(&b.path))
+        .map(|b| file_key(&b.path))
+        .collect();
+
     let mut seen = std::collections::HashSet::new();
     let mut uniq: Vec<Browser> = Vec::new();
     for b in cands {
+        // Skip a versioned-dir hardlink if a canonical sibling exists.
+        if parent_is_versioned(&b.path) && canonical.contains(&file_key(&b.path)) {
+            continue;
+        }
         let key = b.path.to_string_lossy().to_lowercase();
         if seen.insert(key) {
             uniq.push(b);
@@ -163,6 +175,41 @@ fn rank(cands: Vec<Browser>) -> Vec<Browser> {
     }
     uniq.sort_by_key(|b| preference_rank(&b.name));
     uniq
+}
+
+/// Split a path on both `/` and backslash (Windows paths on any OS).
+fn path_components(path: &std::path::Path) -> Vec<String> {
+    path.to_string_lossy()
+        .split(['/', '\\'])
+        .filter(|s| !s.is_empty())
+        .map(|s| s.to_string())
+        .collect()
+}
+
+/// A file-name key (lowercase) for grouping hardlinks.
+fn file_key(path: &std::path::Path) -> String {
+    path_components(path)
+        .last()
+        .map(|s| s.to_lowercase())
+        .unwrap_or_default()
+}
+
+/// True if the immediate parent directory name looks like a version (digits/dots).
+fn parent_is_versioned(path: &std::path::Path) -> bool {
+    let comps = path_components(path);
+    if comps.len() < 2 {
+        return false;
+    }
+    let name = &comps[comps.len() - 2];
+    let mut has_digit = false;
+    for c in name.chars() {
+        if c.is_ascii_digit() {
+            has_digit = true;
+        } else if c != '.' {
+            return false;
+        }
+    }
+    has_digit
 }
 
 /// Deterministic preference rank (lower = preferred).
@@ -489,6 +536,27 @@ mod tests {
         assert_eq!(browser_name(&PathBuf::from(r"C:\x\msedge.exe")), "Edge");
         assert_eq!(browser_name(&PathBuf::from(r"C:\x\chrome.exe")), "Chrome");
         assert_eq!(browser_name(&PathBuf::from("/usr/bin/firefox")), "Firefox");
+    }
+
+    #[test]
+    fn versioned_hardlink_dedup() {
+        // Edge canonical + versioned hardlink; only canonical should remain.
+        let cands = vec![
+            b(
+                "Edge",
+                r"C:\Program Files (x86)\Microsoft\Edge Dev\Application\msedge.exe",
+            ),
+            b(
+                "Edge",
+                r"C:\Program Files (x86)\Microsoft\Edge Dev\Application\160.0.4435.0\msedge.exe",
+            ),
+        ];
+        let all = rank(cands);
+        assert_eq!(all.len(), 1);
+        assert!(all[0]
+            .path
+            .to_string_lossy()
+            .contains("Application\\msedge.exe"));
     }
 
     #[test]

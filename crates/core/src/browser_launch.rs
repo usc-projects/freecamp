@@ -63,9 +63,12 @@ pub fn build_args(browser: &Browser, profile_dir: &Path, proxy: &str, url: &str)
                 "--disable-default-apps".into(),
                 format!("--proxy-server={proxy}"),
             ];
+            // Combine disable-features into one flag (later flags override).
+            let mut feats: Vec<&str> = vec!["HttpsUpgrades"];
             if browser.name.to_lowercase().contains("edge") {
-                a.push("--disable-features=msEdgeSidebarV2".into());
+                feats.push("msEdgeSidebarV2");
             }
+            a.push(format!("--disable-features={}", feats.join(",")));
             a.push(url.to_string());
             a
         }
@@ -189,7 +192,7 @@ mod tests {
         let args = build_args(&b, Path::new(r"C:\tmp\p"), "http://p", "http://x");
         assert!(args
             .iter()
-            .any(|a| a == "--disable-features=msEdgeSidebarV2"));
+            .any(|a| a == "--disable-features=HttpsUpgrades,msEdgeSidebarV2"));
     }
 
     #[test]

@@ -42,19 +42,49 @@ const TOKEN_PATH: &str = "/__freecamp_token";
 ///
 /// Returns the `g-recaptcha-response` token. Blocks until solved or `timeout`.
 pub async fn solve(challenge: Challenge, timeout: std::time::Duration) -> Result<String> {
+    let browser = crate::browser::find()?;
+    solve_with(browser, challenge, timeout).await
+}
+
+/// Solve using a **specific** browser (e.g. user-selected).
+///
+/// Detects the browser being closed without solving (aborts early), waits for
+/// the token, then closes the browser and cleans up the temp profile.
+pub async fn solve_with(
+    browser: crate::browser::Browser,
+    challenge: Challenge,
+    timeout: std::time::Duration,
+) -> Result<String> {
     let (tx, rx) = mpsc::channel::<String>();
     let proxy = start_proxy(challenge.clone(), tx)?;
     let port = proxy.port;
 
-    let browser = crate::browser::find()?;
     let url = format!("http://{}{}", challenge.host, CAPTCHA_PATH);
     let proxy_url = format!("http://127.0.0.1:{port}");
-    let launched = crate::browser_launch::launch(&browser, &proxy_url, &url)?;
+    let mut launched = crate::browser_launch::launch(&browser, &proxy_url, &url)?;
 
-    let token = rx
-        .recv_timeout(timeout)
-        .map_err(|_| Error::other("captcha not solved (timeout)"))?;
+    // Poll for token; abort if the browser exits without solving.
+    let deadline = tokio::time::Instant::now() + timeout;
+    let token = loop {
+        if let Ok(t) = rx.try_recv() {
+            break t;
+        }
+        if let Ok(Some(_)) = launched.child.try_wait() {
+            proxy.shutdown();
+            let _ = std::fs::remove_dir_all(&launched.profile_dir);
+            return Err(Error::other("browser closed before captcha was solved"));
+        }
+        if tokio::time::Instant::now() > deadline {
+            proxy.shutdown();
+            launched.close();
+            return Err(Error::other("captcha not solved (timeout)"));
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(200)).await;
+    };
+
     proxy.shutdown();
+    // Brief pause so the user can see the "solved" state before it closes.
+    tokio::time::sleep(std::time::Duration::from_secs(2)).await;
     launched.close();
     Ok(token)
 }
