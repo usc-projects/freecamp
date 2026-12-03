@@ -53,12 +53,12 @@ rand = "0.8"
 sha2 = "0.10"
 aes-gcm = "0.10"
 zip = { version = "2", default-features = false, features = ["deflate"] }
+rusqlite = { version = "0.32", features = ["bundled"] }
 rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
 rcgen = "0.13"
 ring = "0.17"
 time = "0.3"
 base64 = "0.22"
-ureq = "2"
 sysinfo = "0.33"
 
 [profile.dev]
