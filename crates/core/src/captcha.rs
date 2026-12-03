@@ -46,12 +46,16 @@ pub async fn solve(challenge: Challenge, timeout: std::time::Duration) -> Result
     let proxy = start_proxy(challenge.clone(), tx)?;
     let port = proxy.port;
 
-    launch_browser(&challenge.host, port)?;
+    let browser = crate::browser::find()?;
+    let url = format!("http://{}{}", challenge.host, CAPTCHA_PATH);
+    let proxy_url = format!("http://127.0.0.1:{port}");
+    let launched = crate::browser_launch::launch(&browser, &proxy_url, &url)?;
 
     let token = rx
         .recv_timeout(timeout)
         .map_err(|_| Error::other("captcha not solved (timeout)"))?;
     proxy.shutdown();
+    launched.close();
     Ok(token)
 }
 
@@ -259,48 +263,6 @@ fn captcha_page(sitekey: &str) -> String {
 function onSubmit(t){{fetch('{TOKEN_PATH}',{{method:'POST',body:t}});}}
 </script></body></html>"#
     )
-}
-
-/// Launch the system browser through the proxy at the target host.
-fn launch_browser(host: &str, port: u16) -> Result<()> {
-    use crate::browser::{self, BrowserKind};
-    let url = format!("http://{host}{CAPTCHA_PATH}");
-    let proxy = format!("http://127.0.0.1:{port}");
-    let profile = std::env::temp_dir().join(format!("freecamp_captcha_{port}"));
-    let _ = std::fs::create_dir_all(&profile);
-
-    let browser = browser::find()?;
-    tracing::info!(browser = %browser.name, path = %browser.path.display(), method = browser.method, "using browser");
-
-    match browser.kind {
-        BrowserKind::Chromium => {
-            std::process::Command::new(&browser.path)
-                .arg(format!("--proxy-server={proxy}"))
-                .arg(format!("--user-data-dir={}", profile.display()))
-                .arg("--no-first-run")
-                .arg("--no-default-browser-check")
-                .arg(&url)
-                .spawn()
-                .map_err(|e| Error::other(format!("launch {}: {e}", browser.path.display())))?;
-        }
-        BrowserKind::Firefox => {
-            let prefs = profile.join("user.js");
-            let _ = std::fs::write(
-                &prefs,
-                format!(
-                    "user_pref(\"network.proxy.type\", 1);\nuser_pref(\"network.proxy.http\", \"127.0.0.1\");\nuser_pref(\"network.proxy.http_port\", {port});\nuser_pref(\"network.proxy.no_proxies_on\", \"localhost, 127.0.0.1\");\n"
-                ),
-            );
-            std::process::Command::new(&browser.path)
-                .arg("--profile")
-                .arg(&profile)
-                .arg("--no-remote")
-                .arg(&url)
-                .spawn()
-                .map_err(|e| Error::other(format!("launch {}: {e}", browser.path.display())))?;
-        }
-    }
-    Ok(())
 }
 
 fn split_target(target: &str) -> (String, String) {

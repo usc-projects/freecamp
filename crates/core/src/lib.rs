@@ -27,6 +27,7 @@ pub mod artwork;
 pub mod auth;
 pub mod bandcamp;
 pub mod browser;
+pub mod browser_launch;
 pub mod captcha;
 pub mod collection;
 pub mod config;
