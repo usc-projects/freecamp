@@ -9,6 +9,7 @@
 mod worker;
 
 use std::collections::HashSet;
+use std::path::PathBuf;
 
 use eframe::egui;
 use egui::{Align, Color32, Context, Layout, RichText, Sense};
@@ -70,11 +71,21 @@ struct FreecampApp {
     cover_requested: Option<u64>,
 
     dark: bool,
+    show_settings: bool,
+    show_about: bool,
 }
 
 impl FreecampApp {
     fn new() -> Self {
-        let settings = freecamp_core::config::Settings::default();
+        let exe_dir = std::env::current_exe()
+            .ok()
+            .and_then(|p| p.parent().map(|p| p.to_path_buf()))
+            .unwrap_or_else(|| PathBuf::from("."));
+        let config_path = freecamp_core::config::config_path(
+            freecamp_core::config::ConfigLocation::Portable,
+            &exe_dir,
+        );
+        let settings = freecamp_core::config::load(&config_path);
         let dark = matches!(settings.theme, freecamp_core::config::Theme::Dark)
             || (matches!(settings.theme, freecamp_core::config::Theme::System)
                 && !is_system_light());
@@ -98,6 +109,8 @@ impl FreecampApp {
             cover_loading: false,
             cover_requested: None,
             dark,
+            show_settings: false,
+            show_about: false,
         }
     }
 
@@ -240,6 +253,262 @@ impl FreecampApp {
     }
 }
 
+impl FreecampApp {
+    fn config_path(&self) -> PathBuf {
+        let exe_dir = std::env::current_exe()
+            .ok()
+            .and_then(|p| p.parent().map(|p| p.to_path_buf()))
+            .unwrap_or_else(|| PathBuf::from("."));
+        freecamp_core::config::config_path(self.settings.location, &exe_dir)
+    }
+
+    fn save_settings(&mut self) {
+        let path = self.config_path();
+        match freecamp_core::config::save(&path, &self.settings) {
+            Ok(()) => {
+                self.push_log(
+                    LogLevel::Info,
+                    format!("settings saved: {}", path.display()),
+                );
+                self.worker
+                    .send(Command::UpdateSettings(Box::new(self.settings.clone())));
+            }
+            Err(e) => self.push_log(LogLevel::Error, format!("save settings: {e}")),
+        }
+    }
+
+    fn settings_ui(&mut self, ctx: &egui::Context) {
+        if !self.show_settings {
+            return;
+        }
+        let mut close = false;
+        egui::Window::new("Settings")
+            .resizable(true)
+            .default_width(520.0)
+            .show(ctx, |ui| {
+                use freecamp_core::config::{ConfigLocation, Theme};
+
+                ui.heading("Appearance");
+                ui.horizontal(|ui| {
+                    ui.label("Theme:");
+                    let mut theme = self.settings.theme;
+                    egui::ComboBox::from_id_salt("theme")
+                        .selected_text(format!("{theme:?}"))
+                        .show_ui(ui, |ui| {
+                            ui.selectable_value(&mut theme, Theme::System, "System");
+                            ui.selectable_value(&mut theme, Theme::Light, "Light");
+                            ui.selectable_value(&mut theme, Theme::Dark, "Dark");
+                        });
+                    self.settings.theme = theme;
+                    self.dark = matches!(theme, Theme::Dark)
+                        || (matches!(theme, Theme::System) && !is_system_light());
+                });
+                ui.horizontal(|ui| {
+                    ui.label("Cover size:");
+                    let mut size = self.settings.cover_size;
+                    egui::ComboBox::from_id_salt("cover_size")
+                        .selected_text(format!("{size} px"))
+                        .show_ui(ui, |ui| {
+                            for s in [200u32, 250, 300] {
+                                ui.selectable_value(&mut size, s, format!("{s} px"));
+                            }
+                        });
+                    self.settings.cover_size = size;
+                });
+
+                ui.separator();
+                ui.heading("Downloads");
+                ui.horizontal(|ui| {
+                    ui.label("Path:");
+                    ui.add(
+                        egui::TextEdit::singleline(&mut self.settings.download_path)
+                            .desired_width(300.0),
+                    );
+                    if ui.button("📁").clicked() {
+                        if let Some(p) = rfd::FileDialog::new().pick_folder() {
+                            self.settings.download_path = p.display().to_string();
+                        }
+                    }
+                });
+                ui.horizontal(|ui| {
+                    ui.label("Pattern:");
+                    ui.add(
+                        egui::TextEdit::singleline(&mut self.settings.pattern).desired_width(360.0),
+                    );
+                });
+                ui.horizontal(|ui| {
+                    ui.label("Concurrent files:");
+                    ui.add(
+                        egui::DragValue::new(&mut self.settings.download.max_concurrent_files)
+                            .range(1..=16),
+                    );
+                    ui.label("Connections/file:");
+                    ui.add(
+                        egui::DragValue::new(&mut self.settings.download.max_connections_per_file)
+                            .range(1..=16),
+                    );
+                });
+                ui.horizontal(|ui| {
+                    ui.label("Retries:");
+                    ui.add(
+                        egui::DragValue::new(&mut self.settings.download.max_retries).range(0..=20),
+                    );
+                    ui.label("Cooldown (s):");
+                    ui.add(
+                        egui::DragValue::new(&mut self.settings.download.retry_cooldown_secs)
+                            .range(0..=120),
+                    );
+                    ui.checkbox(&mut self.settings.download.resume, "Resume");
+                });
+
+                ui.separator();
+                ui.heading("Artwork");
+                ui.checkbox(
+                    &mut self.settings.artwork.save_in_folder,
+                    "Save cover in folder",
+                );
+                ui.checkbox(
+                    &mut self.settings.artwork.save_in_tags,
+                    "Embed cover in tags",
+                );
+                ui.checkbox(
+                    &mut self.settings.artwork.save_track_covers,
+                    "Save per-track covers",
+                );
+                ui.checkbox(
+                    &mut self.settings.artwork.save_extra_artwork,
+                    "Save extra artwork",
+                );
+                ui.checkbox(
+                    &mut self.settings.artwork.png_strip_alpha,
+                    "Strip PNG alpha channel",
+                );
+                let bg = self.settings.artwork.png_alpha_background;
+                ui.horizontal(|ui| {
+                    ui.label("Alpha background:");
+                    let mut rgb = egui::Color32::from_rgb(bg[0], bg[1], bg[2]);
+                    ui.color_edit_button_srgba(&mut rgb);
+                    self.settings.artwork.png_alpha_background = [rgb.r(), rgb.g(), rgb.b()];
+                });
+
+                ui.separator();
+                ui.heading("Free downloads");
+                ui.horizontal(|ui| {
+                    ui.label("Format:");
+                    ui.add(
+                        egui::TextEdit::singleline(&mut self.settings.free.format)
+                            .desired_width(100.0),
+                    );
+                    ui.label("Country:");
+                    ui.add(
+                        egui::TextEdit::singleline(&mut self.settings.free.country)
+                            .desired_width(160.0),
+                    );
+                });
+                ui.horizontal(|ui| {
+                    ui.label("Postcode:");
+                    ui.add(
+                        egui::TextEdit::singleline(&mut self.settings.free.postcode)
+                            .desired_width(100.0),
+                    );
+                    ui.checkbox(
+                        &mut self.settings.free.check_providers,
+                        "Check mail providers",
+                    );
+                });
+                ui.label("Mail providers (comma separated):");
+                let mut providers = self.settings.free.mail_providers.join(", ");
+                if ui
+                    .add(egui::TextEdit::singleline(&mut providers).desired_width(f32::INFINITY))
+                    .changed()
+                {
+                    self.settings.free.mail_providers = providers
+                        .split(',')
+                        .map(|s| s.trim().to_string())
+                        .filter(|s| !s.is_empty())
+                        .collect();
+                }
+
+                ui.separator();
+                ui.heading("Configuration");
+                ui.horizontal(|ui| {
+                    ui.label("Location:");
+                    let mut loc = self.settings.location;
+                    egui::ComboBox::from_id_salt("config_location")
+                        .selected_text(format!("{loc:?}"))
+                        .show_ui(ui, |ui| {
+                            ui.selectable_value(&mut loc, ConfigLocation::Portable, "Portable");
+                            ui.selectable_value(&mut loc, ConfigLocation::User, "User");
+                            ui.selectable_value(&mut loc, ConfigLocation::Registry, "Registry");
+                        });
+                    self.settings.location = loc;
+                });
+                ui.label(
+                    RichText::new(self.config_path().display().to_string())
+                        .small()
+                        .color(Color32::GRAY),
+                );
+
+                ui.add_space(6.0);
+                ui.horizontal(|ui| {
+                    if ui.button("Save").clicked() {
+                        self.save_settings();
+                    }
+                    if ui.button("Reload").clicked() {
+                        let path = self.config_path();
+                        self.settings = freecamp_core::config::load(&path);
+                        self.dark =
+                            matches!(self.settings.theme, freecamp_core::config::Theme::Dark);
+                        self.worker
+                            .send(Command::UpdateSettings(Box::new(self.settings.clone())));
+                        self.push_log(
+                            LogLevel::Info,
+                            format!("settings reloaded: {}", path.display()),
+                        );
+                    }
+                    if ui.button("Close").clicked() {
+                        close = true;
+                    }
+                });
+            });
+        if close {
+            self.show_settings = false;
+        }
+    }
+
+    fn about_ui(&mut self, ctx: &egui::Context) {
+        if !self.show_about {
+            return;
+        }
+        let mut close = false;
+        egui::Window::new("About Freecamp")
+            .collapsible(false)
+            .resizable(false)
+            .show(ctx, |ui| {
+                ui.heading(format!("Freecamp {}", freecamp_core::VERSION));
+                ui.add_space(4.0);
+                ui.label("A fast, compact, cross-platform Bandcamp downloader in pure Rust.");
+                ui.add_space(4.0);
+                ui.label("Concept: Peter Sølvert (USC Code)");
+                ui.label("Code: Baidu ERNIE-5.5-Flash");
+                ui.label("Local TLS MITM interception concept: Gemini");
+                ui.add_space(4.0);
+                ui.label(
+                    RichText::new("Licensed under GNU GPL v3.0 or later.")
+                        .small()
+                        .color(Color32::GRAY),
+                );
+                ui.add_space(4.0);
+                if ui.button("Close").clicked() {
+                    close = true;
+                }
+            });
+        if close {
+            self.show_about = false;
+        }
+    }
+}
+
 fn is_system_light() -> bool {
     // Default to dark on headless/unknown.
     false
@@ -269,7 +538,13 @@ impl eframe::App for FreecampApp {
                         .color(Color32::GRAY),
                 );
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                    ui.checkbox(&mut self.dark, "Dark");
+                    if ui.checkbox(&mut self.dark, "Dark").changed() {
+                        self.settings.theme = if self.dark {
+                            freecamp_core::config::Theme::Dark
+                        } else {
+                            freecamp_core::config::Theme::Light
+                        };
+                    }
                 });
             });
         });
@@ -306,13 +581,10 @@ impl eframe::App for FreecampApp {
                     self.start_download();
                 }
                 if ui.button("⚙ Settings").clicked() {
-                    self.push_log(LogLevel::Info, "settings (not yet implemented)");
+                    self.show_settings = true;
                 }
                 if ui.button("? About").clicked() {
-                    self.push_log(
-                        LogLevel::Info,
-                        format!("Freecamp {}", freecamp_core::VERSION),
-                    );
+                    self.show_about = true;
                 }
             });
             ui.add_space(2.0);
@@ -412,6 +684,9 @@ impl eframe::App for FreecampApp {
                 ui.separator();
                 self.tag_ui(ui);
             });
+
+        self.settings_ui(ctx);
+        self.about_ui(ctx);
     }
 }
 

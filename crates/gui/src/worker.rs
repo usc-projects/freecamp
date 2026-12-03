@@ -30,6 +30,8 @@ pub enum Command {
     Stop,
     /// Request a cover preview image by art id.
     Cover { art_id: u64 },
+    /// Replace the worker's settings (after the user saves them).
+    UpdateSettings(Box<Settings>),
     /// Quit the worker.
     Quit,
 }
@@ -131,7 +133,7 @@ impl Worker {
 }
 
 async fn run_worker(
-    settings: Settings,
+    mut settings: Settings,
     mut cmd_rx: tokio::sync::mpsc::UnboundedReceiver<Command>,
     ev_tx: tokio::sync::mpsc::UnboundedSender<Event>,
 ) {
@@ -153,6 +155,13 @@ async fn run_worker(
             }
             Command::Cover { art_id } => {
                 handle_cover(art_id, &ev_tx).await;
+            }
+            Command::UpdateSettings(next) => {
+                settings = *next;
+                let _ = ev_tx.send(Event::Log {
+                    level: LogLevel::Info,
+                    message: "settings updated".to_string(),
+                });
             }
             Command::Quit => break,
         }
