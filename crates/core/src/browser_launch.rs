@@ -33,6 +33,11 @@ impl Launched {
         self.browser_pid
     }
 
+    /// The launcher process id (may exit early).
+    pub fn launcher_pid(&self) -> u32 {
+        self.launcher.id()
+    }
+
     /// Terminate the browser (launcher + real process), wait, then remove the
     /// temporary profile. Never touches anything outside `profile_dir`.
     pub fn close(mut self) {
@@ -211,7 +216,11 @@ pub fn wait_for_browser_process(profile_dir: &Path, startup_timeout: Duration) -
 /// True if a process with `pid` currently exists.
 pub fn process_running(pid: u32) -> bool {
     let mut sys = sysinfo::System::new();
-    sys.refresh_processes(sysinfo::ProcessesToUpdate::All, true);
+    sys.refresh_processes_specifics(
+        sysinfo::ProcessesToUpdate::All,
+        true,
+        sysinfo::ProcessRefreshKind::everything(),
+    );
     sys.process(sysinfo::Pid::from_u32(pid)).is_some()
 }
 
@@ -219,7 +228,11 @@ pub fn process_running(pid: u32) -> bool {
 /// Matching is case-insensitive and tolerant of path separators/quoting.
 fn find_pid_by_cmdline(needle: &str) -> Option<u32> {
     let mut sys = sysinfo::System::new();
-    sys.refresh_processes(sysinfo::ProcessesToUpdate::All, true);
+    sys.refresh_processes_specifics(
+        sysinfo::ProcessesToUpdate::All,
+        true,
+        sysinfo::ProcessRefreshKind::everything(),
+    );
     // Use the unique directory name (last component) as a robust key.
     let key = needle
         .rsplit(['/', '\\'])
@@ -243,9 +256,38 @@ fn find_pid_by_cmdline(needle: &str) -> Option<u32> {
 /// Kill a process by pid (best-effort, cross-platform via sysinfo).
 fn kill_pid(pid: u32) {
     let mut sys = sysinfo::System::new();
-    sys.refresh_processes(sysinfo::ProcessesToUpdate::All, true);
+    sys.refresh_processes_specifics(
+        sysinfo::ProcessesToUpdate::All,
+        true,
+        sysinfo::ProcessRefreshKind::everything(),
+    );
     if let Some(p) = sys.process(sysinfo::Pid::from_u32(pid)) {
         let _ = p.kill();
+    }
+}
+
+/// Log running processes whose name suggests a browser (diagnostics only).
+pub fn log_process_diagnostics() {
+    let mut sys = sysinfo::System::new();
+    sys.refresh_processes_specifics(
+        sysinfo::ProcessesToUpdate::All,
+        true,
+        sysinfo::ProcessRefreshKind::everything(),
+    );
+    for (pid, p) in sys.processes() {
+        let name = p.name().to_string_lossy().to_lowercase();
+        if name.contains("chrome")
+            || name.contains("msedge")
+            || name.contains("brave")
+            || name.contains("firefox")
+        {
+            let cmd: Vec<String> = p
+                .cmd()
+                .iter()
+                .map(|a| a.to_string_lossy().to_string())
+                .collect();
+            tracing::warn!(pid = pid.as_u32(), name = %name, cmd = ?cmd, "browser-like process");
+        }
     }
 }
 

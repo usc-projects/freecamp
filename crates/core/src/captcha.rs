@@ -56,21 +56,34 @@ pub async fn solve_with(
     timeout: std::time::Duration,
 ) -> Result<String> {
     let (tx, rx) = mpsc::channel::<String>();
+    tracing::info!(state = "LAUNCH_REQUESTED", browser = %browser.name, "captcha session");
     let (proxy, cert_der) = start_proxy(challenge.clone(), tx)?;
     let port = proxy.port;
 
     let url = format!("https://{}{}", challenge.host, CAPTCHA_PATH);
     let proxy_url = format!("http://127.0.0.1:{port}");
     let mut launched = crate::browser_launch::launch(&browser, &proxy_url, &url)?;
+    tracing::info!(
+        state = "PROCESS_CREATED",
+        launcher = launched.launcher_pid(),
+        "launcher spawned"
+    );
 
-    // Wait for the REAL browser process (launcher may exit early).
-    let startup = std::time::Duration::from_secs(60);
+    // Wait for the REAL browser process (launcher may exit early). This is a
+    // PROCESS-STARTUP timeout, distinct from the page/token timeout.
+    let startup = std::time::Duration::from_secs(30);
     match crate::browser_launch::wait_for_browser_process(&launched.profile_dir, startup) {
         Ok(pid) => {
             launched.browser_pid = Some(pid);
-            tracing::info!(pid, "browser process detected");
+            tracing::info!(
+                state = "BROWSER_PROCESS_DETECTED",
+                pid,
+                "browser process detected"
+            );
         }
         Err(e) => {
+            tracing::warn!(state = "BROWSER_START_TIMEOUT", error = %e, "browser process not detected; dumping diagnostics");
+            crate::browser_launch::log_process_diagnostics();
             proxy.shutdown();
             launched.close();
             return Err(e);
@@ -370,6 +383,12 @@ fn serve_tls(
     tx: &mpsc::Sender<String>,
     stop: &Arc<std::sync::atomic::AtomicBool>,
 ) -> std::io::Result<()> {
+    // CRITICAL: reply 200 Connection Established BEFORE the TLS handshake,
+    // otherwise the browser waits for it and never sends the ClientHello.
+    let mut stream = stream;
+    stream.write_all(b"HTTP/1.1 200 Connection Established\r\n\r\n")?;
+    stream.flush()?;
+    tracing::info!("serve_tls: sent 200 Connection Established, starting TLS handshake");
     let conn = rustls::ServerConnection::new(cfg).map_err(std::io::Error::other)?;
     let mut tls = rustls::StreamOwned::new(conn, stream);
     // Read the decrypted request headers.
@@ -410,6 +429,7 @@ fn serve_tls(
             body.extend_from_slice(&tmp[..n]);
         }
         let token = String::from_utf8_lossy(&body).trim().to_string();
+        tracing::info!(state = "CAPTCHA_TOKEN_RECEIVED", "token captured");
         let _ = tx.send(token);
         let _ =
             tls.write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\nok");
