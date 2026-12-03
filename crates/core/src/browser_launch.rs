@@ -291,6 +291,31 @@ pub fn log_process_diagnostics() {
     }
 }
 
+/// Required Firefox Enterprise Policies (suppress first-run/telemetry/updates).
+pub const FIREFOX_POLICIES: &str = r#"{
+  "policies": {
+    "OverrideFirstRunPage": "",
+    "OverridePostUpdatePage": "",
+    "ManualAppUpdateOnly": true,
+    "DisableFirefoxStudies": true
+  }
+}
+"#;
+
+/// Deploy `distribution/policies.json` into a Firefox **installation** dir.
+///
+/// WARNING: this is install-level and affects ALL Firefox usage on the machine.
+/// Only call with explicit user approval. `install_dir` is the directory that
+/// contains `firefox.exe`. Returns the policies.json path.
+pub fn deploy_firefox_policies(install_dir: &Path) -> Result<PathBuf> {
+    let dist = install_dir.join("distribution");
+    std::fs::create_dir_all(&dist).map_err(|e| Error::io(&dist, e))?;
+    let path = dist.join("policies.json");
+    std::fs::write(&path, FIREFOX_POLICIES).map_err(|e| Error::io(&path, e))?;
+    tracing::info!(path = %path.display(), "Firefox policies deployed (verify via about:policies)");
+    Ok(path)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -378,6 +403,19 @@ mod tests {
         let content = std::fs::read_to_string(dir.join("cert_override.txt")).unwrap();
         assert!(content.starts_with("bandcamp.com\t"));
         assert!(content.ends_with("\tM\n"));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn firefox_policies_deploy() {
+        let dir = unique_profile_dir();
+        let install = dir.join("firefox");
+        std::fs::create_dir_all(&install).unwrap();
+        let p = deploy_firefox_policies(&install).unwrap();
+        assert!(p.ends_with("policies.json"));
+        let body = std::fs::read_to_string(&p).unwrap();
+        assert!(body.contains("OverrideFirstRunPage"));
+        assert!(body.contains("ManualAppUpdateOnly"));
         let _ = std::fs::remove_dir_all(&dir);
     }
 
