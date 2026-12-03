@@ -338,7 +338,7 @@ fn captcha_page(sitekey: &str) -> String {
     format!(
         r#"<!doctype html><html><head><meta charset="utf-8">
 <title>Freecamp captcha</title>
-<script src="https://www.google.com/recaptcha/api.js" async defer></script>
+<script src="https://www.google.com/recaptcha/enterprise.js?render=explicit" async defer></script>
 <style>body{{font-family:sans-serif;padding:2rem}}</style></head>
 <body><h1>Freecamp captcha</h1>
 <p>Solve the captcha; the window closes automatically.</p>
@@ -589,6 +589,6 @@ mod tests {
     fn captcha_page_has_sitekey() {
         let p = captcha_page("ABC123");
         assert!(p.contains("ABC123"));
-        assert!(p.contains("recaptcha/api.js"));
+        assert!(p.contains("recaptcha/enterprise.js"));
     }
 }
