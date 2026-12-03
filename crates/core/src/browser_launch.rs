@@ -359,28 +359,68 @@ pub fn deploy_firefox_policies(install_dir: &Path) -> Result<PathBuf> {
     Ok(path)
 }
 
-/// Import the Freecamp Root CA into the temp Firefox profile's NSS db (certutil).
-/// Trust as an SSL server CA (C,,). Requires `certutil` (NSS) on PATH.
-pub fn import_firefox_ca(profile_dir: &Path, ca_der: &[u8]) -> Result<()> {
-    let db = format!("sql:{}", profile_dir.display());
-    // Init the NSS db (empty password).
-    let init = std::process::Command::new("certutil")
-        .args(["-d", &db, "-N", "--empty-password"])
-        .output();
-    match init {
-        Ok(o) if o.status.success() => {}
-        Ok(o) => {
-            tracing::warn!(stderr = %String::from_utf8_lossy(&o.stderr), "certutil init failed");
+/// Look up an executable in PATH (no external `which`).
+fn in_path(name: &str) -> Option<PathBuf> {
+    let path = std::env::var_os("PATH")?;
+    for dir in std::env::split_paths(&path) {
+        let c = dir.join(name);
+        if c.is_file() {
+            return Some(c);
         }
-        Err(e) => {
-            tracing::warn!(error = %e, "certutil not found; Firefox will need a manual exception");
-            return Err(Error::other("certutil not available"));
+        if cfg!(windows) {
+            let e = dir.join(format!("{name}.exe"));
+            if e.is_file() {
+                return Some(e);
+            }
         }
     }
-    // Write CA to a temp file.
+    None
+}
+
+/// Locate the Mozilla NSS `certutil` (NOT Microsoft's System32 certutil).
+/// Checks the Firefox install dir first, then PATH (verifying NSS support).
+fn find_nss_certutil(browser_path: &Path) -> Option<PathBuf> {
+    let mut cands: Vec<PathBuf> = Vec::new();
+    if let Some(dir) = browser_path.parent() {
+        cands.push(dir.join("certutil.exe"));
+        cands.push(dir.join("nss").join("certutil.exe"));
+    }
+    // PATH lookup, but exclude Microsoft's System32 certutil.
+    if let Some(p) = in_path("certutil") {
+        let pl = p.to_string_lossy().to_lowercase();
+        if !pl.contains("system32") && !pl.contains("syswow64") {
+            cands.push(p);
+        }
+    }
+    cands.into_iter().find(|p| p.is_file())
+}
+
+/// Import the Freecamp Root CA into the temp Firefox profile's NSS db (certutil).
+/// Trust as an SSL server CA (C,,). Uses the Mozilla NSS certutil only.
+pub fn import_firefox_ca(browser_path: &Path, profile_dir: &Path, ca_der: &[u8]) -> Result<()> {
+    let certutil = find_nss_certutil(browser_path).ok_or_else(|| {
+        tracing::warn!("Mozilla NSS certutil not found (only Microsoft certutil or none); cannot import CA into Firefox profile");
+        Error::other("NSS certutil not available")
+    })?;
+    let db = format!("sql:{}", profile_dir.display());
+    tracing::info!(certutil = %certutil.display(), db = %db, "using NSS certutil");
+
+    // Init the NSS db.
+    let init = std::process::Command::new(&certutil)
+        .args(["-d", &db, "-N", "--empty-password"])
+        .output();
+    match &init {
+        Ok(o) if o.status.success() => tracing::info!("NSS db initialized"),
+        Ok(o) => {
+            tracing::warn!(code = o.status.code(), stderr = %String::from_utf8_lossy(&o.stderr), "certutil -N failed")
+        }
+        Err(e) => tracing::warn!(error = %e, "certutil spawn failed"),
+    }
+
+    // Write CA to a temp file (PEM).
     let ca_path = profile_dir.join("freecamp_ca.der");
     std::fs::write(&ca_path, ca_der).map_err(|e| Error::io(&ca_path, e))?;
-    let out = std::process::Command::new("certutil")
+    let out = std::process::Command::new(&certutil)
         .args([
             "-d",
             &db,
@@ -394,13 +434,13 @@ pub fn import_firefox_ca(profile_dir: &Path, ca_der: &[u8]) -> Result<()> {
         .arg(&ca_path)
         .output();
     let _ = std::fs::remove_file(&ca_path);
-    match out {
+    match &out {
         Ok(o) if o.status.success() => {
-            tracing::info!("Freecamp Root CA imported into Firefox NSS db (C,,)");
+            tracing::info!("Root CA imported into Firefox NSS db (C,,)");
             Ok(())
         }
         Ok(o) => {
-            tracing::warn!(stderr = %String::from_utf8_lossy(&o.stderr), "certutil import failed");
+            tracing::warn!(code = o.status.code(), stdout = %String::from_utf8_lossy(&o.stdout), stderr = %String::from_utf8_lossy(&o.stderr), "certutil -A failed");
             Err(Error::other("certutil import failed"))
         }
         Err(e) => Err(Error::other(format!("certutil: {e}"))),
