@@ -58,6 +58,7 @@ struct FreecampApp {
     worker: Worker,
     events: tokio::sync::mpsc::UnboundedReceiver<Event>,
     settings: freecamp_core::config::Settings,
+    translator: freecamp_core::i18n::Translator,
 
     urls: Vec<String>,
     filter: String,
@@ -97,6 +98,13 @@ impl FreecampApp {
             &exe_dir,
         );
         let settings = freecamp_core::config::load(&config_path);
+        let lang = if settings.language.trim().is_empty() {
+            "en"
+        } else {
+            settings.language.as_str()
+        };
+        let translator = freecamp_core::i18n::Translator::load(lang, &exe_dir);
+        let ready = translator.t("status.ready");
         let dark = matches!(settings.theme, freecamp_core::config::Theme::Dark)
             || (matches!(settings.theme, freecamp_core::config::Theme::System)
                 && !is_system_light());
@@ -105,13 +113,14 @@ impl FreecampApp {
             worker,
             events,
             settings,
+            translator,
             urls: Vec::new(),
             filter: String::new(),
             albums: Vec::new(),
             standalone_tracks: Vec::new(),
             collection: Vec::new(),
             identity_input: freecamp_core::auth::load_identity(&exe_dir).unwrap_or_default(),
-            log: vec![(LogLevel::Info, "Freecamp ready.".to_string())],
+            log: vec![(LogLevel::Info, ready)],
             selected_log_autoscroll: true,
             downloading: false,
             progress: Default::default(),
@@ -254,7 +263,7 @@ impl FreecampApp {
             .cloned()
             .collect();
         if urls.is_empty() {
-            self.push_log(LogLevel::Warn, "no urls to download");
+            self.push_log(LogLevel::Warn, self.translator.t("status.no_urls"));
             return;
         }
         self.downloading = true;
@@ -281,7 +290,10 @@ impl FreecampApp {
             })
             .collect();
         if items.is_empty() {
-            self.push_log(LogLevel::Warn, "no collection items selected");
+            self.push_log(
+                LogLevel::Warn,
+                self.translator.t("status.no_collection_selected"),
+            );
             return;
         }
         self.downloading = true;
@@ -319,8 +331,16 @@ impl FreecampApp {
             Ok(()) => {
                 self.push_log(
                     LogLevel::Info,
-                    format!("settings saved: {}", path.display()),
+                    self.translator
+                        .t("status.settings_saved")
+                        .replace("{}", &path.display().to_string()),
                 );
+                let lang = if self.settings.language.trim().is_empty() {
+                    "en"
+                } else {
+                    self.settings.language.as_str()
+                };
+                self.translator = freecamp_core::i18n::Translator::load(lang, &exe_dir());
                 self.worker
                     .send(Command::UpdateSettings(Box::new(self.settings.clone())));
             }
@@ -339,9 +359,9 @@ impl FreecampApp {
             .show(ctx, |ui| {
                 use freecamp_core::config::{ConfigLocation, Theme};
 
-                ui.heading("Appearance");
+                ui.heading(self.translator.t("heading.appearance"));
                 ui.horizontal(|ui| {
-                    ui.label("Theme:");
+                    ui.label(self.translator.t("label.theme"));
                     let mut theme = self.settings.theme;
                     egui::ComboBox::from_id_salt("theme")
                         .selected_text(format!("{theme:?}"))
@@ -355,7 +375,7 @@ impl FreecampApp {
                         || (matches!(theme, Theme::System) && !is_system_light());
                 });
                 ui.horizontal(|ui| {
-                    ui.label("Cover size:");
+                    ui.label(self.translator.t("label.cover_size"));
                     let mut size = self.settings.cover_size;
                     egui::ComboBox::from_id_salt("cover_size")
                         .selected_text(format!("{size} px"))
@@ -367,40 +387,46 @@ impl FreecampApp {
                     self.settings.cover_size = size;
                 });
                 ui.add_space(4.0);
-                ui.label("Palette:");
+                ui.label(self.translator.t("label.palette"));
+                let bg_label = self.translator.t("label.background");
+                let surface_label = self.translator.t("label.surface");
+                let text_label = self.translator.t("label.text");
+                let accent_label = self.translator.t("label.accent");
+                let progress_label = self.translator.t("label.progress");
+                let progress_alt_label = self.translator.t("label.progress_alt");
                 color_row(
                     ui,
-                    "Background",
+                    &bg_label,
                     &mut self.settings.palette.background,
                     Color32::from_rgb(30, 30, 30),
                 );
                 color_row(
                     ui,
-                    "Surface",
+                    &surface_label,
                     &mut self.settings.palette.surface,
                     Color32::from_rgb(45, 45, 45),
                 );
                 color_row(
                     ui,
-                    "Text",
+                    &text_label,
                     &mut self.settings.palette.text,
                     Color32::from_rgb(230, 230, 230),
                 );
                 color_row(
                     ui,
-                    "Accent",
+                    &accent_label,
                     &mut self.settings.palette.accent,
                     Color32::from_rgb(46, 160, 90),
                 );
                 color_row(
                     ui,
-                    "Progress",
+                    &progress_label,
                     &mut self.settings.palette.progress,
                     Color32::from_rgb(46, 160, 90),
                 );
                 color_row(
                     ui,
-                    "Progress alt",
+                    &progress_alt_label,
                     &mut self.settings.palette.progress_alt,
                     Color32::from_rgb(120, 220, 140),
                 );
@@ -408,7 +434,7 @@ impl FreecampApp {
                     self.settings.palette = Default::default();
                 }
                 ui.horizontal(|ui| {
-                    ui.label("Progress gradient:");
+                    ui.label(self.translator.t("label.gradient"));
                     let mut g = self.settings.progress_style.gradient.clone();
                     egui::ComboBox::from_id_salt("gradient")
                         .selected_text(if g.is_empty() { "none" } else { &g })
@@ -420,7 +446,7 @@ impl FreecampApp {
                     self.settings.progress_style.gradient = g;
                 });
                 ui.horizontal(|ui| {
-                    ui.label("Progress preset:");
+                    ui.label(self.translator.t("label.preset"));
                     ui.add(
                         egui::TextEdit::singleline(&mut self.settings.progress_style.preset)
                             .desired_width(160.0),
@@ -428,9 +454,9 @@ impl FreecampApp {
                 });
 
                 ui.separator();
-                ui.heading("Downloads");
+                ui.heading(self.translator.t("heading.downloads"));
                 ui.horizontal(|ui| {
-                    ui.label("Path:");
+                    ui.label(self.translator.t("label.path"));
                     ui.add(
                         egui::TextEdit::singleline(&mut self.settings.download_path)
                             .desired_width(300.0),
@@ -442,7 +468,7 @@ impl FreecampApp {
                     }
                 });
                 ui.horizontal(|ui| {
-                    ui.label("Pattern:");
+                    ui.label(self.translator.t("label.pattern"));
                     ui.add(
                         egui::TextEdit::singleline(&mut self.settings.pattern).desired_width(360.0),
                     );
@@ -473,7 +499,7 @@ impl FreecampApp {
                 });
 
                 ui.separator();
-                ui.heading("Artwork");
+                ui.heading(self.translator.t("heading.artwork"));
                 ui.checkbox(
                     &mut self.settings.artwork.save_in_folder,
                     "Save cover in folder",
@@ -503,7 +529,7 @@ impl FreecampApp {
                 });
 
                 ui.separator();
-                ui.heading("Free downloads");
+                ui.heading(self.translator.t("heading.free"));
                 ui.horizontal(|ui| {
                     ui.label("Format:");
                     ui.add(
@@ -541,9 +567,9 @@ impl FreecampApp {
                 }
 
                 ui.separator();
-                ui.heading("Configuration");
+                ui.heading(self.translator.t("heading.configuration"));
                 ui.horizontal(|ui| {
-                    ui.label("Identity:");
+                    ui.label(self.translator.t("label.identity"));
                     ui.add(
                         egui::TextEdit::singleline(&mut self.identity_input)
                             .password(true)
@@ -554,15 +580,22 @@ impl FreecampApp {
                             &exe_dir(),
                             self.identity_input.trim(),
                         ) {
-                            Ok(()) => {
-                                self.push_log(LogLevel::Info, "identity saved (encrypted auth.dat)")
-                            }
+                            Ok(()) => self.push_log(
+                                LogLevel::Info,
+                                self.translator.t("status.identity_saved"),
+                            ),
                             Err(e) => self.push_log(LogLevel::Error, format!("save identity: {e}")),
                         }
                     }
                 });
                 ui.horizontal(|ui| {
-                    ui.label("Location:");
+                    ui.label("Language:");
+                    ui.add(
+                        egui::TextEdit::singleline(&mut self.settings.language).desired_width(80.0),
+                    );
+                });
+                ui.horizontal(|ui| {
+                    ui.label(self.translator.t("label.location"));
                     let mut loc = self.settings.location;
                     egui::ComboBox::from_id_salt("config_location")
                         .selected_text(format!("{loc:?}"))
@@ -581,14 +614,20 @@ impl FreecampApp {
 
                 ui.add_space(6.0);
                 ui.horizontal(|ui| {
-                    if ui.button("Save").clicked() {
+                    if ui.button(self.translator.t("button.save")).clicked() {
                         self.save_settings();
                     }
-                    if ui.button("Reload").clicked() {
+                    if ui.button(self.translator.t("button.reload")).clicked() {
                         let path = self.config_path();
                         self.settings = freecamp_core::config::load(&path);
                         self.dark =
                             matches!(self.settings.theme, freecamp_core::config::Theme::Dark);
+                        let lang = if self.settings.language.trim().is_empty() {
+                            "en"
+                        } else {
+                            self.settings.language.as_str()
+                        };
+                        self.translator = freecamp_core::i18n::Translator::load(lang, &exe_dir());
                         self.worker
                             .send(Command::UpdateSettings(Box::new(self.settings.clone())));
                         self.push_log(
@@ -596,7 +635,7 @@ impl FreecampApp {
                             format!("settings reloaded: {}", path.display()),
                         );
                     }
-                    if ui.button("Close").clicked() {
+                    if ui.button(self.translator.t("button.close")).clicked() {
                         close = true;
                     }
                 });
@@ -629,7 +668,7 @@ impl FreecampApp {
                         .color(Color32::GRAY),
                 );
                 ui.add_space(4.0);
-                if ui.button("Close").clicked() {
+                if ui.button(self.translator.t("button.close")).clicked() {
                     close = true;
                 }
             });
@@ -726,7 +765,7 @@ impl eframe::App for FreecampApp {
         egui::TopBottomPanel::bottom("bottom").show(ctx, |ui| {
             ui.add_space(4.0);
             ui.horizontal(|ui| {
-                ui.label("Path:");
+                ui.label(self.translator.t("label.path"));
                 ui.add(
                     egui::TextEdit::singleline(&mut self.settings.download_path)
                         .desired_width(200.0),
@@ -736,27 +775,45 @@ impl eframe::App for FreecampApp {
                         self.settings.download_path = p.display().to_string();
                     }
                 }
-                ui.label("Pattern:");
+                ui.label(self.translator.t("label.pattern"));
                 ui.add(egui::TextEdit::singleline(&mut self.settings.pattern).desired_width(240.0));
                 ui.add_space(8.0);
                 if self.downloading {
                     if ui
-                        .add(egui::Button::new(RichText::new("■ Stop").strong()).fill(danger))
+                        .add(
+                            egui::Button::new(
+                                RichText::new(format!("■ {}", self.translator.t("button.stop")))
+                                    .strong(),
+                            )
+                            .fill(danger),
+                        )
                         .clicked()
                     {
                         self.worker.send(Command::Stop);
                         self.push_log(LogLevel::Warn, "stop requested");
                     }
                 } else if ui
-                    .add(egui::Button::new(RichText::new("⬇ Download").strong()).fill(accent))
+                    .add(
+                        egui::Button::new(
+                            RichText::new(format!("⬇ {}", self.translator.t("button.download")))
+                                .strong(),
+                        )
+                        .fill(accent),
+                    )
                     .clicked()
                 {
                     self.start_download();
                 }
-                if ui.button("⚙ Settings").clicked() {
+                if ui
+                    .button(format!("⚙ {}", self.translator.t("button.settings")))
+                    .clicked()
+                {
                     self.show_settings = true;
                 }
-                if ui.button("? About").clicked() {
+                if ui
+                    .button(format!("? {}", self.translator.t("button.about")))
+                    .clicked()
+                {
                     self.show_about = true;
                 }
             });
@@ -768,17 +825,23 @@ impl eframe::App for FreecampApp {
             .default_width(320.0)
             .show(ctx, |ui| {
                 ui.horizontal(|ui| {
-                    ui.label(RichText::new("Links").strong());
+                    ui.label(RichText::new(self.translator.t("label.links")).strong());
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                         if ui
-                            .add_enabled(!self.downloading, egui::Button::new("Collection"))
+                            .add_enabled(
+                                !self.downloading,
+                                egui::Button::new(self.translator.t("button.collection")),
+                            )
                             .clicked()
                         {
                             self.push_log(LogLevel::Info, "fetching collection");
                             self.worker.send(Command::FetchCollection);
                         }
                         if ui
-                            .add_enabled(!self.downloading, egui::Button::new("Fetch releases"))
+                            .add_enabled(
+                                !self.downloading,
+                                egui::Button::new(self.translator.t("button.fetch")),
+                            )
                             .clicked()
                         {
                             let urls: Vec<String> = self
@@ -790,7 +853,9 @@ impl eframe::App for FreecampApp {
                             if !urls.is_empty() {
                                 self.push_log(
                                     LogLevel::Info,
-                                    format!("fetching {} url(s)", urls.len()),
+                                    self.translator
+                                        .t("status.fetching")
+                                        .replace("{}", &urls.len().to_string()),
                                 );
                                 self.worker.send(Command::Fetch { urls });
                             }
@@ -832,7 +897,7 @@ impl eframe::App for FreecampApp {
                 });
                 ui.separator();
                 ui.horizontal(|ui| {
-                    ui.label(RichText::new("Log").strong());
+                    ui.label(RichText::new(self.translator.t("label.log")).strong());
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                         ui.checkbox(&mut self.selected_log_autoscroll, "auto");
                     });
@@ -881,18 +946,18 @@ impl FreecampApp {
         gradient: &str,
     ) {
         ui.horizontal(|ui| {
-            ui.label(RichText::new("Releases").strong());
+            ui.label(RichText::new(self.translator.t("label.releases")).strong());
             ui.add_space(8.0);
             ui.add(
                 egui::TextEdit::singleline(&mut self.filter)
-                    .hint_text("filter by album / artist / track")
+                    .hint_text(self.translator.t("label.filter"))
                     .desired_width(220.0),
             );
-            if ui.button("Clear").clicked() {
+            if ui.button(self.translator.t("button.clear")).clicked() {
                 self.filter.clear();
             }
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                if ui.button("Select all").clicked() {
+                if ui.button(self.translator.t("button.select_all")).clicked() {
                     for a in &mut self.albums {
                         a.selected = true;
                     }
@@ -900,7 +965,7 @@ impl FreecampApp {
                         *s = true;
                     }
                 }
-                if ui.button("Select none").clicked() {
+                if ui.button(self.translator.t("button.select_none")).clicked() {
                     for a in &mut self.albums {
                         a.selected = false;
                     }
@@ -914,11 +979,14 @@ impl FreecampApp {
 
         if !self.collection.is_empty() {
             ui.horizontal(|ui| {
-                ui.label(RichText::new("Collection").strong());
+                ui.label(RichText::new(self.translator.t("label.collection")).strong());
                 ui.label(RichText::new(format!("({})", self.collection.len())).small());
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                     if ui
-                        .add_enabled(!self.downloading, egui::Button::new("Download selected"))
+                        .add_enabled(
+                            !self.downloading,
+                            egui::Button::new(self.translator.t("button.download_selected")),
+                        )
                         .clicked()
                     {
                         self.start_collection_download();

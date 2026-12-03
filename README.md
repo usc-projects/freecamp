@@ -5,7 +5,7 @@
 **A fast, compact, cross-platform Bandcamp downloader written in pure Rust.**
 
 [![License: GPL v3](https://img.shields.io/badge/License-GPLv3-blue.svg)](LICENSE)
-[![Version](https://img.shields.io/badge/version-0.0.1.19-green.svg](VERSION)]
+[![Version](https://img.shields.io/badge/version-0.0.1.21-green.svg](VERSION)]
 [![Platform](https://img.shields.io/badge/platform-Windows%20%7C%20Linux%20%7C%20macOS-lightgrey.svg)](#)
 
 Freecamp downloads albums and tracks from Bandcamp — 128 kbps streams and
@@ -40,8 +40,8 @@ scriptable CLI for agents and automation.
   segmented progress bars.
 - **Portable by default** — settings live next to the executable; opt into
   AppData/`~/.config`/registry from Settings.
-- **Localisation-ready** — Lua-backed translation architecture (English UI now,
-  more languages later).
+- **Lua localisation** — translation catalogs in `i18n/<lang>.lua`
+  (Russian `i18n/ru.lua` included), with English fallback.
 - **CLI for agents** — every operation is scriptable with `--json` output.
 - **Interactive CAPTCHA sessions** — an original implementation using a
   local TLS-intercepting proxy, a disposable browser profile with temporary CA
