@@ -73,8 +73,8 @@ All notable changes to Freecamp are documented here. The format follows
 - (none yet)
 
 ### Fixed
-- Firefox captcha: write the NSS `cert9.db` trust database directly (correct
+- Firefox captcha: write the NSS `cert9.db` trust database directly (full
   `nssPublic` schema, certificate + trust objects, SHA-256 hash) before the
-  browser starts; create a minimal `key4.db` when Firefox has not made one yet.
-  Fixes `SEC_ERROR_UNKNOWN_CA` / "potential security issue" on the local MITM
-  certificate.
+  browser starts; Firefox creates its own valid `key4.db`. Fixes
+  `SEC_ERROR_UNKNOWN_CA` / "potential security issue" on the local MITM
+  certificate and the Firefox profile exit caused by a minimal key4.db.
