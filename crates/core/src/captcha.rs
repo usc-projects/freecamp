@@ -59,7 +59,7 @@ pub async fn solve_with(
     let (proxy, cert_der) = start_proxy(challenge.clone(), tx)?;
     let port = proxy.port;
 
-    let url = format!("http://{}{}", challenge.host, CAPTCHA_PATH);
+    let url = format!("https://{}{}", challenge.host, CAPTCHA_PATH);
     let proxy_url = format!("http://127.0.0.1:{port}");
     let mut launched = crate::browser_launch::launch(&browser, &proxy_url, &url)?;
 
@@ -204,9 +204,10 @@ fn handle_conn(
         let hostport = target;
         let host = hostport.split(':').next().unwrap_or("");
         if host.eq_ignore_ascii_case(target_host) {
-            // HSTS site: do a TLS MITM with a self-signed cert for the target.
+            tracing::info!(host, "intercepted target CONNECT (TLS MITM captcha route)");
             return serve_tls(stream, tls, sitekey, tx, stop);
         }
+        tracing::debug!(host, "forward CONNECT (tunnel)");
         return tunnel(stream, hostport);
     }
 
@@ -247,6 +248,7 @@ fn handle_conn(
     }
 
     // Forward to the real host (plain HTTP only).
+    tracing::debug!(host, path, "forward HTTP upstream");
     forward_http(&mut stream, &host, &path, &head, header_end, &buf, &mut tmp)
 }
 

@@ -114,13 +114,34 @@ pub fn unique_profile_dir() -> PathBuf {
 }
 
 /// Prepare the isolated profile directory (create it, write Firefox prefs).
-pub fn prepare_profile(browser: &Browser, profile_dir: &Path) -> Result<()> {
+/// `proxy` is the local proxy URL (e.g. http://127.0.0.1:PORT) for Firefox.
+pub fn prepare_profile(browser: &Browser, profile_dir: &Path, proxy: &str) -> Result<()> {
     std::fs::create_dir_all(profile_dir).map_err(|e| Error::io(profile_dir, e))?;
     if browser.kind == BrowserKind::Firefox {
         let prefs = profile_dir.join("user.js");
-        std::fs::write(&prefs, FIREFOX_PREFS).map_err(|e| Error::io(&prefs, e))?;
+        let mut body = String::from(FIREFOX_PREFS);
+        body.push_str(&firefox_proxy_prefs(proxy));
+        std::fs::write(&prefs, body).map_err(|e| Error::io(&prefs, e))?;
     }
     Ok(())
+}
+
+/// Firefox proxy prefs (manual proxy = 127.0.0.1:port from `proxy` URL).
+pub fn firefox_proxy_prefs(proxy: &str) -> String {
+    let (host, port) = parse_proxy(proxy);
+    format!(
+        "user_pref(\"network.proxy.type\", 1);\nuser_pref(\"network.proxy.http\", \"{host}\");\nuser_pref(\"network.proxy.http_port\", {port});\nuser_pref(\"network.proxy.ssl\", \"{host}\");\nuser_pref(\"network.proxy.ssl_port\", {port});\nuser_pref(\"network.proxy.no_proxies_on\", \"localhost, 127.0.0.1\");\n"
+    )
+}
+
+fn parse_proxy(proxy: &str) -> (String, u16) {
+    if let Ok(u) = url::Url::parse(proxy) {
+        let host = u.host_str().unwrap_or("127.0.0.1").to_string();
+        let port = u.port().unwrap_or(8888);
+        (host, port)
+    } else {
+        ("127.0.0.1".into(), 8888)
+    }
 }
 
 /// Write a Firefox `cert_override.txt` trusting the given leaf cert (DER).
@@ -135,7 +156,7 @@ pub fn write_firefox_cert_override(profile_dir: &Path, host: &str, cert_der: &[u
 /// Launch a browser with an isolated profile through the proxy.
 pub fn launch(browser: &Browser, proxy: &str, url: &str) -> Result<Launched> {
     let profile_dir = unique_profile_dir();
-    prepare_profile(browser, &profile_dir)?;
+    prepare_profile(browser, &profile_dir, proxy)?;
     let args = build_args(browser, &profile_dir, proxy, url);
 
     tracing::info!(
@@ -194,13 +215,24 @@ pub fn process_running(pid: u32) -> bool {
     sys.process(sysinfo::Pid::from_u32(pid)).is_some()
 }
 
-/// Find a pid whose command line contains `needle` (the temp profile path).
+/// Find a pid whose command line references the temp profile (by unique dir name).
+/// Matching is case-insensitive and tolerant of path separators/quoting.
 fn find_pid_by_cmdline(needle: &str) -> Option<u32> {
     let mut sys = sysinfo::System::new();
     sys.refresh_processes(sysinfo::ProcessesToUpdate::All, true);
+    // Use the unique directory name (last component) as a robust key.
+    let key = needle
+        .rsplit(['/', '\\'])
+        .find(|s| !s.is_empty())
+        .unwrap_or(needle)
+        .to_lowercase();
+    if key.is_empty() {
+        return None;
+    }
     for (pid, process) in sys.processes() {
         for arg in process.cmd() {
-            if arg.to_string_lossy().contains(needle) {
+            let a = arg.to_string_lossy().to_lowercase();
+            if a.contains(&key) {
                 return Some(pid.as_u32());
             }
         }
@@ -280,7 +312,7 @@ mod tests {
     fn prepare_profile_creates_dir_and_prefs() {
         let b = make_browser_for_test(PathBuf::from("/usr/bin/firefox"), "test");
         let dir = unique_profile_dir();
-        prepare_profile(&b, &dir).unwrap();
+        prepare_profile(&b, &dir, "http://127.0.0.1:8888").unwrap();
         assert!(dir.is_dir());
         assert!(dir.join("user.js").is_file());
         let _ = std::fs::remove_dir_all(&dir);
@@ -290,7 +322,7 @@ mod tests {
     fn prepare_profile_chromium_no_prefs() {
         let b = chromium("chrome");
         let dir = unique_profile_dir();
-        prepare_profile(&b, &dir).unwrap();
+        prepare_profile(&b, &dir, "http://127.0.0.1:8888").unwrap();
         assert!(dir.is_dir());
         assert!(!dir.join("user.js").exists());
         let _ = std::fs::remove_dir_all(&dir);
