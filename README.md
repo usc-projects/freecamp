@@ -2,6 +2,8 @@
 
 # Freecamp
 
+<img src="assets/icons/freecamp_logo.svg" alt="Freecamp logo" width="120">
+
 **A fast, compact, cross-platform Bandcamp downloader written in pure Rust.**
 
 [![License: GPL v3](https://img.shields.io/badge/License-GPLv3-blue.svg)](LICENSE)
@@ -114,7 +116,7 @@ License.
 
 The Freecamp logo is licensed under the **Creative Commons Attribution 4.0
 International License (CC BY 4.0)**. Full license text:
-<https://creativecommons.org/licenses/by/4.0/legalcode.en>.
+<https://creativecommons.org/licenses/by/4.0/>.
 
 Logo attribution: concept — Ideogram; sketch-to-SVG conversion — ChatGPT;
 final design and execution — Peter Sølvert, Inkscape. See
