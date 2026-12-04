@@ -5,13 +5,13 @@
 **A fast, compact, cross-platform Bandcamp downloader written in pure Rust.**
 
 [![License: GPL v3](https://img.shields.io/badge/License-GPLv3-blue.svg)](LICENSE)
-[![Version](https://img.shields.io/badge/version-0.0.1.22-green.svg](VERSION)]
+![Version](https://img.shields.io/badge/version-0.0.1.22-green.svg)
 [![Platform](https://img.shields.io/badge/platform-Windows%20%7C%20Linux%20%7C%20macOS-lightgrey.svg)](#)
 
-Freecamp downloads albums and tracks from Bandcamp — 128 kbps streams and
-original-quality artwork — with a clean, modern interface, a powerful download
-manager, free (name-your-price) FLAC downloads, full tagging, and a
-scriptable CLI for agents and automation.
+Freecamp downloads albums, tracks and purchased collection items from Bandcamp —
+128 kbps streams, original-quality artwork and free (name-your-price) FLAC —
+with a clean, modern interface, a powerful download manager, full tagging, and
+a scriptable CLI for agents and automation.
 
 </div>
 
@@ -21,6 +21,8 @@ scriptable CLI for agents and automation.
 
 - **Albums, tracks and whole discographies** — paste release links or an
   artist's `/music` page; Freecamp discovers everything and lets you pick.
+- **Collection downloads** — sign in with the identity cookie, list purchased
+  albums/tracks, select items and download them with stop/resume.
 - **Smart release list** — per-track and per-album indicators for *own cover*,
   *extended artwork*, *own description*, *free download* and *Creative Commons*
   licence. Unavailable tracks get a disabled checkbox.
@@ -63,7 +65,7 @@ Prebuilt binaries for Windows, Linux and macOS will be published on the
 [releases page](#). From source (requires a recent Rust toolchain):
 
 ```sh
-git clone https://github.com/freecamp/freecamp
+git clone https://github.com/<your-account>/freecamp.git
 cd freecamp
 cargo build --release
 # binaries: target/release/freecamp (CLI), target/release/freecamp-gui (GUI)
@@ -101,15 +103,21 @@ or later**. See [`LICENSE`](LICENSE).
 
 ## Authors
 
-- **Concept** — Peter Sølvert, USC Code.
+- **Concept** — Peter Sølvert.
 - **Code** — Baidu ERNIE-5.5-Flash.
 - **Original CAPTCHA-session idea; local TLS MITM interception** — suggested by Gemini.
 
 ## Icons
 
 Interface icons are from [Lucide](https://lucide.dev), licensed under the ISC
-License. The Freecamp logo is CC-BY 4.0 — concept Ideogram, sketch-to-SVG
-ChatGPT, final design and execution Peter Sølvert (Inkscape). See
+License.
+
+The Freecamp logo is licensed under the **Creative Commons Attribution 4.0
+International License (CC BY 4.0)**. Full license text:
+<https://creativecommons.org/licenses/by/4.0/legalcode.en>.
+
+Logo attribution: concept — Ideogram; sketch-to-SVG conversion — ChatGPT;
+final design and execution — Peter Sølvert, Inkscape. See
 [`assets/icons/README.md`](assets/icons/README.md).
 
 ## Trademarks
