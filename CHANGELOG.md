@@ -35,6 +35,9 @@ All notable changes to Freecamp are documented here. The format follows
   Settings.
 - Windows executables embed `freecamp_logo.ico` via `winresource` (Explorer,
   taskbar and file properties); the SVG is used for the in-app window icon.
+- Metadata sheet: two columns, Edit fields... menu, add/remove/reorder,
+  Enter/blur save, Esc revert, Shift+Enter newline, multiline Comment with
+  scroll, <multiple values> for multi-selection.
 - GUI polish batch 2: top-level Settings with left tabs, Apply/Defaults,
   fixed size; About top-level with centred logo; theme presets; 25/50/25
   panels; direct signed download URLs without identity; default Downloads path.
