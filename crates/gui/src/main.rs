@@ -670,7 +670,7 @@ impl FreecampApp {
                 ui.add_space(4.0);
                 ui.label("A fast, compact, cross-platform Bandcamp downloader in pure Rust.");
                 ui.add_space(4.0);
-                ui.label("Concept: Peter Sølvert (USC Code)");
+                ui.label("Concept: Peter Sølvert");
                 ui.label("Code: Baidu ERNIE-5.5-Flash");
                 ui.label("Local TLS MITM interception concept: Gemini");
                 ui.label(

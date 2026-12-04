@@ -77,7 +77,7 @@ All notable changes to Freecamp are documented here. The format follows
   lifetime-extending APIs preferred over GuerillaMail-only).
 - Artwork: full Bandcamp size-suffix table documented/implemented (profile `_21`,
   top bar `_100`, og:image `_5`, etc.); official upload formats are jpg/gif/png.
-- Authors: concept Peter Sørlvert (USC Code); code Baidu ERNIE-5.5-Flash.
+- Authors: concept Peter Sørlvert; code Baidu ERNIE-5.5-Flash.
 - Auth: **identity-only** (empirically the only required cookie for collection
   access). No cookies.txt is copied; the identity value is kept in an encrypted
   store (`auth.dat`, AES-256-GCM). Best-effort credential `login()` (Bandcamp
