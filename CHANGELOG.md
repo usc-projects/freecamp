@@ -33,6 +33,8 @@ All notable changes to Freecamp are documented here. The format follows
 - GUI collection fetch: identity-only purchased items, checkboxes and
   download-selected with stop/resume; identity can be saved encrypted from
   Settings.
+- Windows executables embed `freecamp_logo.ico` via `winresource` (Explorer,
+  taskbar and file properties); the SVG is used for the in-app window icon.
 - App logo: window icon and About-dialog logo from `assets/icons/freecamp_logo.svg`
   (CC-BY 4.0; attribution in `assets/icons/README.md`).
 - GUI icons: Lucide static SVG icons rendered with `usvg`/`resvg`
