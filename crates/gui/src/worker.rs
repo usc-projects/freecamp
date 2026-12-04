@@ -199,7 +199,7 @@ async fn handle_fetch_collection(
     settings: &Settings,
     ev_tx: &tokio::sync::mpsc::UnboundedSender<Event>,
 ) {
-    let client = match make_client(settings) {
+    let client = match make_client(settings, true) {
         Ok(c) => c,
         Err(e) => {
             let _ = ev_tx.send(Event::Log {
@@ -316,7 +316,7 @@ async fn handle_collection_download(
     items: &[CollectionItem],
     ev_tx: &tokio::sync::mpsc::UnboundedSender<Event>,
 ) {
-    let client = match make_client(settings) {
+    let client = match make_client(settings, true) {
         Ok(c) => c,
         Err(e) => {
             let _ = ev_tx.send(Event::Log {
@@ -423,13 +423,17 @@ async fn handle_collection_download(
     let _ = ev_tx.send(Event::Finished { jobs, files });
 }
 
-fn make_client(settings: &Settings) -> freecamp_core::Result<reqwest::Client> {
+fn make_client(settings: &Settings, use_identity: bool) -> freecamp_core::Result<reqwest::Client> {
     // Identity is the only cookie needed; load it from the encrypted store.
     let exe_dir = std::env::current_exe()
         .ok()
         .and_then(|p| p.parent().map(|p| p.to_path_buf()))
         .unwrap_or_else(|| std::path::PathBuf::from("."));
-    let identity = freecamp_core::auth::load_identity(&exe_dir);
+    let identity = if use_identity {
+        freecamp_core::auth::load_identity(&exe_dir)
+    } else {
+        None
+    };
     let opts = ClientOptions {
         identity,
         ..Default::default()
@@ -443,7 +447,7 @@ async fn handle_fetch(
     urls: &[String],
     ev_tx: &tokio::sync::mpsc::UnboundedSender<Event>,
 ) {
-    let client = match make_client(settings) {
+    let client = match make_client(settings, true) {
         Ok(c) => c,
         Err(e) => {
             let _ = ev_tx.send(Event::Log {
@@ -497,6 +501,12 @@ async fn handle_fetch(
                         });
                     }
                 }
+            }
+            UrlKind::Download => {
+                let _ = ev_tx.send(Event::Log {
+                    level: LogLevel::Info,
+                    message: format!("download link: {raw}"),
+                });
             }
             UrlKind::Unknown => {
                 let _ = ev_tx.send(Event::Log {
@@ -567,7 +577,7 @@ async fn fetch_discography(
 }
 
 async fn handle_cover(art_id: u64, ev_tx: &tokio::sync::mpsc::UnboundedSender<Event>) {
-    let client = match make_client(&Settings::default()) {
+    let client = match make_client(&Settings::default(), false) {
         Ok(c) => c,
         Err(_) => {
             let _ = ev_tx.send(Event::CoverBytes {
@@ -595,7 +605,7 @@ async fn handle_download(
     ev_tx: &tokio::sync::mpsc::UnboundedSender<Event>,
 ) {
     STOP.store(false, Ordering::SeqCst);
-    let client = match make_client(settings) {
+    let client = match make_client(settings, true) {
         Ok(c) => Arc::new(c),
         Err(e) => {
             let _ = ev_tx.send(Event::Log {
