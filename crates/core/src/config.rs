@@ -53,6 +53,29 @@ impl ThemeColor {
     }
 }
 
+/// Persisted main-window geometry.
+#[derive(Debug, Clone, Copy, Serialize, Deserialize)]
+#[serde(default)]
+pub struct WindowState {
+    pub x: f32,
+    pub y: f32,
+    pub width: f32,
+    pub height: f32,
+    pub maximized: bool,
+}
+
+impl Default for WindowState {
+    fn default() -> Self {
+        Self {
+            x: 100.0,
+            y: 100.0,
+            width: 1280.0,
+            height: 820.0,
+            maximized: false,
+        }
+    }
+}
+
 /// User-editable palette. Missing entries fall back to the built-in skin.
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[serde(default)]
@@ -135,6 +158,16 @@ pub struct ArtworkSettings {
     pub png_strip_alpha: bool,
     /// Background colour used when flattening PNG alpha (RGB).
     pub png_alpha_background: [u8; 3],
+    /// Save the profile image.
+    pub save_profile_image: bool,
+    /// Save the top-bar image.
+    pub save_top_bar_image: bool,
+    /// Strip alpha from covers.
+    pub strip_alpha_covers: bool,
+    /// Strip alpha from extra artwork.
+    pub strip_alpha_extra: bool,
+    /// Strip alpha from miscellaneous images (profile/bar).
+    pub strip_alpha_misc: bool,
 }
 
 impl Default for ArtworkSettings {
@@ -148,6 +181,11 @@ impl Default for ArtworkSettings {
             tags_max_size: 0,
             png_strip_alpha: false,
             png_alpha_background: [255, 255, 255],
+            save_profile_image: true,
+            save_top_bar_image: true,
+            strip_alpha_covers: false,
+            strip_alpha_extra: false,
+            strip_alpha_misc: false,
         }
     }
 }
@@ -263,6 +301,8 @@ pub struct Settings {
     /// Path to a Netscape `cookies.txt` (for purchased releases).
     /// Empty = look for `cookies.txt` next to the executable (portable).
     pub cookies_file: String,
+    /// Persisted main-window geometry.
+    pub window: WindowState,
 }
 
 impl Default for Settings {
@@ -281,6 +321,7 @@ impl Default for Settings {
             free: FreeSettings::default(),
             language: String::new(),
             cookies_file: String::new(),
+            window: WindowState::default(),
         }
     }
 }
@@ -310,23 +351,58 @@ pub fn config_dir(location: ConfigLocation, exe_dir: &Path) -> PathBuf {
 
 /// The path to `config.toml` for the given location.
 pub fn config_path(location: ConfigLocation, exe_dir: &Path) -> PathBuf {
-    config_dir(location, exe_dir).join("config.toml")
+    config_dir(location, exe_dir).join("config.json")
 }
 
 /// Load settings from `path`, returning defaults if the file is missing.
 pub fn load(path: &Path) -> Settings {
-    match std::fs::read_to_string(path) {
-        Ok(text) => toml::from_str(&text).unwrap_or_default(),
-        Err(_) => Settings::default(),
+    if let Ok(text) = std::fs::read_to_string(path) {
+        if let Ok(s) = serde_json::from_str(&text) {
+            return s;
+        }
+        if let Ok(s) = toml::from_str(&text) {
+            return s;
+        }
+    }
+    Settings::default()
+}
+
+fn sort_json(v: &mut serde_json::Value) {
+    match v {
+        serde_json::Value::Object(map) => {
+            let old = std::mem::take(map);
+            let mut sorted: Vec<(String, serde_json::Value)> = old.into_iter().collect();
+            sorted.sort_by(|a, b| a.0.cmp(&b.0));
+            for (k, mut val) in sorted {
+                sort_json(&mut val);
+                map.insert(k, val);
+            }
+        }
+        serde_json::Value::Array(items) => {
+            for item in items {
+                sort_json(item);
+            }
+        }
+        _ => {}
     }
 }
 
-/// Save settings to `path`, creating parent directories as needed.
+/// Save settings to `path` as readable, sorted JSON with tab indentation.
 pub fn save(path: &Path, settings: &Settings) -> std::io::Result<()> {
     if let Some(parent) = path.parent() {
         std::fs::create_dir_all(parent)?;
     }
-    let text = toml::to_string_pretty(settings).map_err(std::io::Error::other)?;
+    let mut value = serde_json::to_value(settings).map_err(std::io::Error::other)?;
+    sort_json(&mut value);
+    let pretty = serde_json::to_string_pretty(&value).map_err(std::io::Error::other)?;
+    let text = pretty
+        .lines()
+        .map(|line| {
+            let indent = line.len() - line.trim_start().len();
+            format!("{}{}", "\t".repeat(indent / 2), line.trim_start())
+        })
+        .collect::<Vec<_>>()
+        .join("\n");
     std::fs::write(path, text)
 }
 

@@ -20,6 +20,7 @@ eframe.workspace = true
 lucide-static-svg.workspace = true
 usvg.workspace = true
 resvg.workspace = true
+ico.workspace = true
 egui.workspace = true
 rfd.workspace = true
 tokio.workspace = true
