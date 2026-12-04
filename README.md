@@ -108,7 +108,9 @@ or later**. See [`LICENSE`](LICENSE).
 ## Icons
 
 Interface icons are from [Lucide](https://lucide.dev), licensed under the ISC
-License.
+License. The Freecamp logo is CC-BY 4.0 — concept Ideogram, sketch-to-SVG
+ChatGPT, final design and execution Peter Sølvert (Inkscape). See
+[`assets/icons/README.md`](assets/icons/README.md).
 
 ## Trademarks
 
