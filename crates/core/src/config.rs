@@ -35,6 +35,12 @@ pub enum Theme {
     Light,
     /// Always dark.
     Dark,
+    /// Dark neutral gray (Photoshop-like).
+    DarkGray,
+    /// Light neutral gray.
+    LightGray,
+    /// Neutral mid-gray.
+    Neutral,
 }
 
 /// A custom colour used by the user's skin.

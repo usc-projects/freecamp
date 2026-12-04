@@ -75,6 +75,7 @@ pub fn builtin_english() -> Catalog {
     c.set("button.select_none", "Select none");
     c.set("button.clear", "Clear");
     c.set("button.save", "Save");
+    c.set("button.apply", "Apply");
     c.set("button.reload", "Reload");
     c.set("button.close", "Close");
     c.set("button.download_selected", "Download selected");

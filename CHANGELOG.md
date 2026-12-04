@@ -35,6 +35,9 @@ All notable changes to Freecamp are documented here. The format follows
   Settings.
 - Windows executables embed `freecamp_logo.ico` via `winresource` (Explorer,
   taskbar and file properties); the SVG is used for the in-app window icon.
+- GUI polish batch 2: top-level Settings with left tabs, Apply/Defaults,
+  fixed size; About top-level with centred logo; theme presets; 25/50/25
+  panels; direct signed download URLs without identity; default Downloads path.
 - GUI polish batch: no console on Windows, title bar version, .ico window
   icon, config.json (sorted, tab-indented), window geometry persistence,
   links field with Bandcamp filtering, 10px padding, centred cover with

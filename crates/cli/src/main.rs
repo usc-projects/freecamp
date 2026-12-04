@@ -185,6 +185,7 @@ async fn fetch_one(
                 Err(e) => serde_json::json!({ "error": e.to_string() }),
             }
         }
+        UrlKind::Download => serde_json::json!({ "download": norm.url.as_str() }),
         UrlKind::Unknown => serde_json::json!({ "error": "unrecognised url" }),
     }
 }

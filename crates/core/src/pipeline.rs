@@ -142,6 +142,7 @@ impl Default for RunOptions {
 enum Job {
     Album(Album),
     Track(Track),
+    Download { title: String, page_url: String },
 }
 
 impl Job {
@@ -149,6 +150,7 @@ impl Job {
         match self {
             Job::Album(a) => &a.title,
             Job::Track(t) => &t.title,
+            Job::Download { title, .. } => title,
         }
     }
 }
@@ -253,6 +255,20 @@ impl Pipeline {
                         }
                     }
                 }
+                UrlKind::Download => {
+                    let title = url::Url::parse(raw)
+                        .ok()
+                        .and_then(|u| {
+                            u.query_pairs()
+                                .find(|(k, _)| k == "sitem_id")
+                                .map(|(_, v)| format!("item-{v}"))
+                        })
+                        .unwrap_or_else(|| "download".to_string());
+                    jobs.push(Job::Download {
+                        title,
+                        page_url: raw.to_string(),
+                    });
+                }
                 UrlKind::Unknown => self.log(LogLevel::Warn, format!("unrecognised url: {raw}")),
             }
         }
@@ -324,6 +340,7 @@ impl Pipeline {
         let result = match &job {
             Job::Album(album) => self.process_album(album, done).await,
             Job::Track(track) => self.process_track_standalone(track, done).await,
+            Job::Download { title, page_url } => self.process_download(title, page_url).await,
         };
         match result {
             Ok(files) => {
@@ -339,6 +356,21 @@ impl Pipeline {
                 Err(e)
             }
         }
+    }
+
+    async fn process_download(&self, title: &str, page_url: &str) -> Result<usize> {
+        let format =
+            crate::bandcamp::download::DownloadFormat::from_name(&self.opts.settings.free.format)
+                .unwrap_or(crate::bandcamp::download::DownloadFormat::Flac);
+        let direct =
+            crate::free::resolve_collection_download_url(&self.client, page_url, format).await?;
+        let dir = self.opts.out_dir.join(safe(title));
+        tokio::fs::create_dir_all(&dir)
+            .await
+            .map_err(|e| Error::io(&dir, e))?;
+        let dest = dir.join(format!("{}.zip", safe(title)));
+        let files = self.finish_free_download(&direct, &dest).await?;
+        Ok(files.len())
     }
 
     async fn process_album(&self, album: &Album, done: &Arc<HashSet<String>>) -> Result<usize> {

@@ -17,6 +17,8 @@ pub enum UrlKind {
     Music,
     /// A band/artist root page (may be a single-album redirect).
     Band,
+    /// A signed download page (`/download?...`).
+    Download,
     /// Something else (not a recognised Bandcamp page).
     Unknown,
 }
@@ -106,7 +108,9 @@ pub fn classify_url(raw: &str) -> NormalizedUrl {
     }
 
     let path = url.path();
-    let kind = if path.contains("/track/") {
+    let kind = if path.starts_with("/download") || path.contains("/download?") {
+        UrlKind::Download
+    } else if path.contains("/track/") {
         UrlKind::Track
     } else if path.contains("/album/") {
         UrlKind::Album
