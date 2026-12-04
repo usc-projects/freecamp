@@ -13,7 +13,7 @@ use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 
 use eframe::egui;
-use egui::{Align, Color32, Context, Layout, RichText, Sense};
+use egui::{Align, Color32, Context, Key, Layout, RichText, Sense};
 use lucide_static_svg::Icon;
 use worker::{Command, Event, LogLevel, TrackRow, Worker};
 
@@ -81,6 +81,12 @@ enum SettingsTab {
     Config,
 }
 
+struct MetadataField {
+    name: String,
+    value: String,
+    multiline: bool,
+}
+
 /// A purchased item in the user's collection.
 struct CollectionRow {
     item_id: u64,
@@ -106,6 +112,10 @@ struct FreecampApp {
     standalone_tracks: Vec<(TrackRow, String, bool)>,
     collection: Vec<CollectionRow>,
     identity_input: String,
+    metadata: Vec<MetadataField>,
+    editing_metadata: Option<usize>,
+    edit_buffer: String,
+    new_field_name: String,
 
     log: Vec<(LogLevel, String)>,
     selected_log_autoscroll: bool,
@@ -141,6 +151,16 @@ impl FreecampApp {
             settings.language.as_str()
         };
         let translator = freecamp_core::i18n::Translator::load(lang, &exe_dir);
+        let metadata = settings
+            .tags
+            .field_order
+            .iter()
+            .map(|n| MetadataField {
+                name: n.clone(),
+                value: String::new(),
+                multiline: n.eq_ignore_ascii_case("comment"),
+            })
+            .collect();
         let ready = translator.t("status.ready");
         let dark = theme_is_dark(settings.theme);
         let (worker, events) = Worker::spawn(settings.clone());
@@ -157,6 +177,10 @@ impl FreecampApp {
             standalone_tracks: Vec::new(),
             collection: Vec::new(),
             identity_input: freecamp_core::auth::load_identity(&exe_dir).unwrap_or_default(),
+            metadata,
+            editing_metadata: None,
+            edit_buffer: String::new(),
+            new_field_name: String::new(),
             log: vec![(LogLevel::Info, ready)],
             selected_log_autoscroll: true,
             downloading: false,
@@ -1460,14 +1484,149 @@ impl FreecampApp {
     }
 
     fn tag_ui(&mut self, ui: &mut egui::Ui) {
-        ui.label(RichText::new("Tags").strong());
-        ui.add_space(2.0);
-        let fields = self.settings.tags.field_order.clone();
-        for f in fields.iter().take(12) {
-            ui.horizontal(|ui| {
-                ui.label(format!("{f}:"));
-                ui.label(RichText::new("—").color(Color32::GRAY));
+        ui.horizontal(|ui| {
+            ui.label(RichText::new("Metadata").strong());
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                ui.menu_button("Edit fields...", |ui| {
+                    ui.horizontal(|ui| {
+                        ui.label("Name:");
+                        ui.add(
+                            egui::TextEdit::singleline(&mut self.new_field_name)
+                                .desired_width(120.0),
+                        );
+                        if ui.button("Add").clicked() && !self.new_field_name.trim().is_empty() {
+                            let name =
+                                freecamp_core::sanitize::sanitize_text(self.new_field_name.trim());
+                            self.metadata.push(MetadataField {
+                                name,
+                                value: String::new(),
+                                multiline: false,
+                            });
+                            self.new_field_name.clear();
+                            ui.close_menu();
+                        }
+                    });
+                    ui.separator();
+                    if ui.button("Move selected up").clicked() {
+                        if let Some(i) = self.editing_metadata {
+                            if i > 0 {
+                                self.metadata.swap(i, i - 1);
+                                self.editing_metadata = Some(i - 1);
+                            }
+                        }
+                        ui.close_menu();
+                    }
+                    if ui.button("Move selected down").clicked() {
+                        if let Some(i) = self.editing_metadata {
+                            if i + 1 < self.metadata.len() {
+                                self.metadata.swap(i, i + 1);
+                                self.editing_metadata = Some(i + 1);
+                            }
+                        }
+                        ui.close_menu();
+                    }
+                    if ui.button("Remove selected").clicked() {
+                        if let Some(i) = self.editing_metadata {
+                            self.metadata.remove(i);
+                            self.editing_metadata = None;
+                        }
+                        ui.close_menu();
+                    }
+                });
             });
+        });
+        ui.add_space(4.0);
+        let multi = self.albums.iter().filter(|a| a.selected).count() > 1;
+        let mut commit: Option<usize> = None;
+        let mut cancel = false;
+        for i in 0..self.metadata.len() {
+            let multiline = self.metadata[i].multiline;
+            let name = self.metadata[i].name.clone();
+            ui.horizontal(|ui| {
+                ui.allocate_ui_with_layout(
+                    egui::vec2(96.0, 0.0),
+                    Layout::left_to_right(Align::Center),
+                    |ui| {
+                        ui.label(RichText::new(&name).small());
+                    },
+                );
+                let value = if multi {
+                    "<multiple values>".to_string()
+                } else {
+                    self.metadata[i].value.clone()
+                };
+                if self.editing_metadata == Some(i) {
+                    let id = egui::Id::new(format!("metadata_edit_{i}"));
+                    let mut buf = std::mem::take(&mut self.edit_buffer);
+                    let response = if multiline {
+                        egui::ScrollArea::vertical()
+                            .max_height(90.0)
+                            .show(ui, |ui| {
+                                ui.add(
+                                    egui::TextEdit::multiline(&mut buf)
+                                        .id(id)
+                                        .desired_rows(5)
+                                        .clip_text(true)
+                                        .frame(false),
+                                )
+                            })
+                            .inner
+                    } else {
+                        ui.add(
+                            egui::TextEdit::singleline(&mut buf)
+                                .id(id)
+                                .clip_text(true)
+                                .frame(false),
+                        )
+                    };
+                    if response.ctx.input(|i| i.key_pressed(Key::Escape)) {
+                        cancel = true;
+                    } else if response
+                        .ctx
+                        .input(|i| i.key_pressed(Key::Enter) && !i.modifiers.shift)
+                        || response.lost_focus()
+                    {
+                        commit = Some(i);
+                    }
+                    self.edit_buffer = buf;
+                } else {
+                    let response = ui.interact(
+                        ui.available_rect_before_wrap(),
+                        egui::Id::new(format!("metadata_value_{i}")),
+                        Sense::click(),
+                    );
+                    if response.clicked() {
+                        self.editing_metadata = Some(i);
+                        self.edit_buffer = if multi {
+                            String::new()
+                        } else {
+                            self.metadata[i].value.clone()
+                        };
+                        ui.memory_mut(|m| {
+                            m.request_focus(egui::Id::new(format!("metadata_edit_{i}")))
+                        });
+                    }
+                    ui.label(
+                        RichText::new(if value.is_empty() { "—" } else { &value }).color(
+                            if value.is_empty() {
+                                Color32::GRAY
+                            } else {
+                                Color32::WHITE
+                            },
+                        ),
+                    );
+                }
+            });
+        }
+        if let Some(i) = commit {
+            let text = freecamp_core::sanitize::sanitize_text(&self.edit_buffer);
+            self.metadata[i].value = text;
+            self.editing_metadata = None;
+            self.edit_buffer.clear();
+        }
+        if cancel {
+            self.editing_metadata = None;
+            self.edit_buffer.clear();
         }
     }
 }
