@@ -41,6 +41,7 @@ pub mod mail;
 pub mod model;
 pub mod pattern;
 pub mod pipeline;
+pub mod sanitize;
 pub mod tags;
 pub mod version;
 

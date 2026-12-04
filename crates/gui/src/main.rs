@@ -1,4 +1,5 @@
 #![allow(dead_code)]
+#![cfg_attr(windows, windows_subsystem = "windows")]
 //! Freecamp egui desktop interface.
 //!
 //! Architecture: the GUI thread only renders and handles input. All networking,
@@ -16,11 +17,33 @@ use egui::{Align, Color32, Context, Layout, RichText, Sense};
 use lucide_static_svg::Icon;
 use worker::{Command, Event, LogLevel, TrackRow, Worker};
 
+use freecamp_core::bandcamp::url::{classify_url, UrlKind};
+use freecamp_core::sanitize::sanitize_text;
+
 fn main() -> eframe::Result<()> {
     tracing_subscriber::fmt::init();
+    let exe_dir = exe_dir();
+    let portable = freecamp_core::config::config_path(
+        freecamp_core::config::ConfigLocation::Portable,
+        &exe_dir,
+    );
+    let user =
+        freecamp_core::config::config_path(freecamp_core::config::ConfigLocation::User, &exe_dir);
+    let (config_path, settings) = if portable.exists() {
+        (portable.clone(), freecamp_core::config::load(&portable))
+    } else if user.exists() {
+        (user.clone(), freecamp_core::config::load(&user))
+    } else {
+        (portable, freecamp_core::config::Settings::default())
+    };
+    let win = settings.window;
     let mut viewport = egui::ViewportBuilder::default()
-        .with_inner_size([1280.0, 820.0])
-        .with_min_inner_size([1000.0, 680.0]);
+        .with_inner_size([win.width, win.height])
+        .with_min_inner_size([900.0, 620.0])
+        .with_position([win.x, win.y]);
+    if win.maximized {
+        viewport = viewport.with_maximized(true);
+    }
     if let Some(icon) = app_icon() {
         viewport = viewport.with_icon(icon);
     }
@@ -29,9 +52,9 @@ fn main() -> eframe::Result<()> {
         ..Default::default()
     };
     eframe::run_native(
-        "Freecamp",
+        &format!("Freecamp {}", freecamp_core::VERSION),
         opts,
-        Box::new(|_cc| Ok(Box::new(FreecampApp::new()))),
+        Box::new(move |_cc| Ok(Box::new(FreecampApp::new(config_path, settings)))),
     )
 }
 
@@ -63,9 +86,11 @@ struct FreecampApp {
     worker: Worker,
     events: tokio::sync::mpsc::UnboundedReceiver<Event>,
     settings: freecamp_core::config::Settings,
+    config_path: PathBuf,
     translator: freecamp_core::i18n::Translator,
 
     urls: Vec<String>,
+    link_input: String,
     filter: String,
 
     albums: Vec<AlbumRow>,
@@ -86,6 +111,7 @@ struct FreecampApp {
     cover_image: Option<egui::TextureHandle>,
     cover_loading: bool,
     cover_requested: Option<u64>,
+    cover_enabled: bool,
 
     dark: bool,
     show_settings: bool,
@@ -94,16 +120,8 @@ struct FreecampApp {
 }
 
 impl FreecampApp {
-    fn new() -> Self {
-        let exe_dir = std::env::current_exe()
-            .ok()
-            .and_then(|p| p.parent().map(|p| p.to_path_buf()))
-            .unwrap_or_else(|| PathBuf::from("."));
-        let config_path = freecamp_core::config::config_path(
-            freecamp_core::config::ConfigLocation::Portable,
-            &exe_dir,
-        );
-        let settings = freecamp_core::config::load(&config_path);
+    fn new(config_path: PathBuf, settings: freecamp_core::config::Settings) -> Self {
+        let exe_dir = exe_dir();
         let lang = if settings.language.trim().is_empty() {
             "en"
         } else {
@@ -119,8 +137,10 @@ impl FreecampApp {
             worker,
             events,
             settings,
+            config_path,
             translator,
             urls: Vec::new(),
+            link_input: String::new(),
             filter: String::new(),
             albums: Vec::new(),
             standalone_tracks: Vec::new(),
@@ -136,6 +156,7 @@ impl FreecampApp {
             cover_image: None,
             cover_loading: false,
             cover_requested: None,
+            cover_enabled: true,
             dark,
             show_settings: false,
             show_about: false,
@@ -325,11 +346,32 @@ impl FreecampApp {
 
 impl FreecampApp {
     fn config_path(&self) -> PathBuf {
-        let exe_dir = std::env::current_exe()
-            .ok()
-            .and_then(|p| p.parent().map(|p| p.to_path_buf()))
-            .unwrap_or_else(|| PathBuf::from("."));
-        freecamp_core::config::config_path(self.settings.location, &exe_dir)
+        self.config_path.clone()
+    }
+
+    fn collect_urls(&mut self) {
+        let text = sanitize_text(&self.link_input);
+        let mut out = Vec::new();
+        for token in text.split_whitespace() {
+            let t = token.trim_matches(|c: char| c == '"' || c == '\'' || c == '<' || c == '>');
+            if !t.to_lowercase().contains("bandcamp.com") {
+                continue;
+            }
+            let with_scheme = if t.starts_with("http://") || t.starts_with("https://") {
+                t.to_string()
+            } else if let Some(rest) = t.strip_prefix("//") {
+                format!("https://{rest}")
+            } else {
+                format!("https://{t}")
+            };
+            let norm = classify_url(&with_scheme);
+            if norm.kind != UrlKind::Unknown {
+                out.push(norm.url.to_string());
+            }
+        }
+        out.sort();
+        out.dedup();
+        self.urls = out;
     }
 
     fn save_settings(&mut self) {
@@ -713,6 +755,22 @@ impl eframe::App for FreecampApp {
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
         self.drain_events();
 
+        let viewport = ctx.input(|i| i.viewport().clone());
+        if let Some(rect) = viewport.outer_rect {
+            self.settings.window.x = rect.min.x;
+            self.settings.window.y = rect.min.y;
+            self.settings.window.width = rect.width();
+            self.settings.window.height = rect.height();
+        }
+        self.settings.window.maximized = viewport.maximized.unwrap_or(false);
+
+        ctx.style_mut(|s| {
+            s.spacing.item_spacing = egui::vec2(10.0, 10.0);
+            s.spacing.button_padding = egui::vec2(10.0, 6.0);
+            s.spacing.indent = 12.0;
+            s.spacing.interact_size = egui::vec2(12.0, 12.0).max(s.spacing.interact_size);
+        });
+
         // Theme + palette.
         let palette = self.settings.palette.clone();
         let mut visuals = if self.dark {
@@ -758,27 +816,6 @@ impl eframe::App for FreecampApp {
             .map(theme_color)
             .unwrap_or(Color32::from_rgb(120, 220, 140));
         let danger = Color32::from_rgb(200, 60, 60);
-
-        // Top bar.
-        egui::TopBottomPanel::top("top").show(ctx, |ui| {
-            ui.horizontal(|ui| {
-                ui.heading(RichText::new("Freecamp").size(18.0));
-                ui.label(
-                    RichText::new(format!("v{}", freecamp_core::VERSION))
-                        .small()
-                        .color(Color32::GRAY),
-                );
-                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                    if ui.checkbox(&mut self.dark, "Dark").changed() {
-                        self.settings.theme = if self.dark {
-                            freecamp_core::config::Theme::Dark
-                        } else {
-                            freecamp_core::config::Theme::Light
-                        };
-                    }
-                });
-            });
-        });
 
         // Bottom bar.
         egui::TopBottomPanel::bottom("bottom").show(ctx, |ui| {
@@ -853,8 +890,12 @@ impl eframe::App for FreecampApp {
                             )
                             .clicked()
                         {
-                            self.push_log(LogLevel::Info, "fetching collection");
-                            self.worker.send(Command::FetchCollection);
+                            if self.identity_input.trim().is_empty() {
+                                self.push_log(LogLevel::Warn, "no identity: enter it in Settings");
+                            } else {
+                                self.push_log(LogLevel::Info, "fetching collection");
+                                self.worker.send(Command::FetchCollection);
+                            }
                         }
                         if ui
                             .add_enabled(
@@ -863,55 +904,36 @@ impl eframe::App for FreecampApp {
                             )
                             .clicked()
                         {
-                            let urls: Vec<String> = self
-                                .urls
-                                .iter()
-                                .filter(|u| !u.trim().is_empty())
-                                .cloned()
-                                .collect();
-                            if !urls.is_empty() {
+                            self.collect_urls();
+                            if !self.urls.is_empty() {
                                 self.push_log(
                                     LogLevel::Info,
                                     self.translator
                                         .t("status.fetching")
-                                        .replace("{}", &urls.len().to_string()),
+                                        .replace("{}", &self.urls.len().to_string()),
                                 );
-                                self.worker.send(Command::Fetch { urls });
+                                self.worker.send(Command::Fetch {
+                                    urls: self.urls.clone(),
+                                });
+                            } else {
+                                self.push_log(LogLevel::Warn, "no valid Bandcamp links found");
                             }
                         }
                     });
                 });
-                ui.separator();
-                let avail = ui.available_height() - 150.0;
-                egui::ScrollArea::vertical()
-                    .max_height(avail.max(80.0))
-                    .show(ui, |ui| {
-                        let mut to_remove = None;
-                        for (i, u) in self.urls.iter_mut().enumerate() {
-                            ui.horizontal(|ui| {
-                                ui.add_enabled(
-                                    !self.downloading,
-                                    egui::TextEdit::singleline(u)
-                                        .desired_width(ui.available_width() - 24.0),
-                                );
-                                if !self.downloading
-                                    && icon_button(ui, &mut self.icons, Icon::X, 14.0).clicked()
-                                {
-                                    to_remove = Some(i);
-                                }
-                            });
-                        }
-                        if let Some(i) = to_remove {
-                            self.urls.remove(i);
-                        }
-                    });
-                ui.horizontal(|ui| {
-                    if !self.downloading
-                        && icon_button(ui, &mut self.icons, Icon::Plus, 16.0).clicked()
-                    {
-                        self.urls.push(String::new());
-                    }
-                });
+                ui.add_space(6.0);
+                ui.add(
+                    egui::TextEdit::singleline(&mut self.link_input)
+                        .desired_width(280.0)
+                        .hint_text("https://artist.bandcamp.com/album/..."),
+                );
+                if !self.urls.is_empty() {
+                    ui.label(
+                        RichText::new(format!("{} link(s) ready", self.urls.len()))
+                            .small()
+                            .color(Color32::GRAY),
+                    );
+                }
                 ui.separator();
                 ui.horizontal(|ui| {
                     ui.label(RichText::new(self.translator.t("label.log")).strong());
@@ -950,6 +972,10 @@ impl eframe::App for FreecampApp {
 
         self.settings_ui(ctx);
         self.about_ui(ctx);
+    }
+
+    fn on_exit(&mut self, _gl: Option<&eframe::glow::Context>) {
+        let _ = freecamp_core::config::save(&self.config_path, &self.settings);
     }
 }
 
@@ -1158,27 +1184,15 @@ impl FreecampApp {
     }
 
     fn cover_ui(&mut self, ui: &mut egui::Ui) {
-        ui.horizontal(|ui| {
-            ui.label(RichText::new("Cover").strong());
-            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                egui::ComboBox::from_id_salt("cover_size")
-                    .selected_text(format!("{} px", self.settings.cover_size))
-                    .show_ui(ui, |ui| {
-                        for s in [200u32, 250, 300] {
-                            ui.selectable_value(
-                                &mut self.settings.cover_size,
-                                s,
-                                format!("{s} px"),
-                            );
-                        }
-                    });
-            });
-        });
-        ui.add_space(4.0);
         let size = self.settings.cover_size as f32;
-        let (rect, _) = ui.allocate_exact_size(egui::vec2(size, size), Sense::hover());
+        ui.add_space(4.0);
+        let (rect, response) = ui.allocate_exact_size(egui::vec2(size, size), Sense::click());
+        let centered = egui::Rect::from_min_size(
+            egui::pos2(rect.min.x + (rect.width() - size) / 2.0, rect.min.y),
+            egui::vec2(size, size),
+        );
         ui.painter()
-            .rect_filled(rect, 4.0, Color32::from_rgb(40, 40, 40));
+            .rect_filled(centered, 4.0, Color32::from_rgb(40, 40, 40));
         if self.cover_image.is_none() {
             if let Some(c) = self.cover_color.clone() {
                 self.cover_image = Some(ui.ctx().load_texture(
@@ -1188,22 +1202,32 @@ impl FreecampApp {
                 ));
             }
         }
-        if let Some(tex) = &self.cover_image {
-            ui.painter().image(
-                tex.id(),
-                rect,
-                egui::Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1.0, 1.0)),
-                Color32::WHITE,
-            );
-        } else if self.cover_loading {
+        if self.cover_enabled {
+            if let Some(tex) = &self.cover_image {
+                ui.painter().image(
+                    tex.id(),
+                    centered,
+                    egui::Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1.0, 1.0)),
+                    Color32::WHITE,
+                );
+            }
+        } else {
             ui.painter().text(
-                rect.center(),
+                centered.center(),
                 egui::Align2::CENTER_CENTER,
-                "loading…",
-                egui::FontId::proportional(14.0),
+                "cover disabled",
+                egui::FontId::proportional(13.0),
                 Color32::GRAY,
             );
         }
+        response.context_menu(|ui| {
+            ui.label("Size");
+            for s in [200u32, 250, 300] {
+                ui.radio_value(&mut self.settings.cover_size, s, format!("{s} px"));
+            }
+            ui.separator();
+            ui.checkbox(&mut self.cover_enabled, "Enable cover");
+        });
     }
 
     fn tag_ui(&mut self, ui: &mut egui::Ui) {
@@ -1262,19 +1286,20 @@ fn render_svg(svg: &str, max_size: f32) -> Option<egui::ColorImage> {
 }
 
 fn app_icon() -> Option<egui::IconData> {
-    let image = render_svg(
-        include_str!("../../../assets/icons/freecamp_logo.svg"),
-        256.0,
-    )?;
-    let rgba = image
-        .pixels
+    let icon = ico::IconDir::read(std::io::Cursor::new(include_bytes!(
+        "../../../assets/icons/freecamp_logo.ico"
+    )))
+    .ok()?;
+    let entry = icon
+        .entries()
         .iter()
-        .flat_map(|c| [c.r(), c.g(), c.b(), c.a()])
-        .collect();
+        .max_by_key(|e| (e.width()) * (e.height()))?;
+    let image = entry.decode().ok()?;
+    let rgba = image.rgba_data().to_vec();
     Some(egui::IconData {
         rgba,
-        width: image.size[0] as u32,
-        height: image.size[1] as u32,
+        width: image.width(),
+        height: image.height(),
     })
 }
 

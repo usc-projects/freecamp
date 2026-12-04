@@ -825,17 +825,7 @@ fn page_to_job(page: &AlbumPage) -> Option<Job> {
 
 /// Make a string safe for use as a file name.
 fn safe(s: &str) -> String {
-    s.chars()
-        .map(|c| {
-            if c.is_alphanumeric() || c == ' ' || c == '-' || c == '_' {
-                c
-            } else {
-                '_'
-            }
-        })
-        .collect::<String>()
-        .trim()
-        .to_string()
+    crate::sanitize::sanitize_filename(s)
 }
 
 /// Rename a downloaded audio file to a sensible extension based on its bytes.

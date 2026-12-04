@@ -35,6 +35,10 @@ All notable changes to Freecamp are documented here. The format follows
   Settings.
 - Windows executables embed `freecamp_logo.ico` via `winresource` (Explorer,
   taskbar and file properties); the SVG is used for the in-app window icon.
+- GUI polish batch: no console on Windows, title bar version, .ico window
+  icon, config.json (sorted, tab-indented), window geometry persistence,
+  links field with Bandcamp filtering, 10px padding, centred cover with
+  context menu, larger controls, text sanitisation.
 - App logo: window icon and About-dialog logo from `assets/icons/freecamp_logo.svg`
   (CC-BY 4.0; attribution in `assets/icons/README.md`).
 - GUI icons: Lucide static SVG icons rendered with `usvg`/`resvg`
