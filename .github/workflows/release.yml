@@ -17,6 +17,9 @@ jobs:
       matrix:
         os: [windows-latest, ubuntu-latest, macos-latest]
     steps:
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
@@ -28,7 +31,7 @@ jobs:
           mkdir -p dist
           cp target/release/freecamp dist/
           cp target/release/freecamp-gui dist/
-          tar -czf freecamp-${{ runner.os }}.tar.gz -C dist .
+          tar -czf freecamp-${{ runner.os }}-x64.tar.gz -C dist .
       - name: Package (Windows)
         if: runner.os == 'Windows'
         shell: pwsh
@@ -36,11 +39,11 @@ jobs:
           New-Item -ItemType Directory -Force dist | Out-Null
           Copy-Item target/release/freecamp.exe dist/
           Copy-Item target/release/freecamp-gui.exe dist/
-          Compress-Archive -Path dist/* -DestinationPath freecamp-Windows.zip
+          Compress-Archive -Path dist/* -DestinationPath freecamp-Windows-x64.zip
       - uses: actions/upload-artifact@v4
         with:
-          name: freecamp-${{ runner.os }}
+          name: freecamp-${{ runner.os }}-x64
           path: |
-            freecamp-*.tar.gz
-            freecamp-*.zip
+            freecamp-*-x64.tar.gz
+            freecamp-*-x64.zip
           if-no-files-found: error
