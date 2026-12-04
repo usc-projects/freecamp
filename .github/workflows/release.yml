@@ -44,4 +44,3 @@ jobs:
             freecamp-*.tar.gz
             freecamp-*.zip
           if-no-files-found: error
-# 워크флоу для сборки релизов
