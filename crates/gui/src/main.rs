@@ -18,10 +18,14 @@ use worker::{Command, Event, LogLevel, TrackRow, Worker};
 
 fn main() -> eframe::Result<()> {
     tracing_subscriber::fmt::init();
+    let mut viewport = egui::ViewportBuilder::default()
+        .with_inner_size([1280.0, 820.0])
+        .with_min_inner_size([1000.0, 680.0]);
+    if let Some(icon) = app_icon() {
+        viewport = viewport.with_icon(icon);
+    }
     let opts = eframe::NativeOptions {
-        viewport: egui::ViewportBuilder::default()
-            .with_inner_size([1280.0, 820.0])
-            .with_min_inner_size([1000.0, 680.0]),
+        viewport,
         ..Default::default()
     };
     eframe::run_native(
@@ -657,6 +661,11 @@ impl FreecampApp {
             .collapsible(false)
             .resizable(false)
             .show(ctx, |ui| {
+                let logo = freecamp_logo_texture(ui.ctx(), &mut self.icons);
+                ui.add(
+                    egui::Image::new(&logo)
+                        .fit_to_exact_size(egui::vec2(64.0, 64.0)),
+                );
                 ui.heading(format!("Freecamp {}", freecamp_core::VERSION));
                 ui.add_space(4.0);
                 ui.label("A fast, compact, cross-platform Bandcamp downloader in pure Rust.");
@@ -664,6 +673,13 @@ impl FreecampApp {
                 ui.label("Concept: Peter Sølvert (USC Code)");
                 ui.label("Code: Baidu ERNIE-5.5-Flash");
                 ui.label("Local TLS MITM interception concept: Gemini");
+                ui.label(
+                    RichText::new(
+                        "Logo: concept Ideogram; sketch→SVG ChatGPT; final design and                          execution Peter Sølvert (Inkscape). CC-BY 4.0.",
+                    )
+                    .small()
+                    .color(Color32::GRAY),
+                );
                 ui.add_space(4.0);
                 ui.label(
                     RichText::new("Licensed under GNU GPL v3.0 or later.")
@@ -1223,6 +1239,63 @@ fn progress_bar(ui: &mut egui::Ui, fraction: f32, accent: Color32, alt: Color32,
     }
 }
 
+fn render_svg(svg: &str, max_size: f32) -> Option<egui::ColorImage> {
+    let tree = usvg::Tree::from_str(svg, &usvg::Options::default()).ok()?;
+    let size = tree.size();
+    let scale = max_size / size.width().max(size.height()).max(1.0);
+    let w = ((size.width() * scale).ceil() as u32).max(1);
+    let h = ((size.height() * scale).ceil() as u32).max(1);
+    let mut pixmap = resvg::tiny_skia::Pixmap::new(w, h)?;
+    resvg::render(
+        &tree,
+        resvg::tiny_skia::Transform::default(),
+        &mut pixmap.as_mut(),
+    );
+    let mut rgba = Vec::with_capacity((w * h * 4) as usize);
+    for px in pixmap.data().chunks_exact(4) {
+        rgba.extend_from_slice(px);
+    }
+    Some(egui::ColorImage::from_rgba_unmultiplied(
+        [w as usize, h as usize],
+        &rgba,
+    ))
+}
+
+fn app_icon() -> Option<egui::IconData> {
+    let image = render_svg(
+        include_str!("../../../assets/icons/freecamp_logo.svg"),
+        256.0,
+    )?;
+    let rgba = image
+        .pixels
+        .iter()
+        .flat_map(|c| [c.r(), c.g(), c.b(), c.a()])
+        .collect();
+    Some(egui::IconData {
+        rgba,
+        width: image.size[0] as u32,
+        height: image.size[1] as u32,
+    })
+}
+
+fn freecamp_logo_texture(
+    ctx: &Context,
+    cache: &mut HashMap<String, egui::TextureHandle>,
+) -> egui::TextureHandle {
+    let key = "freecamp_logo".to_string();
+    if let Some(t) = cache.get(&key) {
+        return t.clone();
+    }
+    let image = render_svg(
+        include_str!("../../../assets/icons/freecamp_logo.svg"),
+        256.0,
+    )
+    .unwrap_or_else(|| egui::ColorImage::new([1, 1], Color32::TRANSPARENT));
+    let tex = ctx.load_texture(key.clone(), image, egui::TextureOptions::LINEAR);
+    cache.insert(key, tex.clone());
+    tex
+}
+
 fn icon_texture(
     ctx: &Context,
     cache: &mut HashMap<String, egui::TextureHandle>,
@@ -1233,28 +1306,7 @@ fn icon_texture(
         return t.clone();
     }
     let svg = std::str::from_utf8(icon.svg_bytes()).unwrap_or("");
-    let image = usvg::Tree::from_str(svg, &usvg::Options::default())
-        .ok()
-        .and_then(|tree| {
-            let size = tree.size();
-            let scale = 64.0 / size.width().max(size.height()).max(1.0);
-            let w = ((size.width() * scale).ceil() as u32).max(1);
-            let h = ((size.height() * scale).ceil() as u32).max(1);
-            let mut pixmap = resvg::tiny_skia::Pixmap::new(w, h)?;
-            resvg::render(
-                &tree,
-                resvg::tiny_skia::Transform::default(),
-                &mut pixmap.as_mut(),
-            );
-            let mut rgba = Vec::with_capacity((w * h * 4) as usize);
-            for px in pixmap.data().chunks_exact(4) {
-                rgba.extend_from_slice(px);
-            }
-            Some(egui::ColorImage::from_rgba_unmultiplied(
-                [w as usize, h as usize],
-                &rgba,
-            ))
-        })
+    let image = render_svg(svg, 64.0)
         .unwrap_or_else(|| egui::ColorImage::new([1, 1], Color32::TRANSPARENT));
     let tex = ctx.load_texture(key.clone(), image, egui::TextureOptions::LINEAR);
     cache.insert(key, tex.clone());
