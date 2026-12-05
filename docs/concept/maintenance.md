@@ -1,68 +1,74 @@
-# Maintenance policy — build artifacts & disk
+# Политика обслуживания — артефакты сборки и диск
 
-Freecamp's `target/` can grow large (Rust debug builds of egui/reqwest/image/lofty
-are heavy). This document defines how to inspect and clean it safely. Cargo has
-**no** native max-target-size setting; this is an explicit policy, not a config flag.
+Каталог `target/` у Freecamp может сильно расти: отладочные сборки
+egui/reqwest/image/lofty тяжёлые. В этом документе описано, как безопасно
+смотреть размер и чистить его. У Cargo **нет** встроенной настройки
+максимального размера `target/`; это явная политика, а не флаг конфигурации.
 
-## Normal development build
+## Обычная сборка
 
 ```sh
-cargo build            # dev build (line-tables-only debug info)
-cargo test             # tests
+cargo build            # dev-сборка (debug info только line-tables)
+cargo test             # тесты
 cargo run -p freecamp-gui
 ```
 
-Dev profile settings (workspace `Cargo.toml`):
+Настройки dev-профиля (в `Cargo.toml` workspace):
 
-- `debug = 1` (line-tables-only) — small, fast to link, backtraces still useful.
-- `[profile.dev.build-override] debug = 0, incremental = false` — build scripts
-  and proc-macros are compiled without debug info and without incremental
-  artifacts (they are rebuilt rarely; this shrinks `target/debug/build`).
+- `debug = 1` (line-tables-only) — небольшой размер, быстрая линковка,
+  бэктрейсы остаются полезными.
+- `[profile.dev.build-override] debug = 0, incremental = false` — build-скрипты
+  и proc-macros собираются без debug info и без инкрементальных артефактов
+  (они пересобираются редко; это уменьшает `target/debug/build`).
 
-These reduce **future** growth; they do not delete existing artifacts.
+Эти настройки уменьшают **будущий** рост, но не удаляют уже созданные
+артефакты.
 
-## Inspecting target growth
+## Как смотреть рост `target/`
 
 ```sh
-du -sh target            # total
-du -sh target/debug/*    # breakdown (build, incremental, deps, binaries)
-scripts/maintenance/clean-build-cache.sh   # dry run: sizes + breakdown
+du -sh target            # общий размер
+du -sh target/debug/*    # разбивка (build, incremental, deps, бинарники)
+scripts/maintenance/clean-build-cache.sh   # dry run: размеры и разбивка
 ```
 
-The largest contributors are `target/debug/build` (compiled build scripts and
-per-fingerprint binary copies) and `target/debug/incremental`.
+Главные источники роста — `target/debug/build` (собранные build-скрипты и
+копии бинарников по фингерпринтам) и `target/debug/incremental`.
 
-## When to clean
+## Когда чистить
 
-- **Incremental cache** (`target/debug/incremental`) — safe to remove anytime a
-  build is not running; it only affects the *next* build's incremental speed
-  (the next build is a bit slower, then incremental resumes).
+- **Инкрементальный кэш** (`target/debug/incremental`) — можно удалять в любой
+  момент, когда сборка не идёт; это влияет только на скорость *следующей*
+  инкрементальной сборки (она будет чуть медленнее, затем инкремент
+  возобновляется).
   ```sh
   scripts/maintenance/clean-build-cache.sh --incremental
   ```
-- **Full target** — when disk is critically low or after major toolchain/flag
-  changes; forces a full rebuild next time.
+- **Полный `target/`** — когда на диске критически мало места или после крупных
+  изменений тулчейна/флагов; следующая сборка будет полной.
   ```sh
   scripts/maintenance/clean-build-cache.sh --full
   ```
 
-The script is **dry-run by default**, refuses to run during an active build,
-shows the scope before confirmation, and prints reclaimed space. It never
-touches source, the Cargo registry, Git history, other projects, or individual
-OUT_DIR hash directories by age/size.
+Скрипт **по умолчанию работает в dry-run**, отказывается запускаться во время
+активной сборки, показывает область очистки до подтверждения и печатает
+освобождённое место. Он никогда не трогает исходники, реестр Cargo, историю
+Git, другие проекты и отдельные hash-каталоги OUT_DIR по возрасту/размеру.
 
-## Generated artifacts vs persistent project data
+## Генерируемые артефакты и постоянные данные проекта
 
-- **Generated (safe to delete):** everything under `target/` (build outputs,
-  incremental cache, compiled binaries). Recreated by `cargo build`.
-- **Persistent (never delete):** `src/`, `Cargo.toml`, `Cargo.lock`, `docs/`,
-  `assets/`, `scripts/`, `.git/`, and the user's data (downloads, config).
-- **Shared cache (do not delete):** `~/.cargo/registry` (downloaded crates).
+- **Генерируемое (можно удалять):** всё в `target/` (выход сборки,
+  инкрементальный кэш, скомпилированные бинарники). Восстанавливается
+  `cargo build`.
+- **Постоянное (удалять нельзя):** `src/`, `Cargo.toml`, `Cargo.lock`, `docs/`,
+  `assets/`, `scripts/`, `.git/`, а также данные пользователя (загрузки,
+  конфиг).
+- **Общий кэш (не удалять):** `~/.cargo/registry` (скачанные crates).
 
-## Effect on subsequent builds
+## Влияние на следующие сборки
 
-- After `--incremental`: one slower (non-incremental) build, then incremental
-  compilation resumes normally.
-- After `--full`: a full rebuild from scratch (slowest, but cleanest).
-- Profile settings (debug=1, build-override debug=0) keep **future** builds
-  smaller and faster to link without harming debuggability of application code.
+- После `--incremental`: одна более медленная (неинкрементальная) сборка,
+  затем инкрементальная компиляция продолжается обычно.
+- После `--full`: полная пересборка с нуля (самая медленная, но самая чистая).
+- Настройки профиля (`debug=1`, `build-override debug=0`) оставляют **будущие**
+  сборки меньше и быстрее в линковке, не ухудшая отладку кода приложения.
