@@ -24,9 +24,15 @@ original-quality artwork, full tagging and foobar2000 patterns.
 - **Portable by default.** Never write settings outside the executable directory
   unless the user opted in.
 - **Versioning** follows `MAJOR.MINOR.REVISION.BUILD` (see `docs/concept`).
-  Bump the minor for significant features (revision resets to 0); bump the
-  revision for ordinary changes; revision/minor are 0–99 with carry. Update
-  `CHANGELOG.md` and the `VERSION` file with every user-visible change.
+  - Version changes only on application code updates (files in `crates/`),
+    never on documentation or other non-code files.
+  - The build process never mutates `VERSION` — build script only reads it.
+  - On any code change: `REVISION`++ and `BUILD`++ together (`BUILD` always
+    grows, never resets). If `REVISION` > 99: reset to 0 and `MINOR`++.
+    If `MINOR` > 99: reset to 0 and `MAJOR`++.
+  - For significant new features: `MINOR`++, `REVISION` = 0, `BUILD`++.
+  - `REVISION`/`MINOR` are bounded to 0–99 with carry into the next component.
+  - Update `CHANGELOG.md` and the `VERSION` file with every user-visible change.
 - **Verify before claiming done.** Run `cargo build`, `cargo test`, `cargo clippy`
   and `cargo fmt --check`. Do not claim tests pass unless they do.
 

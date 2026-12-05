@@ -4,11 +4,15 @@
 //!
 //! * `MAJOR` only advances once `MINOR` would overflow past 99.
 //! * `MINOR` advances for significant, user-visible feature work. When it does,
-//!   `REVISION` resets to 0 (a "minor reset").
-//! * `REVISION` advances for ordinary changes and is bounded to `0..=99`. When it
-//!   would pass 99 it carries into `MINOR` and resets to 0.
-//! * `BUILD` is an ever-increasing build counter (CI / local builds). It does not
-//!   participate in the carry chain.
+//!   `REVISION` resets to 0 (a "minor reset"). `MINOR` is bounded to `0..=99`;
+//!   when it would pass 99 it carries into `MAJOR` and resets to 0.
+//! * `REVISION` advances for ordinary code changes. It is always incremented
+//!   together with `BUILD`. `REVISION` is bounded to `0..=99`; when it would
+//!   pass 99 it carries into `MINOR` and resets to 0.
+//! * `BUILD` is an ever-increasing counter of code-edit sessions. It never
+//!   resets and is incremented on every code change together with `REVISION`.
+//!   A preemptive `MINOR` bump for new features also increments `BUILD`
+//!   (build always grows).
 //!
 //! The rules are implemented in pure functions so they can be unit-tested and
 //! reused by tooling (release scripts, the About dialog, the CLI `--version`).
@@ -48,6 +52,7 @@ impl Version {
     ///
     /// Any overflow of `revision` past [`COMPONENT_MAX`] carries into `minor`;
     /// any overflow of `minor` past [`COMPONENT_MAX`] carries into `major`.
+    /// `build` is preserved as-is (it never resets).
     pub fn normalize(major: u16, minor: u16, revision: u16, build: u32) -> Self {
         let mut major = major;
         let mut minor = minor;
@@ -70,22 +75,30 @@ impl Version {
         }
     }
 
-    /// Advance the revision by one, carrying into the minor version on overflow.
-    pub fn bump_revision(self) -> Self {
+    /// Advance `REVISION` and `BUILD` together for an ordinary code change.
+    ///
+    /// `REVISION` increments by 1; if it passes 99 it carries into `MINOR`
+    /// and resets to 0. `BUILD` always grows by 1 and never resets.
+    pub fn bump_code_change(self) -> Self {
+        let build = self.build.saturating_add(1);
         if self.revision >= COMPONENT_MAX {
-            Self::normalize(self.major, self.minor + 1, 0, self.build)
+            Self::normalize(self.major, self.minor + 1, 0, build)
         } else {
             Self {
                 revision: self.revision + 1,
+                build,
                 ..self
             }
         }
     }
 
-    /// Advance the minor version for significant feature work, resetting the
-    /// revision to zero ("minor reset"). Carries into the major on overflow.
-    pub fn bump_minor(self) -> Self {
-        Self::normalize(self.major, self.minor + 1, 0, self.build)
+    /// Advance `MINOR` for significant feature work, resetting `REVISION` to 0.
+    ///
+    /// `MINOR` increments by 1; `REVISION` resets to 0; `BUILD` always grows
+    /// by 1 and never resets. If `MINOR` passes 99 it carries into `MAJOR`.
+    pub fn bump_minor_feature(self) -> Self {
+        let build = self.build.saturating_add(1);
+        Self::normalize(self.major, self.minor + 1, 0, build)
     }
 
     /// Advance the major version, resetting minor and revision to zero.
@@ -153,21 +166,35 @@ mod tests {
     }
 
     #[test]
-    fn revision_carries_into_minor() {
-        let v = Version::new(1, 2, 99, 7).bump_revision();
-        assert_eq!(v, Version::new(1, 3, 0, 7));
+    fn code_change_increments_revision_and_build_together() {
+        let v = Version::new(1, 2, 3, 7).bump_code_change();
+        assert_eq!(v, Version::new(1, 2, 4, 8));
     }
 
     #[test]
-    fn minor_reset_zeroes_revision() {
-        let v = Version::new(1, 2, 42, 7).bump_minor();
-        assert_eq!(v, Version::new(1, 3, 0, 7));
+    fn revision_carries_into_minor_at_99() {
+        let v = Version::new(1, 2, 99, 7).bump_code_change();
+        assert_eq!(v, Version::new(1, 3, 0, 8));
     }
 
     #[test]
-    fn minor_carries_into_major() {
-        let v = Version::new(1, 99, 5, 0).bump_minor();
-        assert_eq!(v, Version::new(2, 0, 0, 0));
+    fn minor_feature_resets_revision_and_grows_build() {
+        let v = Version::new(1, 2, 42, 7).bump_minor_feature();
+        assert_eq!(v, Version::new(1, 3, 0, 8));
+    }
+
+    #[test]
+    fn minor_carries_into_major_at_99() {
+        let v = Version::new(1, 99, 5, 0).bump_minor_feature();
+        assert_eq!(v, Version::new(2, 0, 0, 1));
+    }
+
+    #[test]
+    fn build_never_resets() {
+        let v = Version::new(1, 2, 99, 100).bump_code_change();
+        assert_eq!(v, Version::new(1, 3, 0, 101));
+        let v2 = v.bump_minor_feature();
+        assert_eq!(v2, Version::new(1, 4, 0, 102));
     }
 
     #[test]
@@ -179,6 +206,6 @@ mod tests {
     #[test]
     fn display_is_full() {
         assert_eq!(Version::new(0, 1, 2, 3).to_string(), "0.1.2.3");
-        assert_eq!(Version::new(0, 1, 2, 3).to_semver(), "0.1.2");
+        assert_eq!(Version::new(0, 1, 2, 3).to_semver(), "0.0.1");
     }
 }
