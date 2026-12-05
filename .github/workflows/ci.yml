@@ -5,22 +5,24 @@ on:
     branches: [master, main]
   pull_request:
 
+permissions:
+  contents: read
+
 jobs:
   check:
     name: fmt / clippy / test
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
 
       - name: Install Rust toolchain
         uses: dtolnay/rust-toolchain@v1
         with:
           toolchain: stable
           components: clippy, rustfmt
-          override: true
 
       - name: Cache cargo registry
-        uses: actions/cache@v4
+        uses: actions/cache@v6
         with:
           path: |
             ~/.cargo/registry
@@ -40,3 +42,48 @@ jobs:
 
       - name: Test
         run: cargo test --workspace
+
+  build:
+    name: release build (ubuntu)
+    needs: check
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@v1
+        with:
+          toolchain: stable
+
+      - name: Cache cargo registry
+        uses: actions/cache@v6
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+          key: ${{ runner.os }}-cargo-registry-${{ hashFiles('**/Cargo.lock') }}
+          restore-keys: |
+            ${{ runner.os }}-cargo-registry-
+
+      - name: Cache cargo target
+        uses: Swatinem/rust-cache@v2
+
+      - name: Build release binaries
+        run: cargo build --release --workspace --locked
+        env:
+          CARGO_NET_RETRY: "10"
+          RUSTFLAGS: "-C link-arg=-Wl,--no-keep-memory"
+
+      - name: Package Linux binaries
+        run: |
+          mkdir -p dist
+          cp target/release/freecamp dist/
+          cp target/release/freecamp-gui dist/
+          tar -czf freecamp-Linux-${{ runner.arch }}.tar.gz -C dist .
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: freecamp-Linux-${{ runner.arch }}
+          path: freecamp-Linux-${{ runner.arch }}.tar.gz
+          if-no-files-found: error
+          retention-days: 14
