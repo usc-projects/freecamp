@@ -122,6 +122,24 @@ Logo attribution: concept — Ideogram; sketch-to-SVG conversion — ChatGPT;
 final design and execution — Peter Sølvert, Inkscape. See
 [`assets/icons/README.md`](assets/icons/README.md).
 
+## Legal and responsible use
+
+Freecamp is intended **only** for content that the user is allowed to access:
+
+- publicly available Bandcamp preview streams that Bandcamp serves openly and
+  does not restrict;
+- releases that the artist or label officially provides for free;
+- releases that the user has legally purchased and that are present in the
+  user's own collection.
+
+Freecamp does **not** provide access to paid content, does **not** circumvent
+DRM or other access-control mechanisms, and does **not** use anything beyond
+Bandcamp's public user interface and the user's own account.
+
+Any use of Freecamp for unlawful, infringing or otherwise unauthorised purposes
+is condemned by the authors. The authors cannot take responsibility for such
+use.
+
 ## Trademarks
 
 Bandcamp is a trademark of its respective owner. Freecamp is an independent
