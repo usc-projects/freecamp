@@ -1,9 +1,10 @@
 name: CI
 
 on:
+  # Build every pushed branch/tag, not only master/main.
   push:
-    branches: [master, main]
   pull_request:
+  workflow_dispatch:
 
 permissions:
   contents: read
@@ -41,12 +42,16 @@ jobs:
         run: cargo clippy --all-targets -- -D warnings
 
       - name: Test
-        run: cargo test --workspace
+        run: cargo test --workspace --locked
 
   build:
-    name: release build (ubuntu)
+    name: release build (${{ matrix.os }})
     needs: check
-    runs-on: ubuntu-latest
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest, macos-latest]
     steps:
       - uses: actions/checkout@v7
 
@@ -68,22 +73,42 @@ jobs:
       - name: Cache cargo target
         uses: Swatinem/rust-cache@v2
 
-      - name: Build release binaries
+      - name: Build (Linux)
+        if: runner.os == 'Linux'
         run: cargo build --release --workspace --locked
         env:
           CARGO_NET_RETRY: "10"
           RUSTFLAGS: "-C link-arg=-Wl,--no-keep-memory"
 
-      - name: Package Linux binaries
+      - name: Build (Windows and macOS)
+        if: runner.os != 'Linux'
+        run: cargo build --release --workspace --locked
+        env:
+          CARGO_NET_RETRY: "10"
+
+      - name: Package (Linux and macOS)
+        if: runner.os != 'Windows'
         run: |
           mkdir -p dist
           cp target/release/freecamp dist/
           cp target/release/freecamp-gui dist/
-          tar -czf freecamp-Linux-${{ runner.arch }}.tar.gz -C dist .
+          tar -czf freecamp-${{ runner.os }}-${{ runner.arch }}.tar.gz -C dist .
 
-      - uses: actions/upload-artifact@v7
+      - name: Package (Windows)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force dist | Out-Null
+          Copy-Item target/release/freecamp.exe dist/
+          Copy-Item target/release/freecamp-gui.exe dist/
+          Compress-Archive -Path dist/* -DestinationPath freecamp-Windows-${{ runner.arch }}.zip
+
+      - name: Upload build artifact
+        uses: actions/upload-artifact@v7
         with:
-          name: freecamp-Linux-${{ runner.arch }}
-          path: freecamp-Linux-${{ runner.arch }}.tar.gz
+          name: freecamp-${{ runner.os }}-${{ runner.arch }}
+          path: |
+            freecamp-*-*.tar.gz
+            freecamp-*-*.zip
           if-no-files-found: error
           retention-days: 14
