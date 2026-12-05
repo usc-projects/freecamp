@@ -54,6 +54,29 @@ docs/         # Russian concept + protocol documentation
 5. Update `CHANGELOG.md` and `VERSION` if user-visible.
 6. Report what changed and what was verified.
 
+## CI / GitHub Actions
+
+Single workflow `.github/workflows/ci.yml` (separate `release.yml` removed). Two jobs:
+
+**`check`** (ubuntu-latest):
+- `actions/checkout@v7`
+- `dtolnay/rust-toolchain@v1` (stable, clippy + rustfmt)
+- `actions/cache@v6` (cargo registry + target via `Swatinem/rust-cache@v2`)
+- `cargo fmt --all --check`
+- `cargo clippy --all-targets -- -D warnings`
+- `cargo test --workspace --locked`
+
+**`build`** (matrix: ubuntu-latest, windows-latest, macos-latest; `needs: check`):
+- Same checkout / toolchain / cache steps
+- `cargo build --release --workspace --locked` (Linux and non-Linux variants)
+- Package: `freecamp-${{ runner.os }}-${{ runner.arch }}.tar.gz` / `.zip`
+- `actions/upload-artifact@v7` with `retention-days: 14`
+
+Triggers: `push` (any branch/tag), `pull_request`, `workflow_dispatch`.
+Permissions: `contents: read`.
+
+Local verification must match CI: `cargo fmt --all --check`, `cargo clippy --all-targets -- -D warnings`, `cargo test --workspace --locked`.
+
 ## Agent-facing CLI
 
 The CLI is designed for automation: stable subcommands, `--json` output, stable
