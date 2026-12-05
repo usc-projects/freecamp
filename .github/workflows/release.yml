@@ -18,16 +18,16 @@ jobs:
       matrix:
         os: [ubuntu-latest, windows-latest, macos-latest]
     steps:
-      - uses: actions/checkout@v4.2.2
+      - uses: actions/checkout@v4
 
       - name: Install Rust toolchain
-        uses: actions-rust-lang/toolchain@v1
+        uses: dtolnay/rust-toolchain@v1
         with:
           toolchain: stable
           override: true
 
       - name: Cache cargo registry
-        uses: actions/cache@v4.2.0
+        uses: actions/cache@v4
         with:
           path: |
             ~/.cargo/registry
@@ -63,7 +63,7 @@ jobs:
           Copy-Item target/release/freecamp-gui.exe dist/
           Compress-Archive -Path dist/* -DestinationPath freecamp-Windows-x64.zip
 
-      - uses: actions/upload-artifact@v4.4.3
+      - uses: actions/upload-artifact@v4
         with:
           name: freecamp-${{ runner.os }}-x64
           path: |
