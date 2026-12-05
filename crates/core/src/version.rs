@@ -206,6 +206,6 @@ mod tests {
     #[test]
     fn display_is_full() {
         assert_eq!(Version::new(0, 1, 2, 3).to_string(), "0.1.2.3");
-        assert_eq!(Version::new(0, 1, 2, 3).to_semver(), "0.0.1");
+        assert_eq!(Version::new(0, 1, 2, 3).to_semver(), "0.1.2");
     }
 }
