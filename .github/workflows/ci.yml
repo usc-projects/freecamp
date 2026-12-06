@@ -189,11 +189,18 @@ jobs:
           Get-Command clang -ErrorAction Stop
           clang --version
 
-      - name: Build release binaries
+      - name: Build release binaries (Windows ARM64)
+        if: matrix.platform == 'windows' && matrix.arch == 'arm64'
         run: cargo build --release --workspace --locked
         env:
           CARGO_NET_RETRY: "10"
-          CC: ${{ matrix.platform == 'windows' && matrix.arch == 'arm64' && 'clang' || '' }}
+          CC: clang
+
+      - name: Build release binaries (other native targets)
+        if: matrix.platform != 'windows' || matrix.arch != 'arm64'
+        run: cargo build --release --workspace --locked
+        env:
+          CARGO_NET_RETRY: "10"
 
       - name: Package Windows binaries
         if: matrix.platform == 'windows'
