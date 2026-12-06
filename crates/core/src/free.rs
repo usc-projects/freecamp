@@ -23,13 +23,28 @@ use crate::error::{Error, Result};
 use crate::mail::{MailProvider, Message};
 use crate::model::Release;
 
-/// Regex-free extraction of the first `<a href="...">` from an email body.
+/// Regex-free extraction of the first `<a href="...">` (or `href='...'`) from an email body.
+/// If multiple links are present, prefers a download link.
 pub fn first_link(body: &str) -> Option<String> {
-    const KEY: &str = "href=\"";
-    let start = body.find(KEY)? + KEY.len();
-    let rest = &body[start..];
-    let end = rest.find('"')?;
-    Some(rest[..end].to_string())
+    let mut first_any: Option<String> = None;
+    for key in ["href=\"", "href='"] {
+        let mut search_from = 0;
+        while let Some(rel) = body[search_from..].find(key) {
+            let start = search_from + rel + key.len();
+            let rest = &body[start..];
+            let quote = key.chars().last().unwrap();
+            let end = rest.find(quote)?;
+            let link = rest[..end].to_string();
+            if link.contains("download") {
+                return Some(link);
+            }
+            if first_any.is_none() {
+                first_any = Some(link);
+            }
+            search_from = start + end + 1;
+        }
+    }
+    first_any
 }
 
 /// Options for the free download flow.
@@ -69,7 +84,8 @@ pub async fn resolve_free_download_url(
 
     // Case 1: no-email free download page.
     if let Some(free) = &page.free_download_page {
-        let dl = fetch_download_url(client, free, opts.format).await?;
+        let free_url = join_url(&page.url, free);
+        let dl = fetch_download_url(client, &free_url, opts.format).await?;
         return Ok(dl);
     }
 
@@ -97,9 +113,11 @@ pub async fn resolve_free_download_url(
             ("postcode", opts.postcode.as_str()),
         ])
         .send()
-        .await?
-        .error_for_status()
-        .map_err(|e| Error::other(format!("email_download failed: {e}")))?;
+        .await?;
+    if !resp.status().is_success() {
+        let detail = crate::http::response_error_body(resp).await;
+        return Err(Error::other(format!("email_download failed: {detail}")));
+    }
     let v: serde_json::Value = resp.json().await?;
     if v.get("ok").and_then(|b| b.as_bool()) != Some(true) {
         return Err(Error::protocol(format!("email_download not ok: {v}")));
@@ -118,7 +136,8 @@ pub async fn resolve_free_download_url(
             if is_bandcamp_download(&m) {
                 let full = provider.fetch_message(&m.id).await.unwrap_or(m);
                 if let Some(link) = first_link(&full.body) {
-                    return fetch_download_url(client, &link, opts.format).await;
+                    let resolved = fetch_download_url(client, &link, opts.format).await?;
+                    return Ok(resolved);
                 }
             }
         }
@@ -137,25 +156,37 @@ async fn fetch_download_url(
     page_url: &str,
     format: DownloadFormat,
 ) -> Result<String> {
-    let html = client
-        .get(page_url)
-        .send()
-        .await?
-        .error_for_status()
-        .map_err(|e| Error::other(format!("download page failed: {e}")))?
-        .text()
-        .await?;
+    let resp = client.get(page_url).send().await?;
+    if !resp.status().is_success() {
+        let detail = crate::http::response_error_body(resp).await;
+        return Err(Error::other(format!(
+            "download page failed for {page_url}: {detail}"
+        )));
+    }
+    let html = resp.text().await?;
     parse_pagedata_url(&html, page_url, format)
 }
 
 /// Parse a download page's HTML (already fetched) for a format's URL.
 fn parse_pagedata_url(html: &str, page_url: &str, format: DownloadFormat) -> Result<String> {
-    // If the page is itself the file (no pagedata), return it as-is.
     match parse_download_page(html) {
-        Ok(item) => item
-            .url_for(format)
-            .map(|s| s.to_string())
-            .ok_or_else(|| Error::NotAvailable(format!("format {} not offered", format.key()))),
+        Ok(item) => {
+            if let Some(url) = item.url_for(format) {
+                return Ok(url.to_string());
+            }
+            // Maybe a statdownload retry URL is present alongside pagedata.
+            if let Some(url) = parse_retry_url(html) {
+                return Ok(url);
+            }
+            // Fallback to any offered format if the preferred format is missing.
+            if let Some((_, url)) = item.downloads.first() {
+                return Ok(url.clone());
+            }
+            Err(Error::NotAvailable(format!(
+                "format {} not offered",
+                format.key()
+            )))
+        }
         Err(_) => {
             // Maybe a statdownload retry page.
             if let Some(url) = parse_retry_url(html) {
@@ -223,19 +254,22 @@ pub fn page_to_release(page_html: &str) -> Result<Release> {
                 stream_url: String::new(),
                 artwork: page.art_id.map(|id| crate::model::Artwork {
                     art_id: id,
-                    is_distinct: false,
+                    is_distinct: true,
                 }),
                 quality: crate::model::Quality::UNKNOWN,
                 description: page.description.clone(),
                 lyrics: None,
                 license: page.license.clone(),
                 is_free: page.is_free,
-                has_free_download: page.free_download_page.is_some(),
+                has_free_download: page.is_free || page.free_download_page.is_some(),
                 title_link: None,
                 is_available: page.has_audio,
                 album_title: None,
                 artist: Some(page.artist.clone()),
-                extra: Default::default(),
+                extra: page
+                    .release_date
+                    .map(|d| [("release_date".to_string(), d)].into())
+                    .unwrap_or_default(),
             });
         Ok(Release::Track(t))
     } else {
@@ -268,7 +302,12 @@ pub async fn resolve_collection_download_url(
     format: DownloadFormat,
 ) -> Result<String> {
     let resp = client.get(page_url).send().await?;
-    let resp = resp.error_for_status()?;
+    if !resp.status().is_success() {
+        let detail = crate::http::response_error_body(resp).await;
+        return Err(Error::other(format!(
+            "collection download page failed for {page_url}: {detail}"
+        )));
+    }
     let html = resp.text().await?;
     parse_pagedata_url(&html, page_url, format)
 }
@@ -359,5 +398,49 @@ mod tests {
             join_url("https://a.bandcamp.com/album/x", "email_download"),
             "https://a.bandcamp.com/album/x/email_download"
         );
+    }
+
+    #[test]
+    fn first_link_prefers_download_link() {
+        let body = r#"<a href='https://unsub.com'>unsub</a><a href="https://bandcamp.com/download/abc">dl</a>"#;
+        assert_eq!(
+            first_link(body).as_deref(),
+            Some("https://bandcamp.com/download/abc")
+        );
+    }
+
+    #[test]
+    fn parse_pagedata_url_falls_back_when_format_missing() {
+        let html = r#"<div id="pagedata" data-blob="{&quot;digital_items&quot;:[{&quot;type&quot;:&quot;track&quot;,&quot;item_id&quot;:1,&quot;downloads&quot;:{&quot;mp3-320&quot;:{&quot;url&quot;:&quot;https://x/t.mp3&quot;}}}]}"></div>"#;
+        let url = parse_pagedata_url(html, "https://x/page", DownloadFormat::Flac).unwrap();
+        assert_eq!(url, "https://x/t.mp3");
+    }
+
+    #[test]
+    fn page_to_release_standalone_track_is_free_and_distinct() {
+        let tralbum = r#"{
+            "current": {
+                "title": "Solo",
+                "type": "track",
+                "id": 1,
+                "hasAudio": true,
+                "freeDownloadPage": "/track/solo?download=1"
+            },
+            "art_id": 42,
+            "artist": "Artist",
+            "url": "https://a.bandcamp.com/track/solo",
+            "trackinfo": [{"title": "Solo", "file": {"mp3-128": "//f4.bcbits.com/s.mp3"}}]
+        }"#;
+        let html = format!(
+            r#"<script data-tralbum="{}"></script>"#,
+            tralbum.replace('"', "&quot;")
+        );
+        let rel = page_to_release(&html).unwrap();
+        let crate::model::Release::Track(t) = rel else {
+            panic!("expected track");
+        };
+        assert!(t.has_free_download);
+        assert!(t.is_free);
+        assert!(t.artwork.as_ref().unwrap().is_distinct);
     }
 }

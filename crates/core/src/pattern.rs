@@ -21,6 +21,10 @@
 //! `$ext(path)`, `$filename(path)`, `$crlf()`, `$tab()`.
 //!
 //! Field aliases: `%tracknumber%` and `%track%` both map to the track number.
+//!
+//! Date fields: `%date%` resolves the release date, and formatted date variants
+//! `%date-YYYYMMDD%`, `%date-YYMMDD%`, `%date-YMD%` (or `%date-YYYY-MM-DD%`),
+//! and `%date-YYYY.MM.DD%` format the release date accordingly.
 
 use std::collections::BTreeMap;
 
@@ -52,6 +56,187 @@ impl Context {
     }
 }
 
+/// Parse a date string into `(year, month, day)`.
+///
+/// Accepts ISO dates (`YYYY-MM-DD`, `YYYY/MM/DD`, `YYYY.MM.DD`, `YYYYMMDD`),
+/// timestamps with trailing time/zone (`2023-07-24T00:00:00Z`,
+/// `24 Jul 2023 00:00:00 GMT`), and human month names (`24 Jul 2023`).
+pub fn parse_date_parts(raw: &str) -> Option<(i32, u32, u32)> {
+    let s = raw.trim();
+    if s.is_empty() {
+        return None;
+    }
+    // Strip trailing time or timezone if present (e.g. "T00:00:00Z" or " 00:00:00 GMT")
+    let date_part = s.split_once('T').map(|(d, _)| d.trim()).unwrap_or_else(|| {
+        if let Some(idx) = s.find(" 00:00:00") {
+            s[..idx].trim()
+        } else if let Some(idx) = s.find(" GMT") {
+            s[..idx].trim()
+        } else if let Some(idx) = s.find(" UTC") {
+            s[..idx].trim()
+        } else {
+            s
+        }
+    });
+
+    // Try numeric separators YYYY-MM-DD, YYYY/MM/DD, YYYY.MM.DD
+    if date_part.len() >= 8 {
+        let sep_chars: Vec<char> = date_part.chars().filter(|c| !c.is_ascii_digit()).collect();
+        if sep_chars.len() == 2 && sep_chars[0] == sep_chars[1] {
+            let parts: Vec<&str> = date_part.split(sep_chars[0]).collect();
+            if parts.len() == 3 {
+                let y: i32 = parts[0].trim().parse().ok()?;
+                let m: u32 = parts[1].trim().parse().ok()?;
+                let d: u32 = parts[2].trim().parse().ok()?;
+                if y >= 1 && (1..=12).contains(&m) && (1..=31).contains(&d) {
+                    return Some((y, m, d));
+                }
+            }
+        }
+    }
+
+    // Try compact YYYYMMDD (8 digits)
+    if date_part.len() == 8 && date_part.chars().all(|c| c.is_ascii_digit()) {
+        let y: i32 = date_part[0..4].parse().ok()?;
+        let m: u32 = date_part[4..6].parse().ok()?;
+        let d: u32 = date_part[6..8].parse().ok()?;
+        if y >= 1 && (1..=12).contains(&m) && (1..=31).contains(&d) {
+            return Some((y, m, d));
+        }
+    }
+
+    // Try "DD Mon YYYY" (e.g. "24 Jul 2023")
+    let tokens: Vec<&str> = date_part.split_whitespace().collect();
+    if tokens.len() >= 3 {
+        if let (Ok(d), Ok(y)) = (tokens[0].parse::<u32>(), tokens[2].parse::<i32>()) {
+            if let Some(m) = parse_month_name(tokens[1]) {
+                if y >= 1 && (1..=31).contains(&d) {
+                    return Some((y, m, d));
+                }
+            }
+        }
+    }
+
+    None
+}
+
+fn parse_month_name(s: &str) -> Option<u32> {
+    match s.to_lowercase().as_str() {
+        "jan" | "january" => Some(1),
+        "feb" | "february" => Some(2),
+        "mar" | "march" => Some(3),
+        "apr" | "april" => Some(4),
+        "may" => Some(5),
+        "jun" | "june" => Some(6),
+        "jul" | "july" => Some(7),
+        "aug" | "august" => Some(8),
+        "sep" | "sept" | "september" => Some(9),
+        "oct" | "october" => Some(10),
+        "nov" | "november" => Some(11),
+        "dec" | "december" => Some(12),
+        _ => None,
+    }
+}
+
+/// Clean a raw release date string for general display and `%date%` resolution.
+///
+/// Strips trailing timestamps such as `00:00:00 GMT` or `T00:00:00Z`.
+pub fn clean_date(raw: &str) -> String {
+    let s = raw.trim();
+    if s.is_empty() {
+        return String::new();
+    }
+    if let Some((y, m, d)) = parse_date_parts(s) {
+        if s.contains('-') {
+            return format!("{y:04}-{m:02}-{d:02}");
+        }
+        if s.contains('.') {
+            return format!("{y:04}.{m:02}.{d:02}");
+        }
+        if s.contains('/') {
+            return format!("{y:04}/{m:02}/{d:02}");
+        }
+        return format!("{y:04}-{m:02}-{d:02}");
+    }
+    if let Some((date_part, _)) = s.split_once('T') {
+        return date_part.trim().to_string();
+    }
+    if let Some(idx) = s.find(" 00:00:00") {
+        return s[..idx].trim().to_string();
+    }
+    if let Some(idx) = s.find(" GMT") {
+        return s[..idx].trim().to_string();
+    }
+    if let Some(idx) = s.find(" UTC") {
+        return s[..idx].trim().to_string();
+    }
+    s.to_string()
+}
+
+/// Format a date field `%date-<fmt>%` from `raw_date`.
+///
+/// Supported formats (case-insensitive):
+/// - `YYYYMMDD` → `20231024`
+/// - `YYMMDD` → `231024`
+/// - `YMD` / `YYYY-MM-DD` → `2023-10-24`
+/// - `YYYY.MM.DD` → `2023.10.24`
+pub fn format_date_field(raw_date: &str, fmt: &str) -> std::result::Result<String, String> {
+    let fmt_upper = fmt.trim().to_uppercase();
+    if !matches!(
+        fmt_upper.as_str(),
+        "YYYYMMDD" | "YYMMDD" | "YMD" | "YYYY-MM-DD" | "YYYY.MM.DD"
+    ) {
+        return Err(format!(
+            "invalid date format '%{fmt}%' (supported: %date-YYYYMMDD%, %date-YYMMDD%, %date-YMD%, %date-YYYY.MM.DD%)"
+        ));
+    }
+    let trimmed = raw_date.trim();
+    if trimmed.is_empty() {
+        return Ok(String::new());
+    }
+    match parse_date_parts(trimmed) {
+        Some((y, m, d)) => match fmt_upper.as_str() {
+            "YYYYMMDD" => Ok(format!("{y:04}{m:02}{d:02}")),
+            "YYMMDD" => Ok(format!("{:02}{m:02}{d:02}", y.rem_euclid(100))),
+            "YMD" | "YYYY-MM-DD" => Ok(format!("{y:04}-{m:02}-{d:02}")),
+            "YYYY.MM.DD" => Ok(format!("{y:04}.{m:02}.{d:02}")),
+            _ => unreachable!(),
+        },
+        None => Err(format!(
+            "could not parse release date '{trimmed}' for %date-{fmt}%"
+        )),
+    }
+}
+
+/// Validate that any `%date-...%` tokens in `pattern` use a supported format.
+pub fn validate(pattern: &str) -> std::result::Result<(), String> {
+    let chars: Vec<char> = pattern.chars().collect();
+    let mut i = 0;
+    while i < chars.len() {
+        if chars[i] == '%' {
+            if i + 1 < chars.len() && chars[i + 1] == '%' {
+                i += 2;
+                continue;
+            }
+            if let Some(close) = chars[i + 1..].iter().position(|&c| c == '%') {
+                let name: String = chars[i + 1..i + 1 + close].iter().collect();
+                let lower = name.to_lowercase();
+                if lower.starts_with("date-") {
+                    let fmt = &name[5..];
+                    format_date_field("2023-10-24", fmt)
+                        .map_err(|_| format!("invalid date format in pattern: %date-{fmt}%"))?;
+                }
+                i = i + 1 + close + 1;
+            } else {
+                i += 1;
+            }
+        } else {
+            i += 1;
+        }
+    }
+    Ok(())
+}
+
 /// Render a pattern against a context.
 pub fn format(pattern: &str, ctx: &Context) -> String {
     let chars: Vec<char> = pattern.chars().collect();
@@ -68,7 +253,18 @@ pub fn format(pattern: &str, ctx: &Context) -> String {
                 // Find closing %.
                 if let Some(close) = chars[i + 1..].iter().position(|&c| c == '%') {
                     let name: String = chars[i + 1..i + 1 + close].iter().collect();
-                    out.push_str(ctx.get(&name).unwrap_or(""));
+                    if name.to_lowercase().starts_with("date-") {
+                        let fmt = &name[5..];
+                        let raw_date = ctx.get("date").unwrap_or("");
+                        match format_date_field(raw_date, fmt) {
+                            Ok(formatted) => out.push_str(&formatted),
+                            Err(e) => {
+                                tracing::warn!("pattern date error: {e}");
+                            }
+                        }
+                    } else {
+                        out.push_str(ctx.get(&name).unwrap_or(""));
+                    }
                     i = i + 1 + close + 1;
                 } else {
                     out.push('%');
@@ -392,5 +588,58 @@ mod tests {
     fn replace_and_substr() {
         assert_eq!(format("$replace(%title%,Song,Track)", &ctx()), "My Track");
         assert_eq!(format("$substr(%title%,0,2)", &ctx()), "My");
+    }
+
+    #[test]
+    fn album_artist_and_date_fields() {
+        let c = Context::new()
+            .set("artist", "The Artist")
+            .set("album artist", "The Band")
+            .set("album", "Great Album")
+            .set("title", "My Song")
+            .set("tracknumber", "7")
+            .set("date", "2023-07-24");
+        assert_eq!(
+            format(
+                "%date% %album artist% %album%\\$num(%tracknumber%,2) - %artist% - %title%",
+                &c
+            ),
+            "2023-07-24 The Band Great Album\\07 - The Artist - My Song"
+        );
+    }
+
+    #[test]
+    fn date_format_variants() {
+        let c = Context::new().set("date", "24 Jul 2023 00:00:00 GMT");
+        assert_eq!(format("%date%", &c), "24 Jul 2023 00:00:00 GMT");
+        assert_eq!(format("%date-YYYYMMDD%", &c), "20230724");
+        assert_eq!(format("%date-YYMMDD%", &c), "230724");
+        assert_eq!(format("%date-YMD%", &c), "2023-07-24");
+        assert_eq!(format("%date-YYYY.MM.DD%", &c), "2023.07.24");
+
+        let c2 = Context::new().set("date", "2023-07-24T00:00:00Z");
+        assert_eq!(format("%date-YYYYMMDD%", &c2), "20230724");
+        assert_eq!(format("%date-YYMMDD%", &c2), "230724");
+        assert_eq!(format("%date-YMD%", &c2), "2023-07-24");
+        assert_eq!(format("%date-YYYY.MM.DD%", &c2), "2023.07.24");
+    }
+
+    #[test]
+    fn invalid_date_format_fails_validation() {
+        assert!(validate("%date-YYYYMMDD% %date-YMD%").is_ok());
+        assert!(validate("%date-BADFORMAT%").is_err());
+        assert!(format_date_field("2023-07-24", "BADFORMAT")
+            .unwrap_err()
+            .contains("invalid date format"));
+        assert!(format_date_field("not-a-date", "YYYYMMDD")
+            .unwrap_err()
+            .contains("could not parse"));
+    }
+
+    #[test]
+    fn clean_date_strips_timestamps() {
+        assert_eq!(clean_date("24 Jul 2023 00:00:00 GMT"), "2023-07-24");
+        assert_eq!(clean_date("2023-07-24T12:30:00Z"), "2023-07-24");
+        assert_eq!(clean_date(""), "");
     }
 }

@@ -259,7 +259,9 @@ pub fn parse_album_page(html: &str) -> Result<AlbumPage> {
 
     let release_date = get_str(&current, "release_date")
         .or_else(|| get_str(&tralbum, "album_release_date"))
-        .or_else(|| get_str(&current, "publish_date"));
+        .or_else(|| get_str(&current, "publish_date"))
+        .map(|d| crate::pattern::clean_date(&d))
+        .filter(|d| !d.is_empty());
 
     let art_id = tralbum.get("art_id").and_then(|v| v.as_u64());
 
@@ -291,15 +293,21 @@ pub fn parse_album_page(html: &str) -> Result<AlbumPage> {
                 .and_then(|o| o.get("price"))
                 .and_then(|v| v.as_f64())
         });
-    let is_free = current
-        .get("freeDownloadPage")
-        .and_then(|v| v.as_str())
-        .is_some()
-        || price == Some(0.0);
     let free_download_page = current
         .get("freeDownloadPage")
         .and_then(|v| v.as_str())
-        .map(String::from);
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty());
+    let is_free = free_download_page.is_some()
+        || price == Some(0.0)
+        || current
+            .get("is_free")
+            .and_then(|v| v.as_bool())
+            .unwrap_or(false)
+        || tralbum
+            .get("is_free")
+            .and_then(|v| v.as_bool())
+            .unwrap_or(false);
     let has_audio = current
         .get("hasAudio")
         .and_then(|v| v.as_bool())
@@ -319,30 +327,34 @@ pub fn parse_album_page(html: &str) -> Result<AlbumPage> {
             let stream_url = file
                 .and_then(|f| f.get("mp3-128"))
                 .and_then(|v| v.as_str())
+                .map(|s| s.trim().to_string())
+                .filter(|s| !s.is_empty())
                 .map(|s| {
                     if s.starts_with("//") {
                         format!("https:{s}")
                     } else {
-                        s.to_string()
+                        s
                     }
                 });
-            let number = t
-                .get("track_num")
-                .and_then(|v| v.as_u64())
-                .map(|v| v as u32)
-                .unwrap_or((i as u32) + 1);
+            // Always use 1-based array position as the track number;
+            // `track_num` in `data-tralbum` can be inflated by bonus/hidden tracks.
+            let number = (i as u32) + 1;
             let track_art = t.get("art_id").and_then(|v| v.as_u64());
             let lyrics = get_str(t, "lyrics");
             let quality = parse_quality_from_track(t);
             let title_link = get_str(t, "title_link");
-            let has_free_download = t
-                .get("has_free_download")
-                .and_then(|v| v.as_bool())
-                .unwrap_or(false);
-            let is_downloadable = t
-                .get("is_downloadable")
-                .and_then(|v| v.as_bool())
-                .unwrap_or(stream_url.is_some());
+            let parse_bool = |key: &str| -> Option<bool> {
+                t.get(key).and_then(|v| {
+                    v.as_bool()
+                        .or_else(|| v.as_str().and_then(|s| s.trim().parse::<bool>().ok()))
+                })
+            };
+            let has_free_download = parse_bool("has_free_download").unwrap_or(false)
+                || parse_bool("free_album_download").unwrap_or(false)
+                || (release_kind == ReleaseKind::Track && is_free);
+            let is_downloadable = stream_url.is_some()
+                || has_free_download
+                || parse_bool("is_downloadable").unwrap_or(false);
             tracks.push(RawTrack {
                 number,
                 title: get_str(t, "title").unwrap_or_default(),
@@ -385,12 +397,22 @@ impl AlbumPage {
     /// track art id differs from the album art id).
     pub fn to_tracks(&self) -> Vec<Track> {
         let album_art = self.art_id;
+        let is_standalone_track = self.release_kind == ReleaseKind::Track;
         self.tracks
             .iter()
             .map(|rt| {
-                let artwork = rt.art_id.map(|id| Artwork {
+                let effective_art = rt.art_id.or(if is_standalone_track {
+                    self.art_id
+                } else {
+                    None
+                });
+                let artwork = effective_art.map(|id| Artwork {
                     art_id: id,
-                    is_distinct: Some(id) != album_art,
+                    is_distinct: if is_standalone_track {
+                        true
+                    } else {
+                        Some(id) != album_art
+                    },
                 });
                 Track {
                     number: rt.number,
@@ -403,7 +425,9 @@ impl AlbumPage {
                     lyrics: rt.lyrics.clone(),
                     license: None,
                     is_free: self.is_free,
-                    has_free_download: rt.has_free_download,
+                    has_free_download: rt.has_free_download
+                        || (is_standalone_track
+                            && (self.is_free || self.free_download_page.is_some())),
                     title_link: rt.title_link.clone(),
                     is_available: rt.is_downloadable,
                     album_title: Some(self.title.clone()),
@@ -450,5 +474,65 @@ mod tests {
         );
         assert!(page.is_free);
         assert_eq!(page.license.unwrap().name, "CC BY 4.0");
+    }
+
+    #[test]
+    fn track_availability_and_number_fallback() {
+        let tralbum = r#"{
+            "current": {"title": "Tauern", "type": "album", "id": 100, "hasAudio": true},
+            "art_id": 999,
+            "artist": "Tauern",
+            "url": "https://tauern.bandcamp.com/album/tauern",
+            "trackinfo": [
+                {"title": "Track 1", "track_num": 1, "file": {"mp3-128": "//f4.bcbits.com/1.mp3"}},
+                {"title": "Track 7", "track_num": 12, "is_downloadable": false, "file": {"mp3-128": "//f4.bcbits.com/7.mp3"}},
+                {"title": "Track Empty", "track_num": 0, "file": {"mp3-128": ""}}
+            ]
+        }"#;
+        let escaped = tralbum.replace('"', "&quot;");
+        let html = format!(r#"<script data-tralbum="{escaped}"></script>"#);
+        let page = parse_album_page(&html).unwrap();
+        let tracks = page.to_tracks();
+        assert_eq!(tracks.len(), 3);
+        assert_eq!(tracks[0].number, 1);
+        assert!(tracks[0].is_available);
+        assert_eq!(tracks[1].number, 2);
+        assert!(tracks[1].is_available);
+        assert_eq!(tracks[1].stream_url.as_str(), "https://f4.bcbits.com/7.mp3");
+        assert_eq!(tracks[2].number, 3);
+        assert_eq!(tracks[2].stream_url.as_str(), "");
+        assert!(!tracks[2].is_available);
+    }
+
+    #[test]
+    fn standalone_free_track_is_free_and_has_distinct_cover() {
+        let tralbum = r#"{
+            "current": {
+                "title": "Standalone Song",
+                "type": "track",
+                "id": 55,
+                "hasAudio": true,
+                "freeDownloadPage": "/track/standalone?download=1",
+                "release_date": "24 Jul 2023 00:00:00 GMT"
+            },
+            "art_id": 777,
+            "artist": "Solo Artist",
+            "url": "https://solo.bandcamp.com/track/standalone",
+            "trackinfo": [
+                {"title": "Standalone Song", "duration": 180.0, "file": {"mp3-128": "//f4.bcbits.com/s.mp3"}}
+            ]
+        }"#;
+        let escaped = tralbum.replace('"', "&quot;");
+        let html = format!(r#"<script data-tralbum="{escaped}"></script>"#);
+        let page = parse_album_page(&html).unwrap();
+        assert_eq!(page.release_date.as_deref(), Some("2023-07-24"));
+        assert!(page.is_free);
+        let tracks = page.to_tracks();
+        assert_eq!(tracks.len(), 1);
+        assert!(tracks[0].has_free_download);
+        assert!(tracks[0].is_available);
+        let art = tracks[0].artwork.as_ref().unwrap();
+        assert_eq!(art.art_id, 777);
+        assert!(art.is_distinct);
     }
 }

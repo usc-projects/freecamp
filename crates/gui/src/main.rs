@@ -52,7 +52,7 @@ fn main() -> eframe::Result<()> {
         ..Default::default()
     };
     eframe::run_native(
-        &format!("Freecamp {}", freecamp_core::VERSION),
+        &format!("Freecamp v{}", freecamp_core::VERSION),
         opts,
         Box::new(move |_cc| Ok(Box::new(FreecampApp::new(config_path, settings)))),
     )
@@ -414,6 +414,16 @@ impl FreecampApp {
         if self.settings.download_path.trim().is_empty() {
             self.settings.download_path = default_download_dir();
         }
+        self.settings.tags.custom_fields = self
+            .metadata
+            .iter()
+            .map(|f| {
+                (
+                    f.name.clone(),
+                    if f.multiline { "multiline" } else { "single" }.to_string(),
+                )
+            })
+            .collect();
         let path = self.config_path();
         match freecamp_core::config::save(&path, &self.settings) {
             Ok(()) => {
@@ -870,7 +880,7 @@ impl FreecampApp {
                     let logo = freecamp_logo_texture(ui.ctx(), &mut self.icons);
                     ui.add(egui::Image::new(&logo).fit_to_exact_size(egui::vec2(72.0, 96.0)));
                     ui.add_space(8.0);
-                    ui.heading(format!("Freecamp {}", freecamp_core::VERSION));
+                    ui.heading(format!("Freecamp v{}", freecamp_core::VERSION));
                     ui.add_space(8.0);
                     ui.label("A fast, compact, cross-platform Bandcamp downloader in pure Rust.");
                     ui.add_space(8.0);
@@ -1049,6 +1059,9 @@ impl eframe::App for FreecampApp {
             visuals.widgets.hovered.fg_stroke.color = c;
             visuals.widgets.active.fg_stroke.color = c;
         }
+        visuals.widgets.inactive.bg_stroke.color = Color32::from_rgb(90, 90, 90);
+        visuals.widgets.hovered.bg_stroke.color = Color32::from_rgb(140, 140, 140);
+        visuals.widgets.active.bg_stroke.color = Color32::from_rgb(180, 180, 180);
         if let Some(c) = palette.accent {
             let c = theme_color(c);
             visuals.hyperlink_color = c;
@@ -1079,13 +1092,18 @@ impl eframe::App for FreecampApp {
                     egui::TextEdit::singleline(&mut self.settings.download_path)
                         .desired_width(200.0),
                 );
-                if icon_button(ui, &mut self.icons, Icon::FolderOpen, 18.0).clicked() {
+                if ui.button("Browse").clicked() {
                     if let Some(p) = rfd::FileDialog::new().pick_folder() {
                         self.settings.download_path = p.display().to_string();
                     }
                 }
                 ui.label(self.translator.t("label.pattern"));
-                ui.add(egui::TextEdit::singleline(&mut self.settings.pattern).desired_width(240.0));
+                ui.add(
+                    egui::TextEdit::singleline(&mut self.settings.pattern).desired_width(240.0),
+                )
+                .on_hover_text(
+                    "Tags: %artist%, %album artist%, %album%, %title%, %tracknumber%, %date%\nDate: %date-YYYYMMDD%, %date-YYMMDD%, %date-YMD%, %date-YYYY.MM.DD%",
+                );
                 ui.add_space(8.0);
                 if self.downloading {
                     if ui
@@ -1134,7 +1152,7 @@ impl eframe::App for FreecampApp {
             .default_width(ctx.screen_rect().width() * 0.25)
             .show(ctx, |ui| {
                 ui.horizontal(|ui| {
-                    ui.label(RichText::new(self.translator.t("label.links")).strong());
+                    ui.label(RichText::new("").small());
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                         if ui
                             .add_enabled(
@@ -1176,8 +1194,9 @@ impl eframe::App for FreecampApp {
                 });
                 ui.add_space(6.0);
                 ui.add(
-                    egui::TextEdit::singleline(&mut self.link_input)
-                        .desired_width(280.0)
+                    egui::TextEdit::multiline(&mut self.link_input)
+                        .desired_rows(4)
+                        .desired_width(f32::INFINITY)
                         .hint_text("https://artist.bandcamp.com/album/..."),
                 );
                 if !self.urls.is_empty() {
@@ -1189,7 +1208,7 @@ impl eframe::App for FreecampApp {
                 }
                 ui.separator();
                 ui.horizontal(|ui| {
-                    ui.label(RichText::new(self.translator.t("label.log")).strong());
+                    ui.label(RichText::new("").small());
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                         ui.checkbox(&mut self.selected_log_autoscroll, "auto");
                     });
@@ -1211,7 +1230,9 @@ impl eframe::App for FreecampApp {
         // Centre: smart release list.
         let gradient = self.settings.progress_style.gradient.clone();
         egui::CentralPanel::default().show(ctx, |ui| {
-            self.release_list_ui(ui, accent, progress_color, progress_alt, &gradient);
+            egui::Frame::group(ui.style()).show(ui, |ui| {
+                self.release_list_ui(ui, accent, progress_color, progress_alt, &gradient);
+            });
         });
 
         // Right column: cover + tags.
@@ -1242,7 +1263,7 @@ impl FreecampApp {
         gradient: &str,
     ) {
         ui.horizontal(|ui| {
-            ui.label(RichText::new(self.translator.t("label.releases")).strong());
+            ui.label(RichText::new("").small());
             ui.add_space(8.0);
             ui.add(
                 egui::TextEdit::singleline(&mut self.filter)
@@ -1310,7 +1331,6 @@ impl FreecampApp {
 
         egui::ScrollArea::vertical().show(ui, |ui| {
             let mut request_art: Option<u64> = None;
-            let mut any = false;
             let album_frac: std::collections::HashMap<u64, f32> = self
                 .albums
                 .iter()
@@ -1323,7 +1343,6 @@ impl FreecampApp {
                 if !album_match && !track_match {
                     continue;
                 }
-                any = true;
                 let row_selected = a.selected;
                 let has_own_cover = a.tracks.iter().any(|t| t.has_own_cover);
                 ui.horizontal(|ui| {
@@ -1396,7 +1415,6 @@ impl FreecampApp {
                 if !matches(&t.title) {
                     continue;
                 }
-                any = true;
                 ui.horizontal(|ui| {
                     ui.add_enabled(!self.downloading, egui::Checkbox::without_text(sel));
                     ui.label(RichText::new(&t.title).strong());
@@ -1405,12 +1423,6 @@ impl FreecampApp {
                     }
                     let _ = url;
                 });
-            }
-
-            if !any {
-                ui.label(
-                    RichText::new("Paste links on the left and press Fetch.").color(Color32::GRAY),
-                );
             }
 
             if let Some(id) = request_art {
@@ -1485,7 +1497,7 @@ impl FreecampApp {
 
     fn tag_ui(&mut self, ui: &mut egui::Ui) {
         ui.horizontal(|ui| {
-            ui.label(RichText::new("Metadata").strong());
+            ui.label(RichText::new("").small());
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                 ui.menu_button("Edit fields...", |ui| {
                     ui.horizontal(|ui| {
@@ -1607,7 +1619,7 @@ impl FreecampApp {
                         });
                     }
                     ui.label(
-                        RichText::new(if value.is_empty() { "—" } else { &value }).color(
+                        RichText::new(if value.is_empty() { "" } else { &value }).color(
                             if value.is_empty() {
                                 Color32::GRAY
                             } else {
