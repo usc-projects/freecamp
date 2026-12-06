@@ -27,11 +27,12 @@ original-quality artwork, full tagging and foobar2000 patterns.
   - Version changes only on application code updates (files in `crates/`),
     never on documentation or other non-code files.
   - The build process never mutates `VERSION` — build script only reads it.
-  - On any code change: `REVISION`++ and `BUILD`++ together (`BUILD` always
-    grows, never resets). If `REVISION` > 99: reset to 0 and `MINOR`++.
-    If `MINOR` > 99: reset to 0 and `MAJOR`++.
-  - For significant new features: `MINOR`++, `REVISION` = 0, `BUILD`++.
-  - `REVISION`/`MINOR` are bounded to 0–99 with carry into the next component.
+  - On any code change: `REVISION`++ and `BUILD`++ together. Normally
+    `REVISION == BUILD`; `BUILD` always grows and never resets.
+  - For significant new features it is allowed to reset early:
+    `MINOR`++, `REVISION` = 0, `BUILD` unchanged (for example `0.1.0.35`).
+  - If `REVISION` > 99: reset to 0 and `MINOR`++. If `MINOR` > 99: reset
+    to 0 and `MAJOR`++. `REVISION`/`MINOR` are bounded to 0–99 with carry.
   - Update `CHANGELOG.md` and the `VERSION` file with every user-visible change.
 - **Verify before claiming done.** Run `cargo build`, `cargo test`, `cargo clippy`
   and `cargo fmt --check`. Do not claim tests pass unless they do.

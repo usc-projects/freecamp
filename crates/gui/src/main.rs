@@ -414,6 +414,12 @@ impl FreecampApp {
         if self.settings.download_path.trim().is_empty() {
             self.settings.download_path = default_download_dir();
         }
+        if self.settings.free.mail_providers.is_empty() {
+            self.settings
+                .free
+                .mail_providers
+                .push("guerrillamail".to_string());
+        }
         self.settings.tags.custom_fields = self
             .metadata
             .iter()
@@ -761,20 +767,41 @@ impl FreecampApp {
                                         "Check mail providers",
                                     );
                                 });
-                                ui.label("Mail providers (comma separated):");
-                                let mut providers = self.settings.free.mail_providers.join(", ");
-                                if ui
-                                    .add(
-                                        egui::TextEdit::singleline(&mut providers)
-                                            .desired_width(f32::INFINITY),
-                                    )
-                                    .changed()
+                                ui.label("Mail providers:");
+                                let mut provider_changed = false;
+                                for (key, label) in [
+                                    ("guerrillamail", "Guerrilla Mail"),
+                                    ("mail.tm", "Mail.tm"),
+                                    ("1secmail", "1SecMail"),
+                                ] {
+                                    let mut checked =
+                                        self.settings.free.mail_providers.iter().any(|p| p == key);
+                                    if ui.checkbox(&mut checked, label).changed() {
+                                        provider_changed = true;
+                                        if checked {
+                                            if !self
+                                                .settings
+                                                .free
+                                                .mail_providers
+                                                .iter()
+                                                .any(|p| p == key)
+                                            {
+                                                self.settings
+                                                    .free
+                                                    .mail_providers
+                                                    .push(key.to_string());
+                                            }
+                                        } else {
+                                            self.settings.free.mail_providers.retain(|p| p != key);
+                                        }
+                                    }
+                                }
+                                if provider_changed && self.settings.free.mail_providers.is_empty()
                                 {
-                                    self.settings.free.mail_providers = providers
-                                        .split(',')
-                                        .map(|s| s.trim().to_string())
-                                        .filter(|s| !s.is_empty())
-                                        .collect();
+                                    self.settings
+                                        .free
+                                        .mail_providers
+                                        .push("guerrillamail".to_string());
                                 }
                             }
                             SettingsTab::Config => {
@@ -993,13 +1020,16 @@ impl eframe::App for FreecampApp {
         self.drain_events();
 
         let viewport = ctx.input(|i| i.viewport().clone());
-        if let Some(rect) = viewport.outer_rect {
-            self.settings.window.x = rect.min.x;
-            self.settings.window.y = rect.min.y;
-            self.settings.window.width = rect.width();
-            self.settings.window.height = rect.height();
+        let maximized = viewport.maximized.unwrap_or(false);
+        if !maximized {
+            if let Some(rect) = viewport.outer_rect {
+                self.settings.window.x = rect.min.x;
+                self.settings.window.y = rect.min.y;
+                self.settings.window.width = rect.width();
+                self.settings.window.height = rect.height();
+            }
         }
-        self.settings.window.maximized = viewport.maximized.unwrap_or(false);
+        self.settings.window.maximized = maximized;
 
         ctx.style_mut(|s| {
             s.spacing.item_spacing = egui::vec2(10.0, 10.0);
@@ -1367,6 +1397,9 @@ impl FreecampApp {
                     }
                     if a.is_free {
                         icon_image(ui, &mut self.icons, Icon::Star, 12.0);
+                    }
+                    if a.tracks.iter().any(|t| t.title == "Hidden Track") {
+                        icon_image(ui, &mut self.icons, Icon::EyeOff, 12.0);
                     }
                     if !self.downloading
                         && icon_button(ui, &mut self.icons, Icon::Image, 16.0).clicked()

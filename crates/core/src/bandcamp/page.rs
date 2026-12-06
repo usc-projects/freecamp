@@ -322,6 +322,7 @@ pub fn parse_album_page(html: &str) -> Result<AlbumPage> {
     // Tracks.
     let mut tracks = Vec::new();
     if let Some(arr) = tralbum.get("trackinfo").and_then(|v| v.as_array()) {
+        let track_count = arr.len() as u32;
         for (i, t) in arr.iter().enumerate() {
             let file = t.get("file");
             let stream_url = file
@@ -336,9 +337,14 @@ pub fn parse_album_page(html: &str) -> Result<AlbumPage> {
                         s
                     }
                 });
-            // Always use 1-based array position as the track number;
-            // `track_num` in `data-tralbum` can be inflated by bonus/hidden tracks.
-            let number = (i as u32) + 1;
+            let raw_track_num = t
+                .get("track_num")
+                .and_then(|v| v.as_u64())
+                .map(|n| n as u32);
+            let number = match raw_track_num {
+                Some(n) if n >= 1 && (track_count <= 1 || n <= track_count) => n,
+                _ => (i as u32) + 1,
+            };
             let track_art = t.get("art_id").and_then(|v| v.as_u64());
             let lyrics = get_str(t, "lyrics");
             let quality = parse_quality_from_track(t);
@@ -398,44 +404,67 @@ impl AlbumPage {
     pub fn to_tracks(&self) -> Vec<Track> {
         let album_art = self.art_id;
         let is_standalone_track = self.release_kind == ReleaseKind::Track;
-        self.tracks
-            .iter()
-            .map(|rt| {
-                let effective_art = rt.art_id.or(if is_standalone_track {
-                    self.art_id
-                } else {
-                    None
-                });
-                let artwork = effective_art.map(|id| Artwork {
-                    art_id: id,
-                    is_distinct: if is_standalone_track {
-                        true
-                    } else {
-                        Some(id) != album_art
-                    },
-                });
-                Track {
-                    number: rt.number,
-                    title: rt.title.clone(),
-                    duration_secs: rt.duration_secs,
-                    stream_url: rt.stream_url.clone().unwrap_or_default(),
-                    artwork,
-                    quality: rt.quality,
+        let mut raws: Vec<&RawTrack> = self.tracks.iter().collect();
+        raws.sort_by_key(|t| t.number);
+        let mut out = Vec::new();
+        let mut expected = 1u32;
+        for rt in raws {
+            while expected < rt.number {
+                out.push(Track {
+                    number: expected,
+                    title: "Hidden Track".to_string(),
+                    duration_secs: 0.0,
+                    stream_url: String::new(),
+                    artwork: None,
+                    quality: crate::model::Quality::UNKNOWN,
                     description: None,
-                    lyrics: rt.lyrics.clone(),
+                    lyrics: None,
                     license: None,
-                    is_free: self.is_free,
-                    has_free_download: rt.has_free_download
-                        || (is_standalone_track
-                            && (self.is_free || self.free_download_page.is_some())),
-                    title_link: rt.title_link.clone(),
-                    is_available: rt.is_downloadable,
+                    is_free: false,
+                    has_free_download: false,
+                    title_link: None,
+                    is_available: false,
                     album_title: Some(self.title.clone()),
-                    artist: Some(self.artist.clone()),
+                    artist: Some("Hidden Artist".to_string()),
                     extra: Default::default(),
-                }
-            })
-            .collect()
+                });
+                expected += 1;
+            }
+            let effective_art = rt.art_id.or(if is_standalone_track {
+                self.art_id
+            } else {
+                None
+            });
+            let artwork = effective_art.map(|id| Artwork {
+                art_id: id,
+                is_distinct: if is_standalone_track {
+                    true
+                } else {
+                    Some(id) != album_art
+                },
+            });
+            out.push(Track {
+                number: rt.number,
+                title: rt.title.clone(),
+                duration_secs: rt.duration_secs,
+                stream_url: rt.stream_url.clone().unwrap_or_default(),
+                artwork,
+                quality: rt.quality,
+                description: None,
+                lyrics: rt.lyrics.clone(),
+                license: None,
+                is_free: self.is_free,
+                has_free_download: rt.has_free_download
+                    || (is_standalone_track && (self.is_free || self.free_download_page.is_some())),
+                title_link: rt.title_link.clone(),
+                is_available: rt.is_downloadable,
+                album_title: Some(self.title.clone()),
+                artist: Some(self.artist.clone()),
+                extra: Default::default(),
+            });
+            expected = rt.number.saturating_add(1);
+        }
+        out
     }
 }
 
