@@ -17,6 +17,7 @@
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::Arc;
+use std::time::Duration;
 
 use futures::StreamExt;
 use reqwest::header::{HeaderValue, CONTENT_LENGTH, RANGE};
@@ -105,27 +106,106 @@ impl Default for DownloadOptions {
     }
 }
 
+const MAX_RETRIES: usize = 3;
+
+/// Send an HTTP request with a `Range` header (optional), retrying on 429/5xx
+/// or network errors with exponential backoff and decoding error response bodies.
+async fn send_with_retries(
+    client: &Client,
+    url: &str,
+    range: Option<&str>,
+    cancel: Option<&CancelFlag>,
+) -> Result<reqwest::Response> {
+    let mut last_err: Option<Error> = None;
+    for attempt in 0..MAX_RETRIES {
+        if let Some(c) = cancel {
+            if c.is_cancelled() {
+                return Err(Error::Cancelled);
+            }
+        }
+        let mut req = if let Some(r) = range {
+            match HeaderValue::from_str(r) {
+                Ok(hv) => client.get(url).header(RANGE, hv),
+                Err(e) => return Err(Error::other(e.to_string())),
+            }
+        } else {
+            client.get(url)
+        };
+        if attempt > 0 {
+            req = req.header(reqwest::header::ACCEPT, "*/*");
+        }
+        match req.send().await {
+            Ok(resp) => {
+                let status = resp.status();
+                if status.is_success() {
+                    return Ok(resp);
+                }
+                if status == reqwest::StatusCode::RANGE_NOT_SATISFIABLE {
+                    return Err(Error::other(format!(
+                        "range GET failed for {url}: HTTP 416 Range Not Satisfiable"
+                    )));
+                }
+                let detail = crate::http::response_error_body(resp).await;
+                let err = Error::other(format!("GET {url} failed: {detail}"));
+                if (status == reqwest::StatusCode::TOO_MANY_REQUESTS || status.is_server_error())
+                    && attempt + 1 < MAX_RETRIES
+                {
+                    last_err = Some(err);
+                    let backoff = Duration::from_secs(1u64 << attempt);
+                    tokio::time::sleep(backoff).await;
+                    continue;
+                }
+                return Err(err);
+            }
+            Err(e) => {
+                let err = Error::other(format!("GET {url} request error: {e}"));
+                if attempt + 1 < MAX_RETRIES {
+                    last_err = Some(err);
+                    let backoff = Duration::from_secs(1u64 << attempt);
+                    tokio::time::sleep(backoff).await;
+                    continue;
+                }
+                return Err(err);
+            }
+        }
+    }
+    Err(last_err.unwrap_or_else(|| Error::other("request failed after retries")))
+}
+
 /// Probe a URL for its size and range support.
 async fn probe(client: &Client, url: &str) -> Result<(u64, bool)> {
-    let resp = client
-        .head(url)
-        .send()
-        .await?
-        .error_for_status()
-        .map_err(|e| Error::other(format!("HEAD failed: {e}")))?;
-    let len = resp
-        .headers()
-        .get(CONTENT_LENGTH)
-        .and_then(|v| v.to_str().ok())
-        .and_then(|s| s.parse::<u64>().ok())
-        .unwrap_or(0);
-    let accept_ranges = resp
-        .headers()
-        .get("accept-ranges")
-        .and_then(|v| v.to_str().ok())
-        .map(|s| s.eq_ignore_ascii_case("bytes"))
-        .unwrap_or(false);
-    Ok((len, accept_ranges))
+    let mut last_err: Option<Error> = None;
+    for attempt in 0..MAX_RETRIES {
+        match client.head(url).send().await {
+            Ok(resp) => {
+                let status = resp.status();
+                if status.is_success() {
+                    let len = resp
+                        .headers()
+                        .get(CONTENT_LENGTH)
+                        .and_then(|v| v.to_str().ok())
+                        .and_then(|s| s.parse::<u64>().ok())
+                        .unwrap_or(0);
+                    let accept_ranges = resp
+                        .headers()
+                        .get("accept-ranges")
+                        .and_then(|v| v.to_str().ok())
+                        .map(|s| s.eq_ignore_ascii_case("bytes"))
+                        .unwrap_or(false);
+                    return Ok((len, accept_ranges));
+                }
+                let detail = crate::http::response_error_body(resp).await;
+                last_err = Some(Error::other(format!("HEAD {url} failed: {detail}")));
+            }
+            Err(e) => {
+                last_err = Some(Error::other(format!("HEAD {url} error: {e}")));
+            }
+        }
+        if attempt + 1 < MAX_RETRIES {
+            tokio::time::sleep(Duration::from_secs(1u64 << attempt)).await;
+        }
+    }
+    Err(last_err.unwrap_or_else(|| Error::other("HEAD failed")))
 }
 
 /// Download a byte range `[start, end)` and write it into `file` at `start`.
@@ -137,30 +217,56 @@ async fn download_sector(
     start: u64,
     end: u64,
 ) -> Result<()> {
-    let range = format!("bytes={start}-{}", end.saturating_sub(1));
-    let resp = client
-        .get(url)
-        .header(
-            RANGE,
-            HeaderValue::from_str(&range).map_err(|e| Error::other(e.to_string()))?,
-        )
-        .send()
-        .await?
-        .error_for_status()
-        .map_err(|e| Error::other(format!("range GET failed: {e}")))?;
-
-    let mut stream = resp.bytes_stream();
-    let mut guard = file.lock().await;
-    guard.seek(SeekFrom::Start(start)).await?;
-    while let Some(chunk) = stream.next().await {
-        let chunk = chunk?;
-        guard.write_all(&chunk).await?;
-        progress
-            .received
-            .fetch_add(chunk.len() as u64, Ordering::Relaxed);
+    let sector_len = end.saturating_sub(start);
+    let mut written: u64 = 0;
+    for _sector_attempt in 0..MAX_RETRIES {
+        while written < sector_len {
+            let cur_start = start + written;
+            let cur_range = format!("bytes={cur_start}-{}", end.saturating_sub(1));
+            let resp = send_with_retries(client, url, Some(&cur_range), None).await?;
+            let status = resp.status();
+            let mut stream = resp.bytes_stream();
+            let mut guard = file.lock().await;
+            guard.seek(SeekFrom::Start(cur_start)).await?;
+            let mut chunk_failed = false;
+            while let Some(chunk) = stream.next().await {
+                match chunk {
+                    Ok(bytes) => {
+                        guard.write_all(&bytes).await?;
+                        progress
+                            .received
+                            .fetch_add(bytes.len() as u64, Ordering::Relaxed);
+                        written = written.saturating_add(bytes.len() as u64);
+                    }
+                    Err(_e) => {
+                        chunk_failed = true;
+                        break;
+                    }
+                }
+            }
+            guard.flush().await?;
+            drop(guard);
+            if status == reqwest::StatusCode::PARTIAL_CONTENT || written >= sector_len {
+                break;
+            }
+            if chunk_failed && written < sector_len {
+                tokio::time::sleep(Duration::from_secs(1)).await;
+                continue;
+            }
+            if !chunk_failed && written == 0 {
+                return Err(Error::other(format!(
+                    "sector GET returned no bytes for {cur_range}"
+                )));
+            }
+        }
+        if written >= sector_len {
+            return Ok(());
+        }
     }
-    guard.flush().await?;
-    Ok(())
+    Err(Error::other(format!(
+        "sector download failed for bytes={start}-{}",
+        end.saturating_sub(1)
+    )))
 }
 
 /// Download a single file (with multi-connection + resume) to `dest`.
@@ -180,6 +286,23 @@ pub async fn download_file(
         tokio::fs::create_dir_all(parent).await?;
     }
 
+    let result = download_file_inner(client, url, dest, opts, cancel).await;
+    if result.is_err() && opts.delete_incomplete_on_failure {
+        if let Err(Error::Cancelled) = result {
+            return result;
+        }
+        let _ = tokio::fs::remove_file(dest).await;
+    }
+    result
+}
+
+async fn download_file_inner(
+    client: &Client,
+    url: &str,
+    dest: &Path,
+    opts: &DownloadOptions,
+    cancel: &CancelFlag,
+) -> Result<Arc<FileProgress>> {
     let progress = FileProgress::new(dest);
     // Probe is best-effort: some download endpoints reject HEAD (405). If the
     // probe fails, fall back to a single streaming GET with unknown size.
@@ -187,13 +310,15 @@ pub async fn download_file(
     progress.total.store(total, Ordering::Relaxed);
 
     // Determine how many bytes we already have (resume).
+    // Only resume when total size is known (> 0); otherwise a failed HEAD (total == 0)
+    // cannot distinguish a complete file from a corrupt partial file.
     let mut have = 0u64;
-    if opts.resume && dest.exists() {
+    if opts.resume && total > 0 && dest.exists() {
         have = tokio::fs::metadata(dest)
             .await
             .map(|m| m.len())
             .unwrap_or(0);
-        if have > total && total > 0 {
+        if have > total {
             have = 0; // corrupt/oversized; restart
         }
     } else if dest.exists() {
@@ -240,36 +365,63 @@ pub async fn download_file(
                 .map_err(|e| Error::other(format!("sector task join: {e}")))??;
         }
     } else {
-        // Single streaming download from `have`. Only send a Range header when
-        // we actually have bytes to resume from (some servers reject Range on
-        // a fresh request).
-        let mut req = client.get(url);
-        if have > 0 {
-            req = req.header(
-                RANGE,
-                HeaderValue::from_str(&format!("bytes={have}-"))
-                    .map_err(|e| Error::other(e.to_string()))?,
-            );
-        }
-        let resp = req
-            .send()
-            .await?
-            .error_for_status()
-            .map_err(|e| Error::other(format!("GET failed: {e}")))?;
-        let mut stream = resp.bytes_stream();
-        let mut guard = file.lock().await;
-        guard.seek(SeekFrom::Start(have)).await?;
-        while let Some(chunk) = stream.next().await {
+        // Single streaming download with retry & mid-stream recovery.
+        let mut offset = have;
+        let max_attempts = MAX_RETRIES * 3;
+        for stream_attempt in 0..max_attempts {
             if cancel.is_cancelled() {
                 return Err(Error::Cancelled);
             }
-            let chunk = chunk?;
-            guard.write_all(&chunk).await?;
-            progress
-                .received
-                .fetch_add(chunk.len() as u64, Ordering::Relaxed);
+            let range_hdr = if offset > 0 {
+                Some(format!("bytes={offset}-"))
+            } else {
+                None
+            };
+            let resp = send_with_retries(client, url, range_hdr.as_deref(), Some(cancel)).await?;
+            // If server ignored Range and returned 200 OK when we had bytes, restart from 0.
+            if resp.status() == reqwest::StatusCode::OK && offset > 0 {
+                offset = 0;
+                progress.received.store(0, Ordering::Relaxed);
+            }
+            let mut stream = resp.bytes_stream();
+            let mut guard = file.lock().await;
+            guard.seek(SeekFrom::Start(offset)).await?;
+            let mut stream_ok = true;
+            while let Some(chunk) = stream.next().await {
+                if cancel.is_cancelled() {
+                    return Err(Error::Cancelled);
+                }
+                match chunk {
+                    Ok(bytes) => {
+                        guard.write_all(&bytes).await?;
+                        offset = offset.saturating_add(bytes.len() as u64);
+                        progress
+                            .received
+                            .fetch_add(bytes.len() as u64, Ordering::Relaxed);
+                    }
+                    Err(_e) => {
+                        stream_ok = false;
+                        break;
+                    }
+                }
+            }
+            guard.flush().await?;
+            drop(guard);
+            if stream_ok {
+                if total == 0 {
+                    progress.total.store(offset, Ordering::Relaxed);
+                }
+                progress.completed.store(true, Ordering::Relaxed);
+                return Ok(progress);
+            }
+            if stream_attempt + 1 < max_attempts {
+                let backoff = Duration::from_secs((1u64 << (stream_attempt % 4)).min(10));
+                tokio::time::sleep(backoff).await;
+            }
         }
-        guard.flush().await?;
+        return Err(Error::other(format!(
+            "download stream failed for {url} after retries"
+        )));
     }
 
     progress.completed.store(true, Ordering::Relaxed);

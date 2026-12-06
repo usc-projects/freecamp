@@ -6,7 +6,7 @@ members = ["crates/core", "crates/cli", "crates/gui"]
 # Cargo only accepts 3-component semver. The 4th (BUILD) component of Freecamp's
 # MAJOR.MINOR.REVISION.BUILD scheme is tracked in the top-level `VERSION` file and
 # combined at compile time by `freecamp-core`'s build script.
-version = "0.0.30"
+version = "0.0.2"
 edition = "2021"
 rust-version = "1.82"
 license = "GPL-3.0-or-later"
