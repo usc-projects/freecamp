@@ -63,7 +63,7 @@ surface, then localisation and release automation. See [`CHANGELOG.md`](CHANGELO
 
 ## Installation
 
-Prebuilt builds are produced by GitHub Actions for these native targets:
+Prebuilt packages are generated on demand by GitHub Actions for these native targets. During development, the Windows x64 validation workflow is started manually. The full five-target matrix is started manually when preparing a release; pushes and pull requests do not start Actions jobs:
 
 | Platform | CPU architecture | Package |
 |---|---|---|
@@ -73,7 +73,7 @@ Prebuilt builds are produced by GitHub Actions for these native targets:
 | macOS | Intel x86_64 | `freecamp-macos-x64.tar.gz` |
 | macOS | Apple Silicon ARM64 | `freecamp-macos-arm64.tar.gz` |
 
-Each package is published as-is by CI; it is not wrapped in a second archive.
+Each package is uploaded as a single Actions artifact without an additional wrapper archive. Artifacts are retained for 14 days; attach the downloaded packages to a GitHub Release when you need permanent distribution.
 
 ### Linux compatibility
 
