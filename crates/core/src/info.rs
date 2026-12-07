@@ -10,14 +10,34 @@ use std::path::Path;
 use crate::error::{Error, Result};
 use crate::model::{Album, Release, Track};
 
+/// Format a release date for display in `info.txt`.
+///
+/// Strips trailing timestamps/timezones such as `00:00:00 GMT` or `T00:00:00Z`,
+/// and uses the placeholder `00 Mon 0000` when no release date is available.
+pub fn display_release_date(release_date: Option<&str>) -> String {
+    match release_date {
+        Some(raw) if !raw.trim().is_empty() => {
+            let trimmed = crate::pattern::clean_date(raw);
+            if trimmed.is_empty() {
+                "00 Mon 0000".to_string()
+            } else {
+                trimmed
+            }
+        }
+        _ => "00 Mon 0000".to_string(),
+    }
+}
+
 /// Render the `info.txt` body for an album.
 pub fn album_info_text(album: &Album) -> String {
     let mut s = String::new();
     let _ = writeln!(s, "{}", album.title);
     let _ = writeln!(s, "{}", album.artist);
-    if let Some(d) = &album.release_date {
-        let _ = writeln!(s, "Released: {d}");
-    }
+    let _ = writeln!(
+        s,
+        "Released: {}",
+        display_release_date(album.release_date.as_deref())
+    );
     if let Some(l) = &album.license {
         let _ = writeln!(s, "License: {} ({})", l.name, l.url);
     }
@@ -59,6 +79,8 @@ pub fn track_info_text(track: &Track) -> String {
     if let Some(a) = &track.artist {
         let _ = writeln!(s, "{a}");
     }
+    let release_date = track.extra.get("release_date").map(|s| s.as_str());
+    let _ = writeln!(s, "Released: {}", display_release_date(release_date));
     let _ = writeln!(s, "Quality: {}", track.quality.display());
     if let Some(l) = &track.license {
         let _ = writeln!(s, "License: {} ({})", l.name, l.url);
@@ -127,8 +149,29 @@ mod tests {
     fn renders_album_info() {
         let t = album_info_text(&sample_album());
         assert!(t.contains("Album"));
+        assert!(t.contains("Released: 2023-01-01"));
         assert!(t.contains("44.1 kHz / 16 bit"));
         assert!(t.contains("1. Song"));
         assert!(t.contains("la la"));
+    }
+
+    #[test]
+    fn date_display_avoids_timestamps_and_uses_placeholder() {
+        assert_eq!(
+            display_release_date(Some("24 Jul 2023 00:00:00 GMT")),
+            "2023-07-24"
+        );
+        assert_eq!(
+            display_release_date(Some("2023-07-24T00:00:00Z")),
+            "2023-07-24"
+        );
+        assert_eq!(display_release_date(None), "00 Mon 0000");
+        assert_eq!(display_release_date(Some("")), "00 Mon 0000");
+
+        let mut a = sample_album();
+        a.release_date = None;
+        let text = album_info_text(&a);
+        assert!(text.contains("Released: 00 Mon 0000"));
+        assert!(!text.contains("00:00:00 GMT"));
     }
 }

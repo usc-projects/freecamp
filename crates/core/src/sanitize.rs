@@ -24,19 +24,54 @@ pub fn sanitize_text(input: &str) -> String {
 }
 
 /// Sanitise a path or filename component. Control/invisible characters become
-/// `_`, and Windows-forbidden characters are replaced.
+/// `_`, and Windows-forbidden characters (`< > : " / \ | ? *`, trailing dots/spaces,
+/// reserved device names) are replaced or cleaned.
 pub fn sanitize_filename(input: &str) -> String {
     let cleaned = sanitize_text(input);
-    cleaned
+    let mapped: String = cleaned
         .chars()
         .map(|c| match c {
             '<' | '>' | ':' | '"' | '/' | '\\' | '|' | '?' | '*' => '_',
             c if c.is_control() => '_',
             c => c,
         })
-        .collect::<String>()
-        .trim()
-        .to_string()
+        .collect();
+    let trimmed = mapped.trim().trim_end_matches(['.', ' ']);
+    let s = trimmed.trim();
+    if s.is_empty() {
+        return "_".to_string();
+    }
+    // Check Windows reserved DOS device names (CON, PRN, AUX, NUL, COM1..9, LPT1..9)
+    let upper = s.to_uppercase();
+    let stem = upper.split('.').next().unwrap_or(&upper);
+    if matches!(
+        stem,
+        "CON"
+            | "PRN"
+            | "AUX"
+            | "NUL"
+            | "COM1"
+            | "COM2"
+            | "COM3"
+            | "COM4"
+            | "COM5"
+            | "COM6"
+            | "COM7"
+            | "COM8"
+            | "COM9"
+            | "LPT1"
+            | "LPT2"
+            | "LPT3"
+            | "LPT4"
+            | "LPT5"
+            | "LPT6"
+            | "LPT7"
+            | "LPT8"
+            | "LPT9"
+    ) {
+        return format!("_{s}");
+    }
+    s.to_string()
 }
 
 #[cfg(test)]
@@ -57,5 +92,9 @@ mod tests {
     #[test]
     fn filename_replaces_forbidden() {
         assert_eq!(sanitize_filename("a/b:c*?"), "a_b_c__");
+        assert_eq!(sanitize_filename("AC/DC: Live"), "AC_DC_ Live");
+        assert_eq!(sanitize_filename("trailing. "), "trailing");
+        assert_eq!(sanitize_filename("   "), "_");
+        assert_eq!(sanitize_filename("CON"), "_CON");
     }
 }

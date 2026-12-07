@@ -35,6 +35,17 @@ All notable changes to Freecamp are documented here. The format follows
   Settings.
 - Windows executables embed `freecamp_logo.ico` via `winresource` (Explorer,
   taskbar and file properties); the SVG is used for the in-app window icon.
+- Hidden tracks: numbering gaps insert non-selectable Hidden Track / Hidden Artist
+  placeholders and an eye-off album icon; Windows exe FileVersion metadata set.
+- Revert track numbering to `track_num` (hidden bonus tracks are real);
+  do not overwrite normal window geometry while maximized; mail providers
+  are fixed checkboxes (Guerrilla Mail, Mail.tm, 1SecMail).
+- Core: fix free lossless downloads, standalone track covers/info/tags,
+  `%date%` patterns and fallbacks, Windows filename sanitisation, track
+  numbering/availability, release-date display, HTTP retries.
+- GUI quick fixes: v-prefixed version, multiline links, Browse, no section
+  headings, pattern tooltip, visible field borders, metadata custom-field
+  persistence.
 - Metadata sheet: two columns, Edit fields... menu, add/remove/reorder,
   Enter/blur save, Esc revert, Shift+Enter newline, multiline Comment with
   scroll, <multiple values> for multi-selection.
