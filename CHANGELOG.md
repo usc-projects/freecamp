@@ -36,6 +36,9 @@ All notable changes to Freecamp are documented here. The format follows
 - Windows executables embed `freecamp_logo.ico` via `winresource` (Explorer,
   taskbar and file properties); the SVG is used for the in-app window icon.
 - GUI: draggable links/log splitter with double-click reset; expanded tracks restored.
+- Native Settings/About viewports (separate OS windows with grab), custom
+  30/40/30 main splitters with drag, double-click reset and persisted ratios,
+  full-width expanded track rows via heterogeneous_rows, persisted column widths.
 - GUI: resizable data-sheet columns (egui_extras), clipboard Paste action.
 - GUI data-sheet releases (sort/group/focus/tri-state), modal grab,
   fixed settings/about, text context menus, free HTML fallback.
