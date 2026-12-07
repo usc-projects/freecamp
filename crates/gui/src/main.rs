@@ -14,6 +14,7 @@ use std::path::PathBuf;
 
 use eframe::egui;
 use egui::{Align, Color32, Context, Key, Layout, RichText, Sense};
+use egui_extras::{Column, TableBuilder};
 use lucide_static_svg::Icon;
 use worker::{Command, Event, LogLevel, TrackRow, Worker};
 
@@ -1352,7 +1353,7 @@ impl FreecampApp {
     fn release_list_ui(
         &mut self,
         ui: &mut egui::Ui,
-        accent: Color32,
+        _accent: Color32,
         _progress_color: Color32,
         _progress_alt: Color32,
         _gradient: &str,
@@ -1430,111 +1431,107 @@ impl FreecampApp {
                 });
                 egui::Frame::group(ui.style()).show(ui, |ui| {
                     ui.label(RichText::new(source).strong());
-                    egui::Grid::new("releases_grid")
-                        .num_columns(5)
+                    TableBuilder::new(ui)
+                        .resizable(true)
                         .striped(true)
-                        .show(ui, |ui| {
-                            for i in indices {
-                                let a = &mut self.albums[i];
-                                let partial = a.tracks.iter().any(|t| t.selected)
-                                    && !a.tracks.iter().all(|t| t.selected);
-                                ui.horizontal(|ui| {
-                                    if partial {
-                                        if ui.button("−").clicked() {
-                                            a.selected = true;
+                        .column(Column::auto())
+                        .column(Column::auto())
+                        .column(Column::auto())
+                        .column(Column::auto())
+                        .column(Column::remainder())
+                        .header(0.0, |_| {})
+                        .body(|body| {
+                            body.rows(24.0, indices.len(), |mut row: egui_extras::TableRow| {
+                                let i = indices[row.index()];
+                                {
+                                    let a = &mut self.albums[i];
+                                    let partial = a.tracks.iter().any(|t| t.selected)
+                                        && !a.tracks.iter().all(|t| t.selected);
+                                    row.col(|ui| {
+                                        if partial {
+                                            if ui.button("−").clicked() {
+                                                a.selected = true;
+                                            }
+                                        } else {
+                                            ui.add_enabled(
+                                                !self.downloading,
+                                                egui::Checkbox::without_text(&mut a.selected),
+                                            );
                                         }
-                                    } else {
-                                        ui.add_enabled(
-                                            !self.downloading,
-                                            egui::Checkbox::without_text(&mut a.selected),
+                                    });
+                                    row.col(|ui| {
+                                        ui.label(if a.release_date.is_empty() {
+                                            "00 Mon 0000"
+                                        } else {
+                                            &a.release_date
+                                        });
+                                    });
+                                    row.col(|ui| {
+                                        ui.label(&a.artist);
+                                    });
+                                    row.col(|ui| {
+                                        let title_resp = ui.add(
+                                            egui::Label::new(RichText::new(&a.title).strong())
+                                                .sense(Sense::click()),
                                         );
-                                    }
-                                });
-                                ui.label(if a.release_date.is_empty() {
-                                    "00 Mon 0000"
-                                } else {
-                                    &a.release_date
-                                });
-                                ui.label(&a.artist);
-                                let title_resp = ui.add(
-                                    egui::Label::new(RichText::new(&a.title).strong())
-                                        .sense(Sense::click()),
-                                );
-                                if title_resp.clicked() {
-                                    let mods = ui.input(|i| i.modifiers);
-                                    if mods.shift {
-                                        let anchor = self.focus_anchor.unwrap_or(i);
-                                        let (lo, hi) = if anchor <= i {
-                                            (anchor, i)
-                                        } else {
-                                            (i, anchor)
-                                        };
-                                        self.focused_rows = (lo..=hi).collect();
-                                    } else if mods.ctrl {
-                                        if let Some(p) =
-                                            self.focused_rows.iter().position(|x| *x == i)
-                                        {
-                                            self.focused_rows.remove(p);
-                                        } else {
-                                            self.focused_rows.push(i);
+                                        if title_resp.clicked() {
+                                            let mods = ui.input(|i| i.modifiers);
+                                            if mods.shift {
+                                                let anchor = self.focus_anchor.unwrap_or(i);
+                                                let (lo, hi) = if anchor <= i {
+                                                    (anchor, i)
+                                                } else {
+                                                    (i, anchor)
+                                                };
+                                                self.focused_rows = (lo..=hi).collect();
+                                            } else if mods.ctrl {
+                                                if let Some(p) =
+                                                    self.focused_rows.iter().position(|x| *x == i)
+                                                {
+                                                    self.focused_rows.remove(p);
+                                                } else {
+                                                    self.focused_rows.push(i);
+                                                }
+                                            } else {
+                                                self.focused_rows = vec![i];
+                                            }
+                                            self.focus_anchor = Some(i);
                                         }
-                                    } else {
-                                        self.focused_rows = vec![i];
-                                    }
-                                    self.focus_anchor = Some(i);
-                                }
-                                if self.focused_rows.contains(&i) {
-                                    title_resp.highlight();
-                                }
-                                ui.horizontal(|ui| {
-                                    if a.tracks.iter().any(|t| t.title == "Hidden Track") {
-                                        icon_image(ui, &mut self.icons, Icon::EyeOff, 12.0);
-                                    }
-                                    if a.is_free {
-                                        icon_image(ui, &mut self.icons, Icon::Star, 12.0);
-                                    }
-                                    let exp = if a.expanded {
-                                        Icon::ChevronDown
-                                    } else {
-                                        Icon::ChevronRight
-                                    };
-                                    if icon_button(ui, &mut self.icons, exp, 14.0).clicked() {
-                                        a.expanded = !a.expanded;
-                                    }
-                                    if icon_button(ui, &mut self.icons, Icon::Globe, 14.0).clicked()
-                                    {
-                                        ui.ctx().open_url(egui::OpenUrl::new_tab(a.url.clone()));
-                                    }
-                                    if let Some(id) = a.art_id {
-                                        if icon_button(ui, &mut self.icons, Icon::Image, 14.0)
+                                        if self.focused_rows.contains(&i) {
+                                            title_resp.highlight();
+                                        }
+                                    });
+                                    row.col(|ui| {
+                                        if a.tracks.iter().any(|t| t.title == "Hidden Track") {
+                                            icon_image(ui, &mut self.icons, Icon::EyeOff, 12.0);
+                                        }
+                                        if a.is_free {
+                                            icon_image(ui, &mut self.icons, Icon::Star, 12.0);
+                                        }
+                                        let exp = if a.expanded {
+                                            Icon::ChevronDown
+                                        } else {
+                                            Icon::ChevronRight
+                                        };
+                                        if icon_button(ui, &mut self.icons, exp, 14.0).clicked() {
+                                            a.expanded = !a.expanded;
+                                        }
+                                        if icon_button(ui, &mut self.icons, Icon::Globe, 14.0)
                                             .clicked()
                                         {
-                                            request_art = Some(id);
+                                            ui.ctx()
+                                                .open_url(egui::OpenUrl::new_tab(a.url.clone()));
                                         }
-                                    }
-                                });
-                                if a.expanded {
-                                    for t in &mut a.tracks {
-                                        ui.label("");
-                                        ui.label("");
-                                        ui.label("");
-                                        ui.horizontal(|ui| {
-                                            ui.add_enabled(
-                                                !self.downloading && t.is_available,
-                                                egui::Checkbox::without_text(&mut t.selected),
-                                            );
-                                            ui.label(format!("{}. {}", t.number, t.title));
-                                            if t.has_free_download {
-                                                ui.colored_label(accent, "FREE");
+                                        if let Some(id) = a.art_id {
+                                            if icon_button(ui, &mut self.icons, Icon::Image, 14.0)
+                                                .clicked()
+                                            {
+                                                request_art = Some(id);
                                             }
-                                            if !t.is_available {
-                                                ui.colored_label(Color32::RED, "N/A");
-                                            }
-                                        });
-                                        ui.label("");
-                                    }
+                                        }
+                                    });
                                 }
-                            }
+                            });
                         });
                 });
                 ui.add_space(4.0);
@@ -1884,6 +1881,14 @@ fn text_context_menu(_ui: &mut egui::Ui, response: &egui::Response, field: &mut 
     response.context_menu(|ui| {
         if ui.button("Copy").clicked() {
             ui.ctx().copy_text(field.clone());
+            ui.close_menu();
+        }
+        if ui.button("Paste").clicked() {
+            if let Ok(mut clipboard) = arboard::Clipboard::new() {
+                if let Ok(text) = clipboard.get_text() {
+                    field.push_str(&text);
+                }
+            }
             ui.close_menu();
         }
         if ui.button("Cut").clicked() {
