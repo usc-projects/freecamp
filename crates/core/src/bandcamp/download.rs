@@ -73,16 +73,34 @@ impl DigitalItem {
 
 /// Extract and parse the `pagedata` blob from a download page.
 pub fn parse_download_page(html: &str) -> Result<DigitalItem> {
-    const START: &str = "data-blob=\"";
-    let start = html
-        .find(START)
-        .ok_or_else(|| Error::parse("no data-blob (pagedata) found"))?;
-    let json_start = start + START.len();
-    let rest = &html[json_start..];
-    let end = rest
-        .find('"')
-        .ok_or_else(|| Error::parse("unterminated data-blob"))?;
-    let unescaped = html_escape::decode_html_entities(&rest[..end]);
+    let unescaped = if let Some(start) = html.find("data-blob=\"") {
+        let json_start = start + "data-blob=\"".len();
+        let rest = &html[json_start..];
+        let end = rest
+            .find('"')
+            .ok_or_else(|| Error::parse("unterminated data-blob"))?;
+        html_escape::decode_html_entities(&rest[..end]).into_owned()
+    } else if let Some(start) = html.find("data-blob='") {
+        let json_start = start + "data-blob='".len();
+        let rest = &html[json_start..];
+        let end = rest
+            .find('\'')
+            .ok_or_else(|| Error::parse("unterminated data-blob"))?;
+        html_escape::decode_html_entities(&rest[..end]).into_owned()
+    } else if let Some(start) = html.find("id=\"pagedata\"") {
+        let rest = &html[start..];
+        let gt = rest
+            .find('>')
+            .ok_or_else(|| Error::parse("unterminated pagedata tag"))?;
+        let after = &rest[gt + 1..];
+        let end = after
+            .find("</script>")
+            .ok_or_else(|| Error::parse("unterminated pagedata script"))?;
+        after[..end].trim().to_string()
+    } else {
+        return Err(Error::parse("no data-blob (pagedata) found"));
+    };
+
     let v: Value = serde_json::from_str(&unescaped)
         .map_err(|e| Error::parse(format!("invalid pagedata json: {e}")))?;
 

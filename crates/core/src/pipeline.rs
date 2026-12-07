@@ -192,6 +192,9 @@ impl Pipeline {
 
     /// Run the pipeline over raw URLs.
     pub async fn run(&self, urls: &[String]) -> Result<RunSummary> {
+        if let Err(e) = pattern::validate(&self.opts.settings.pattern) {
+            self.log(LogLevel::Error, format!("invalid pattern: {e}"));
+        }
         let state = load_resume(&self.opts.state_file);
         let done: Arc<HashSet<String>> = Arc::new(
             state
@@ -319,20 +322,84 @@ impl Pipeline {
     }
 
     async fn fetch_page(&self, url: &str) -> Result<AlbumPage> {
-        let resp = self.client.get(url).send().await?;
-        let resp = resp.error_for_status()?;
-        let html = resp.text().await?;
-        parse_album_page(&html)
+        let mut last_err: Option<Error> = None;
+        for attempt in 0..3 {
+            if self.cancel.is_cancelled() {
+                return Err(Error::Cancelled);
+            }
+            match self.client.get(url).send().await {
+                Ok(resp) => {
+                    let status = resp.status();
+                    if status.is_success() {
+                        let html = resp.text().await?;
+                        return parse_album_page(&html);
+                    }
+                    let detail = crate::http::response_error_body(resp).await;
+                    let err = Error::other(format!("fetch {url} failed: {detail}"));
+                    if (status == reqwest::StatusCode::TOO_MANY_REQUESTS
+                        || status.is_server_error())
+                        && attempt + 1 < 3
+                    {
+                        last_err = Some(err);
+                        tokio::time::sleep(std::time::Duration::from_secs(1 << attempt)).await;
+                        continue;
+                    }
+                    return Err(err);
+                }
+                Err(e) => {
+                    let err = Error::other(format!("fetch {url} request error: {e}"));
+                    if attempt + 1 < 3 {
+                        last_err = Some(err);
+                        tokio::time::sleep(std::time::Duration::from_secs(1 << attempt)).await;
+                        continue;
+                    }
+                    return Err(err);
+                }
+            }
+        }
+        Err(last_err.unwrap_or_else(|| Error::other("fetch failed")))
     }
 
     async fn fetch_discography(
         &self,
         url: &str,
     ) -> Result<Vec<crate::bandcamp::discography::LabelRelease>> {
-        let resp = self.client.get(url).send().await?;
-        let resp = resp.error_for_status()?;
-        let html = resp.text().await?;
-        crate::bandcamp::discography::parse_discography(&html)
+        let mut last_err: Option<Error> = None;
+        for attempt in 0..3 {
+            if self.cancel.is_cancelled() {
+                return Err(Error::Cancelled);
+            }
+            match self.client.get(url).send().await {
+                Ok(resp) => {
+                    let status = resp.status();
+                    if status.is_success() {
+                        let html = resp.text().await?;
+                        return crate::bandcamp::discography::parse_discography(&html);
+                    }
+                    let detail = crate::http::response_error_body(resp).await;
+                    let err = Error::other(format!("fetch discography {url} failed: {detail}"));
+                    if (status == reqwest::StatusCode::TOO_MANY_REQUESTS
+                        || status.is_server_error())
+                        && attempt + 1 < 3
+                    {
+                        last_err = Some(err);
+                        tokio::time::sleep(std::time::Duration::from_secs(1 << attempt)).await;
+                        continue;
+                    }
+                    return Err(err);
+                }
+                Err(e) => {
+                    let err = Error::other(format!("fetch discography {url} request error: {e}"));
+                    if attempt + 1 < 3 {
+                        last_err = Some(err);
+                        tokio::time::sleep(std::time::Duration::from_secs(1 << attempt)).await;
+                        continue;
+                    }
+                    return Err(err);
+                }
+            }
+        }
+        Err(last_err.unwrap_or_else(|| Error::other("fetch discography failed")))
     }
 
     async fn process_job(&self, job: Job, done: &Arc<HashSet<String>>) -> Result<usize> {
@@ -410,13 +477,24 @@ impl Pipeline {
             let dest = dir.join(format!("{}.zip", safe(&album.title)));
             match self.download_free_to(album.url.as_str(), &dest).await {
                 Ok(files) => {
+                    let fallback_track = album_tag_track(album);
+                    let data = self.tag_data(&fallback_track, album).await;
+                    for f in &files {
+                        if self.opts.settings.tags.modify_tags && is_audio_file(f) {
+                            if let Err(e) = tags::write_tags(f, &data) {
+                                self.log(LogLevel::Warn, format!("tag {}: {e}", f.display()));
+                            }
+                        }
+                    }
                     written += files.len();
                     return Ok(written);
                 }
                 Err(e) => {
                     self.log(
                         LogLevel::Warn,
-                        format!("free album download failed ({e}); falling back to streams"),
+                        format!(
+                            "free album download failed ({e}); falling back to per-track/streams"
+                        ),
                     );
                 }
             }
@@ -430,7 +508,7 @@ impl Pipeline {
             if self.cancel.is_cancelled() {
                 break;
             }
-            if track.stream_url.is_empty() && !track.has_free_download {
+            if track.stream_url.is_empty() && !track.has_free_download && !track.is_free {
                 self.log(
                     LogLevel::Warn,
                     format!("track has no audio: {}", track.title),
@@ -473,8 +551,39 @@ impl Pipeline {
             .await
             .map_err(|e| Error::io(&dir, e))?;
         let album = standalone_album(track);
+        let mut written = 0;
+
+        // Standalone track cover in folder.
+        if self.opts.settings.artwork.save_in_folder || self.opts.settings.artwork.save_track_covers
+        {
+            if let Some(art) = &album.artwork {
+                match self
+                    .download_artwork(art.art_id, &dir.join("cover"), done)
+                    .await
+                {
+                    Ok(p) => {
+                        self.reporter.report(Progress::Done {
+                            name: p.display().to_string(),
+                        });
+                        written += 1;
+                    }
+                    Err(e) => self.log(LogLevel::Warn, format!("track cover: {e}")),
+                }
+            }
+        }
+
+        // Standalone track info.txt.
+        if self.opts.settings.tags.write_info_txt {
+            if let Err(e) = info::write_info(&dir, &Release::Track(track.clone())) {
+                self.log(LogLevel::Warn, format!("info.txt: {e}"));
+            }
+        }
+
         let ok = self.download_track(track, &album, &dir, done).await?;
-        Ok(ok as usize)
+        if ok {
+            written += 1;
+        }
+        Ok(written)
     }
 
     /// Download a free release (album or track) as a ZIP (or plain file) and
@@ -485,7 +594,12 @@ impl Pipeline {
         });
 
         let resp = self.client.get(page_url).send().await?;
-        let resp = resp.error_for_status()?;
+        if !resp.status().is_success() {
+            let detail = crate::http::response_error_body(resp).await;
+            return Err(Error::other(format!(
+                "free download page failed for {page_url}: {detail}"
+            )));
+        }
         let html = resp.text().await?;
 
         // No email needed: resolve the direct freeDownloadPage.
@@ -510,9 +624,11 @@ impl Pipeline {
                 ("postcode", self.opts.free.postcode.as_str()),
             ])
             .send()
-            .await?
-            .error_for_status()
-            .map_err(|e| Error::other(format!("email_download failed: {e}")))?;
+            .await?;
+        if !resp.status().is_success() {
+            let detail = crate::http::response_error_body(resp).await;
+            return Err(Error::other(format!("email_download failed: {detail}")));
+        }
         let v: serde_json::Value = resp.json().await?;
         if v.get("ok").and_then(|b| b.as_bool()) != Some(true) {
             return Err(Error::protocol(format!("email_download not ok: {v}")));
@@ -542,18 +658,44 @@ impl Pipeline {
     }
 
     async fn finish_free_download(&self, url: &str, dest: &Path) -> Result<Vec<PathBuf>> {
-        self.reporter.report(Progress::Downloading {
-            name: dest.display().to_string(),
-        });
-        let opts = self.download_opts(4);
-        download_file(&self.client, url, dest, &opts, &self.cancel).await?;
+        let mut current_url = url.to_string();
+        let bytes = loop {
+            self.reporter.report(Progress::Downloading {
+                name: dest.display().to_string(),
+            });
+            let opts = self.download_opts(4);
+            download_file(&self.client, &current_url, dest, &opts, &self.cancel).await?;
+
+            let bytes = tokio::fs::read(dest)
+                .await
+                .map_err(|e| Error::io(dest, e))?;
+
+            // If the server returned an HTML download page (pagedata), resolve the actual media URL.
+            if bytes.len() >= 4 && &bytes[0..4] != b"PK\x03\x04" {
+                let head = String::from_utf8_lossy(&bytes[..bytes.len().min(4096)]).to_lowercase();
+                if head.contains("<html")
+                    || head.contains("<!doctype")
+                    || head.contains("data-blob")
+                {
+                    if let Ok(item) = crate::bandcamp::download::parse_download_page(&head) {
+                        if let Some((_, real_url)) = item.downloads.first() {
+                            current_url = real_url.clone();
+                            let _ = tokio::fs::remove_file(dest).await;
+                            continue;
+                        }
+                    }
+                    let _ = tokio::fs::remove_file(dest).await;
+                    return Err(Error::NotAvailable(format!(
+                        "download URL {current_url} returned an HTML page instead of audio or ZIP"
+                    )));
+                }
+            }
+            break bytes;
+        };
 
         // Unpack only if it is actually a ZIP (signature `PK\x03\x04`);
         // otherwise keep the downloaded file as-is.
-        let is_zip = tokio::fs::read(dest)
-            .await
-            .map(|b| b.len() >= 4 && &b[0..4] == b"PK\x03\x04")
-            .unwrap_or(false);
+        let is_zip = bytes.len() >= 4 && &bytes[0..4] == b"PK\x03\x04";
         if !is_zip {
             // A plain audio file: rename to a sensible extension by signature.
             let final_path = rename_audio(dest)?;
@@ -583,17 +725,32 @@ impl Pipeline {
         dir: &Path,
         done: &Arc<HashSet<String>>,
     ) -> Result<bool> {
-        if track.has_free_download {
+        if track.has_free_download || track.is_free {
             let page_url = self.track_page_url(track, album);
-            let dest = dir.join(safe(&track.title));
+            let dest = self.free_track_dest(track, album, dir);
             match self.download_free_to(&page_url, &dest).await {
                 Ok(files) => {
-                    // Tag the unpacked audio files.
+                    let data = self.tag_data(track, album).await;
                     for f in &files {
-                        if self.opts.settings.tags.modify_tags {
-                            let data = self.tag_data(track, album);
+                        if self.opts.settings.tags.modify_tags && is_audio_file(f) {
                             if let Err(e) = tags::write_tags(f, &data) {
                                 self.log(LogLevel::Warn, format!("tag {}: {e}", f.display()));
+                            }
+                        }
+                    }
+                    if self.opts.settings.artwork.save_track_covers {
+                        if let Some(art) = &track.artwork {
+                            if art.is_distinct {
+                                if let Err(e) = self
+                                    .download_artwork(
+                                        art.art_id,
+                                        &dir.join(format!("track{:02}", track.number.max(1))),
+                                        done,
+                                    )
+                                    .await
+                                {
+                                    self.log(LogLevel::Warn, format!("track cover: {e}"));
+                                }
                             }
                         }
                     }
@@ -658,7 +815,7 @@ impl Pipeline {
         });
 
         if self.opts.settings.tags.modify_tags {
-            let data = self.tag_data(track, album);
+            let data = self.tag_data(track, album).await;
             if let Err(e) = tags::write_tags(&dest, &data) {
                 self.log(LogLevel::Warn, format!("tag {}: {e}", dest.display()));
             }
@@ -669,7 +826,7 @@ impl Pipeline {
                     if let Err(e) = self
                         .download_artwork(
                             art.art_id,
-                            &dir.join(format!("track{:02}", track.number)),
+                            &dir.join(format!("track{:02}", track.number.max(1))),
                             done,
                         )
                         .await
@@ -731,25 +888,78 @@ impl Pipeline {
         Ok(final_path)
     }
 
-    fn target_path(&self, track: &Track, album: &Album, dir: &Path) -> PathBuf {
-        let ctx = Context::new()
-            .set("artist", album.artist.clone())
-            .set("album", album.title.clone())
+    fn build_context(&self, track: &Track, album: &Album) -> Context {
+        let artist = track
+            .artist
+            .as_ref()
+            .filter(|s| !s.trim().is_empty())
+            .cloned()
+            .or_else(|| Some(album.artist.clone()).filter(|s| !s.trim().is_empty()))
+            .unwrap_or_else(|| track.title.clone());
+        let album_artist = if album.artist.trim().is_empty() {
+            artist.clone()
+        } else {
+            album.artist.clone()
+        };
+        let album_title = if album.title.trim().is_empty() {
+            track.title.clone()
+        } else {
+            album.title.clone()
+        };
+        let raw_date = album
+            .release_date
+            .clone()
+            .or_else(|| track.extra.get("release_date").cloned())
+            .unwrap_or_default();
+        let date = pattern::clean_date(&raw_date);
+        let track_num_str = if track.number == 0 {
+            "01".to_string()
+        } else {
+            track.number.to_string()
+        };
+
+        Context::new()
+            .set("artist", artist)
+            .set("album artist", album_artist)
+            .set("album", album_title)
             .set("title", track.title.clone())
-            .set("tracknumber", track.number.to_string())
-            .set("year", album.release_date.clone().unwrap_or_default());
+            .set("tracknumber", track_num_str)
+            .set("date", date.clone())
+            .set("year", date.get(0..4).unwrap_or("").to_string())
+    }
+
+    fn free_track_dest(&self, track: &Track, album: &Album, dir: &Path) -> PathBuf {
+        let ctx = self.build_context(track, album);
         let rel = pattern::format(&self.opts.settings.pattern, &ctx);
         let rel = if rel.trim().is_empty() {
-            format!("{:02} - {}", track.number, track.title)
+            format!("{:02} - {}", track.number.max(1), track.title)
+        } else {
+            rel
+        };
+        let sanitized = sanitize_path_components(&rel);
+        let p = PathBuf::from(&sanitized);
+        let name = p
+            .file_name()
+            .map(|s| s.to_string_lossy().to_string())
+            .unwrap_or_else(|| format!("{:02} - {}", track.number.max(1), safe(&track.title)));
+        dir.join(PathBuf::from(name).with_extension("bin"))
+    }
+
+    fn target_path(&self, track: &Track, album: &Album, dir: &Path) -> PathBuf {
+        let ctx = self.build_context(track, album);
+        let rel = pattern::format(&self.opts.settings.pattern, &ctx);
+        let rel = if rel.trim().is_empty() {
+            format!("{:02} - {}", track.number.max(1), track.title)
         } else {
             rel
         };
         // The album directory already encodes the pattern's directory portion;
         // keep only the final path component (the file name) here.
-        let name = Path::new(&rel)
+        let sanitized = sanitize_path_components(&rel);
+        let name = Path::new(&sanitized)
             .file_name()
             .map(|s| s.to_string_lossy().to_string())
-            .unwrap_or_else(|| format!("{:02} - {}", track.number, track.title));
+            .unwrap_or_else(|| format!("{:02} - {}", track.number.max(1), safe(&track.title)));
         let p = PathBuf::from(&name);
         if p.extension().is_none() {
             dir.join(p).with_extension("mp3")
@@ -759,9 +969,7 @@ impl Pipeline {
     }
 
     fn album_dir(&self, album: &Album) -> PathBuf {
-        let ctx = Context::new()
-            .set("artist", album.artist.clone())
-            .set("album", album.title.clone());
+        let ctx = self.build_context(&album_tag_track(album), album);
         let pat = self.album_pattern();
         let rel = pattern::format(&pat, &ctx);
         let rel = if rel.trim().is_empty() {
@@ -769,38 +977,76 @@ impl Pipeline {
         } else {
             rel
         };
-        self.opts.out_dir.join(rel)
+        let sanitized = sanitize_path_components(&rel);
+        self.opts.out_dir.join(sanitized)
     }
 
     fn album_pattern(&self) -> String {
-        let p = &self.opts.settings.pattern;
-        match p.find('/') {
+        let p = self.opts.settings.pattern.trim();
+        match p.find(['/', '\\']) {
             Some(idx) if idx > 0 => p[..idx].to_string(),
             _ => "%artist%/%album%".to_string(),
         }
     }
 
-    fn tag_data(&self, track: &Track, album: &Album) -> TagData {
+    async fn tag_data(&self, track: &Track, album: &Album) -> TagData {
+        let ctx = self.build_context(track, album);
+        let artist = ctx.fields.get("artist").cloned().unwrap_or_default();
+        let album_artist = ctx
+            .fields
+            .get("album artist")
+            .cloned()
+            .unwrap_or_else(|| artist.clone());
+        let album_title = ctx.fields.get("album").cloned().unwrap_or_default();
+        let year = ctx.fields.get("year").and_then(|y| y.parse::<u32>().ok());
+
         let mut custom = track.extra.clone();
         custom.insert("website".to_string(), album.url.clone());
+
+        let cover = if self.opts.settings.artwork.save_in_tags {
+            if let Some(art) = track.artwork.as_ref().or(album.artwork.as_ref()) {
+                let url = artwork_url(art.art_id, ArtworkSize::Original);
+                let opts = DownloadOptions {
+                    connections: 1,
+                    resume: false,
+                    delete_incomplete_on_failure: true,
+                };
+                let tmp = self.opts.out_dir.join(format!(".tag-cover-{}", art.art_id));
+                if download_file(&self.client, &url, &tmp, &opts, &self.cancel)
+                    .await
+                    .is_ok()
+                {
+                    if let Ok(bytes) = tokio::fs::read(&tmp).await {
+                        let _ = tokio::fs::remove_file(&tmp).await;
+                        let mime = lofty::MimeType::from_str(ImageFormat::detect(&bytes).mime());
+                        Some((bytes, mime))
+                    } else {
+                        None
+                    }
+                } else {
+                    None
+                }
+            } else {
+                None
+            }
+        } else {
+            None
+        };
+
         TagData {
-            artist: Some(album.artist.clone()),
-            album_artist: Some(album.artist.clone()),
-            album: Some(album.title.clone()),
+            artist: Some(artist),
+            album_artist: Some(album_artist),
+            album: Some(album_title),
             title: Some(track.title.clone()),
-            track: Some(track.number),
-            year: album
-                .release_date
-                .as_ref()
-                .and_then(|d| d.get(0..4))
-                .and_then(|y| y.parse().ok()),
+            track: Some(track.number.max(1)),
+            year,
             genre: None,
             comment: track
                 .description
                 .clone()
                 .or_else(|| album.description.clone()),
             custom,
-            cover: None,
+            cover,
         }
     }
 }
@@ -810,10 +1056,22 @@ fn standalone_album(track: &Track) -> Album {
     Album {
         title: track
             .album_title
-            .clone()
+            .as_ref()
+            .filter(|s| !s.trim().is_empty())
+            .cloned()
             .unwrap_or_else(|| track.title.clone()),
-        artist: track.artist.clone().unwrap_or_default(),
-        release_date: None,
+        artist: track
+            .artist
+            .as_ref()
+            .filter(|s| !s.trim().is_empty())
+            .cloned()
+            .unwrap_or_default(),
+        release_date: track
+            .extra
+            .get("release_date")
+            .cloned()
+            .map(|d| pattern::clean_date(&d))
+            .filter(|d| !d.is_empty()),
         artwork: track.artwork.clone(),
         description: track.description.clone(),
         license: track.license.clone(),
@@ -828,13 +1086,43 @@ fn page_to_job(page: &AlbumPage) -> Option<Job> {
     use crate::model::ReleaseKind;
     match page.release_kind {
         ReleaseKind::Track => {
-            let mut t = page.to_tracks().into_iter().next()?;
+            let mut t = page
+                .to_tracks()
+                .into_iter()
+                .next()
+                .unwrap_or_else(|| Track {
+                    number: 1,
+                    title: page.title.clone(),
+                    duration_secs: 0.0,
+                    stream_url: String::new(),
+                    artwork: page.art_id.map(|id| crate::model::Artwork {
+                        art_id: id,
+                        is_distinct: true,
+                    }),
+                    quality: crate::model::Quality::UNKNOWN,
+                    description: page.description.clone(),
+                    lyrics: None,
+                    license: page.license.clone(),
+                    is_free: page.is_free,
+                    has_free_download: page.is_free || page.free_download_page.is_some(),
+                    title_link: None,
+                    is_available: page.has_audio,
+                    album_title: None,
+                    artist: Some(page.artist.clone()),
+                    extra: Default::default(),
+                });
+            if let Some(d) = &page.release_date {
+                t.extra.insert("release_date".to_string(), d.clone());
+            }
             t.extra.insert("page_url".to_string(), page.url.clone());
             Some(Job::Track(t))
         }
         ReleaseKind::Album => {
             let mut tracks = page.to_tracks();
             for t in &mut tracks {
+                if let Some(d) = &page.release_date {
+                    t.extra.insert("release_date".to_string(), d.clone());
+                }
                 t.extra.insert("page_url".to_string(), page.url.clone());
             }
             Some(Job::Album(Album {
@@ -855,9 +1143,53 @@ fn page_to_job(page: &AlbumPage) -> Option<Job> {
     }
 }
 
+/// Build a representative track for album-level tagging.
+fn album_tag_track(album: &Album) -> Track {
+    album.tracks.first().cloned().unwrap_or_else(|| Track {
+        number: 1,
+        title: album.title.clone(),
+        duration_secs: 0.0,
+        stream_url: String::new(),
+        artwork: album.artwork.clone(),
+        quality: crate::model::Quality::UNKNOWN,
+        description: album.description.clone(),
+        lyrics: None,
+        license: album.license.clone(),
+        is_free: album.is_free,
+        has_free_download: album.is_free,
+        title_link: None,
+        is_available: true,
+        album_title: Some(album.title.clone()),
+        artist: Some(album.artist.clone()),
+        extra: Default::default(),
+    })
+}
+
 /// Make a string safe for use as a file name.
 fn safe(s: &str) -> String {
     crate::sanitize::sanitize_filename(s)
+}
+
+/// Sanitise each path component produced by a pattern.
+fn sanitize_path_components(rel: &str) -> String {
+    rel.split(['/', '\\'])
+        .map(safe)
+        .filter(|s| !s.is_empty() && s != "_" && s != ".")
+        .collect::<Vec<_>>()
+        .join(std::path::MAIN_SEPARATOR_STR)
+}
+
+/// Check whether a file is an audio file by extension.
+fn is_audio_file(path: &Path) -> bool {
+    path.extension()
+        .and_then(|e| e.to_str())
+        .map(|e| {
+            matches!(
+                e.to_lowercase().as_str(),
+                "mp3" | "flac" | "wav" | "aiff" | "aif" | "m4a" | "aac" | "ogg" | "opus" | "alac"
+            )
+        })
+        .unwrap_or(false)
 }
 
 /// Rename a downloaded audio file to a sensible extension based on its bytes.
@@ -921,5 +1253,127 @@ mod tests {
         };
         let a = standalone_album(&t);
         assert_eq!(a.url, "https://x/track/t");
+    }
+
+    fn test_pipeline(pattern_str: &str) -> Pipeline {
+        let settings = crate::config::Settings {
+            pattern: pattern_str.to_string(),
+            ..Default::default()
+        };
+        let opts = RunOptions {
+            settings,
+            ..Default::default()
+        };
+        let reporter: Arc<dyn ProgressReporter> = Arc::new(NullReporter);
+        Pipeline::new(reqwest::Client::new(), opts, reporter)
+    }
+
+    #[test]
+    fn pattern_backslash_and_date_fields_in_paths() {
+        let p = test_pipeline(
+            "%date% %album artist% %album%\\$num(%tracknumber%,2) - %artist% - %title%",
+        );
+        let album = Album {
+            title: "Great: Album".into(),
+            artist: "The Band".into(),
+            release_date: Some("2023-07-24".into()),
+            artwork: None,
+            description: None,
+            license: None,
+            is_free: false,
+            tracks: vec![],
+            url: "https://x/album/great".into(),
+        };
+        let track = Track {
+            number: 7,
+            title: "My: Song".into(),
+            duration_secs: 100.0,
+            stream_url: "https://x/s.mp3".into(),
+            artwork: None,
+            quality: crate::model::Quality::UNKNOWN,
+            description: None,
+            lyrics: None,
+            license: None,
+            is_free: false,
+            has_free_download: false,
+            title_link: None,
+            is_available: true,
+            album_title: Some("Great: Album".into()),
+            artist: Some("The Band".into()),
+            extra: Default::default(),
+        };
+
+        let dir = p.album_dir(&album);
+        assert!(dir.ends_with("2023-07-24 The Band Great_ Album"));
+
+        let target = p.target_path(&track, &album, &dir);
+        assert_eq!(
+            target.file_name().unwrap().to_string_lossy(),
+            "07 - The Band - My_ Song.mp3"
+        );
+
+        let free_dest = p.free_track_dest(&track, &album, &dir);
+        assert_eq!(
+            free_dest.file_name().unwrap().to_string_lossy(),
+            "07 - The Band - My_ Song.bin"
+        );
+    }
+
+    #[test]
+    fn pattern_fallbacks_when_fields_missing() {
+        let p = test_pipeline("%date-YYYYMMDD% %album artist% %album%\\%tracknumber% - %title%");
+        let album = Album {
+            title: "".into(),
+            artist: "".into(),
+            release_date: None,
+            artwork: None,
+            description: None,
+            license: None,
+            is_free: false,
+            tracks: vec![],
+            url: "https://x/track/t".into(),
+        };
+        let track = Track {
+            number: 0,
+            title: "Only Title".into(),
+            duration_secs: 10.0,
+            stream_url: "https://x/s.mp3".into(),
+            artwork: None,
+            quality: crate::model::Quality::UNKNOWN,
+            description: None,
+            lyrics: None,
+            license: None,
+            is_free: false,
+            has_free_download: false,
+            title_link: None,
+            is_available: true,
+            album_title: None,
+            artist: None,
+            extra: Default::default(),
+        };
+        let ctx = p.build_context(&track, &album);
+        assert_eq!(ctx.fields.get("artist").unwrap(), "Only Title");
+        assert_eq!(ctx.fields.get("album artist").unwrap(), "Only Title");
+        assert_eq!(ctx.fields.get("album").unwrap(), "Only Title");
+        assert_eq!(ctx.fields.get("tracknumber").unwrap(), "01");
+
+        let target = p.target_path(&track, &album, Path::new("/out"));
+        assert_eq!(
+            target.file_name().unwrap().to_string_lossy(),
+            "01 - Only Title.mp3"
+        );
+    }
+
+    #[test]
+    fn sanitize_components_splits_both_separators() {
+        let joined = sanitize_path_components("a:b\\c/d?e");
+        assert_eq!(
+            joined,
+            format!(
+                "a_b{}c{}d_e",
+                std::path::MAIN_SEPARATOR,
+                std::path::MAIN_SEPARATOR
+            )
+        );
     }
 }

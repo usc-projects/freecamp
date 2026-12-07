@@ -150,6 +150,25 @@ pub fn default_client() -> Result<Client> {
     build_client(&ClientOptions::default())
 }
 
+/// Consume an error response and format its status and decoded body snippet.
+///
+/// Bandcamp and Cloudflare often return JSON or HTML error pages with HTTP 4xx/5xx
+/// statuses; including a short snippet in the error message makes diagnosis much easier.
+pub async fn response_error_body(resp: reqwest::Response) -> String {
+    let status = resp.status();
+    match resp.text().await {
+        Ok(body) => {
+            let snippet: String = body.trim().chars().take(500).collect();
+            if snippet.is_empty() {
+                format!("HTTP {status}")
+            } else {
+                format!("HTTP {status}: {snippet}")
+            }
+        }
+        Err(e) => format!("HTTP {status} (body read error: {e})"),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

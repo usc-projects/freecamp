@@ -65,13 +65,16 @@ pub fn unpack_reader<R: Read + Seek>(
     Ok(out)
 }
 
-/// Join `name` under `base`, rejecting path traversal.
+/// Join `name` under `base`, rejecting path traversal and sanitising components.
 fn safe_join(base: &Path, name: &str) -> Option<std::path::PathBuf> {
     let mut p = base.to_path_buf();
     for comp in Path::new(name).components() {
         use std::path::Component;
         match comp {
-            Component::Normal(c) => p.push(c),
+            Component::Normal(c) => {
+                let safe_c = crate::sanitize::sanitize_filename(&c.to_string_lossy());
+                p.push(safe_c);
+            }
             Component::CurDir => {}
             _ => return None, // reject ParentDir, RootDir, Prefix
         }
@@ -89,6 +92,8 @@ mod tests {
         let base = Path::new("/tmp/x");
         assert!(safe_join(base, "../etc/passwd").is_none());
         assert!(safe_join(base, "a/b/c.txt").is_some());
+        let joined = safe_join(base, "a/bad:name?.txt").unwrap();
+        assert!(joined.ends_with("a/bad_name_.txt"));
     }
 
     #[test]
