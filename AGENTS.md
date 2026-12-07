@@ -23,17 +23,20 @@ original-quality artwork, full tagging and foobar2000 patterns.
   worker tasks; the UI thread never blocks. Communicate via channels.
 - **Portable by default.** Never write settings outside the executable directory
   unless the user opted in.
-- **Versioning** follows `MAJOR.MINOR.REVISION.BUILD` (see `docs/concept`).
-  - Version changes only on application code updates (files in `crates/`),
-    never on documentation or other non-code files.
-  - The build process never mutates `VERSION` — build script only reads it.
-  - On any code change: `REVISION`++ and `BUILD`++.
-  - `REVISION` is only a bounded counter (0–99). When it exceeds 99 it
-    resets to 0 and `MINOR`++; `BUILD` continues growing and never resets.
-  - For significant new features it is allowed to reset `REVISION` early:
-    `MINOR`++, `REVISION` = 0, `BUILD` unchanged (for example `0.1.0.35`).
-  - If `MINOR` > 99: reset to 0 and `MAJOR`++.
-  - Update `CHANGELOG.md` and the `VERSION` file with every user-visible change.
+- **Versioning** follows `MAJOR.MINOR.REVISION.BUILD`; the canonical rules
+  are in `docs/concept/versioning.md` and implemented by the tested
+  `bump_code_change()` / `bump_minor_feature()` functions in
+  `crates/core/src/version.rs`. Do not duplicate or reinterpret the algorithm
+  here.
+  - Version changes only for application code changes under `crates/`;
+    documentation-only changes do not bump it.
+  - An ordinary code change increments both `REVISION` and `BUILD`.
+  - A significant user-visible feature increments `MINOR`, resets
+    `REVISION` to 0, and increments `BUILD`.
+  - `BUILD` never resets. The build process only reads `VERSION`.
+  - Keep `VERSION`, the Cargo three-component version, and the README badge
+    synchronized when changing the application version.
+  - Update `CHANGELOG.md` for user-visible changes.
 - **Verify before claiming done.** Run `cargo build`, `cargo test`, `cargo clippy`
   and `cargo fmt --check`. Do not claim tests pass unless they do.
 
