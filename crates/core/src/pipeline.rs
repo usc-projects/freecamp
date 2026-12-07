@@ -677,9 +677,18 @@ impl Pipeline {
                     || head.contains("<!doctype")
                     || head.contains("data-blob")
                 {
-                    if let Ok(item) = crate::bandcamp::download::parse_download_page(&head) {
-                        if let Some((_, real_url)) = item.downloads.first() {
-                            current_url = real_url.clone();
+                    let html = String::from_utf8_lossy(&bytes);
+                    if let Ok(item) = crate::bandcamp::download::parse_download_page(&html) {
+                        let format = crate::bandcamp::download::DownloadFormat::from_name(
+                            &self.opts.settings.free.format,
+                        )
+                        .unwrap_or(crate::bandcamp::download::DownloadFormat::Flac);
+                        let real_url = item
+                            .url_for(format)
+                            .map(|s| s.to_string())
+                            .or_else(|| item.downloads.first().map(|(_, u)| u.clone()));
+                        if let Some(real_url) = real_url {
+                            current_url = real_url;
                             let _ = tokio::fs::remove_file(dest).await;
                             continue;
                         }
