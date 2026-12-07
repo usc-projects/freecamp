@@ -6,6 +6,9 @@ All notable changes to Freecamp are documented here. The format follows
 
 ## [Unreleased]
 
+### Fixed
+- Main GUI layout accounts for egui's horizontal item spacing; expanded-track rows use no extra vertical gap so their content fits the calculated row height.
+
 ### Added
 - Project foundation: Cargo workspace (`core`, `cli`, `gui`), GPL-3.0 license,
   English README, agent and contributing guides.
@@ -36,6 +39,9 @@ All notable changes to Freecamp are documented here. The format follows
 - Windows executables embed `freecamp_logo.ico` via `winresource` (Explorer,
   taskbar and file properties); the SVG is used for the in-app window icon.
 - GUI: draggable links/log splitter with double-click reset; expanded tracks restored.
+- Native Settings/About viewports (separate OS windows with grab), custom
+  30/40/30 main splitters with drag, double-click reset and persisted ratios,
+  full-width expanded track rows via heterogeneous_rows, persisted column widths.
 - GUI: resizable data-sheet columns (egui_extras), clipboard Paste action.
 - GUI data-sheet releases (sort/group/focus/tri-state), modal grab,
   fixed settings/about, text context menus, free HTML fallback.

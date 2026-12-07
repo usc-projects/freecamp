@@ -57,26 +57,29 @@ docs/         # Russian concept + protocol documentation
 
 ## CI / GitHub Actions
 
-Single workflow `.github/workflows/ci.yml` (separate `release.yml` removed). Two jobs:
+GitHub Actions are manual to conserve the monthly minutes budget.
 
-**`check`** (ubuntu-latest):
-- `actions/checkout@v7`
-- `dtolnay/rust-toolchain@v1` (stable, clippy + rustfmt)
-- `actions/cache@v6` (cargo registry + target via `Swatinem/rust-cache@v2`)
-- `cargo fmt --all --check`
-- `cargo clippy --all-targets -- -D warnings`
-- `cargo test --workspace --locked`
+- `.github/workflows/ci.yml` — **Windows x64 validation**: formatting,
+  Clippy, workspace tests, Windows x64 release build and ZIP artifact.
+- `.github/workflows/release.yml` — **Full release build**: checks run once
+  on Windows, then native packages are built for Linux x64, Windows x64/ARM64,
+  and macOS x64/ARM64.
 
-**`build`** (matrix: ubuntu-latest, windows-latest, macos-latest; `needs: check`):
-- Same checkout / toolchain / cache steps
-- `cargo build --release --workspace --locked` (Linux and non-Linux variants)
-- Package: `freecamp-${{ runner.os }}-${{ runner.arch }}.tar.gz` / `.zip`
-- `actions/upload-artifact@v7` with `retention-days: 14`
+Both workflows use only `workflow_dispatch`; neither runs on `push` or
+`pull_request`. Start Windows validation only when a hosted check is needed;
+run the full matrix only when preparing a release. Artifacts are retained for
+14 days.
 
-Triggers: `push` (any branch/tag), `pull_request`, `workflow_dispatch`.
+Local verification:
+
+```powershell
+cargo fmt --all --check
+cargo clippy --all-targets -- -D warnings
+cargo test --workspace --locked
+cargo build --release --workspace --locked
+```
+
 Permissions: `contents: read`.
-
-Local verification must match CI: `cargo fmt --all --check`, `cargo clippy --all-targets -- -D warnings`, `cargo test --workspace --locked`.
 
 ## Agent-facing CLI
 
