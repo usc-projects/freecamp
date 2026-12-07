@@ -63,13 +63,30 @@ surface, then localisation and release automation. See [`CHANGELOG.md`](CHANGELO
 
 ## Installation
 
-Prebuilt binaries for Windows, Linux and macOS will be published on the
-[releases page](#). From source (requires a recent Rust toolchain):
+Prebuilt builds are produced by GitHub Actions for these native targets:
+
+| Platform | CPU architecture | Package |
+|---|---|---|
+| Linux | x86_64 | `freecamp-linux-x64.tar.gz` |
+| Windows | x86_64 | `freecamp-windows-x64.zip` |
+| Windows | ARM64 | `freecamp-windows-arm64.zip` |
+| macOS | Intel x86_64 | `freecamp-macos-x64.tar.gz` |
+| macOS | Apple Silicon ARM64 | `freecamp-macos-arm64.tar.gz` |
+
+Each package is published as-is by CI; it is not wrapped in a second archive.
+
+### Linux compatibility
+
+The prebuilt Linux x86_64 binaries are compiled inside Ubuntu 22.04, using glibc 2.35 as the compatibility baseline. The CI checks the maximum glibc symbol version required by both executables.
+
+These are glibc-based binaries. Alpine Linux and other musl-based systems are not covered by this package; they need a musl-specific build or a build from source. The GUI also needs the normal desktop runtime libraries for X11/Wayland and OpenGL. The CLI does not require the GUI desktop stack.
+
+From source (requires a recent Rust toolchain):
 
 ```sh
 git clone https://github.com/<your-account>/freecamp.git
 cd freecamp
-cargo build --release
+cargo build --release --workspace
 # binaries: target/release/freecamp (CLI), target/release/freecamp-gui (GUI)
 ```
 

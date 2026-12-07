@@ -10,11 +10,13 @@ permissions:
 
 jobs:
   check:
-    runs-on: ubuntu-latest
+    name: fmt / clippy / test
+    runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v7
       - uses: dtolnay/rust-toolchain@v1
         with:
+          toolchain: stable
           components: clippy, rustfmt
       - uses: actions/cache@v6
         with:
@@ -27,35 +29,185 @@ jobs:
       - run: cargo clippy --all-targets -- -D warnings
       - run: cargo test --workspace --locked
 
-  build:
+  build-linux:
+    name: release build (linux-x64, glibc 2.35 baseline)
     needs: check
-    runs-on: ${{ matrix.os }}
-    strategy:
-      fail-fast: false
-      matrix:
-        os: [ubuntu-latest, windows-latest, macos-latest]
+    runs-on: ubuntu-24.04
+    # Compile inside Jammy so the binary does not require the newer glibc
+    # shipped by the hosted runner image.
+    container:
+      image: ubuntu:22.04
     steps:
+      - name: Install Linux build prerequisites
+        shell: bash
+        run: |
+          apt-get update
+          DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
+            ca-certificates curl git build-essential pkg-config binutils \
+            libx11-dev libx11-xcb-dev libxcb1-dev libxcb-render0-dev \
+            libxcb-render-util0-dev libxcb-shape0-dev libxcb-xfixes0-dev \
+            libxcb-xkb-dev libxcb-randr0-dev libxcb-xinerama0-dev \
+            libxcb-icccm4-dev libxcb-keysyms1-dev libxcb-image0-dev \
+            libxcb-shm0-dev libxcb-util-dev libxcb-cursor-dev \
+            libxkbcommon-dev libxkbcommon-x11-dev libwayland-dev \
+            libxrandr-dev libxi-dev libxcursor-dev libxinerama-dev \
+            libgl1-mesa-dev libegl1-mesa-dev libdbus-1-dev
+
       - uses: actions/checkout@v7
-      - uses: dtolnay/rust-toolchain@v1
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@v1
+        with:
+          toolchain: stable
       - uses: actions/cache@v6
         with:
           path: |
             ~/.cargo/registry
             ~/.cargo/git
-            target
-          key: ${{ runner.os }}-cargo-${{ hashFiles('**/Cargo.lock') }}
-      - run: cargo build --release --workspace --locked
-      - name: Package
+          key: linux-jammy-cargo-registry-${{ hashFiles('**/Cargo.lock') }}
+          restore-keys: |
+            linux-jammy-cargo-registry-
+
+      - name: Cache cargo target
+        uses: Swatinem/rust-cache@v2
+
+      - name: Verify Linux target and glibc baseline
         shell: bash
         run: |
+          rustc -vV | grep -Fx "host: x86_64-unknown-linux-gnu"
+          getconf GNU_LIBC_VERSION | grep -Fx "glibc 2.35"
+
+      - name: Build release binaries
+        run: cargo build --release --workspace --locked
+        env:
+          CARGO_NET_RETRY: "10"
+          RUSTFLAGS: "-C link-arg=-Wl,--no-keep-memory"
+
+      - name: Verify maximum required glibc
+        shell: bash
+        run: |
+          for binary in target/release/freecamp target/release/freecamp-gui; do
+            required="$(readelf --version-info "$binary" | grep -oE 'GLIBC_[0-9]+(\.[0-9]+)+' | sed 's/GLIBC_//' | sort -Vu | tail -n 1)"
+            echo "$binary requires at most GLIBC_$required"
+            dpkg --compare-versions "$required" le "2.35"
+          done
+
+      - name: Package Linux binaries
+        run: |
           mkdir -p dist
-          cp target/release/freecamp dist/ || true
-          cp target/release/freecamp-gui dist/ || true
-          cp target/release/freecamp.exe dist/ || true
-          cp target/release/freecamp-gui.exe dist/ || true
-          tar -czf freecamp-${{ runner.os }}-${{ runner.arch }}.tar.gz -C dist .
-      - uses: actions/upload-artifact@v7
+          cp target/release/freecamp dist/
+          cp target/release/freecamp-gui dist/
+          tar -czf freecamp-linux-x64.tar.gz -C dist .
+          tar -tzf freecamp-linux-x64.tar.gz
+
+      - name: Upload Linux package without an outer archive
+        uses: actions/upload-artifact@v7
         with:
-          name: freecamp-${{ runner.os }}-${{ runner.arch }}
-          path: freecamp-*.tar.gz
+          name: freecamp-linux-x64.tar.gz
+          path: freecamp-linux-x64.tar.gz
+          archive: false
+          if-no-files-found: error
+          retention-days: 14
+
+  build-native:
+    name: release build (${{ matrix.platform }}-${{ matrix.arch }})
+    needs: check
+    runs-on: ${{ matrix.runner }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - runner: windows-2025
+            platform: windows
+            arch: x64
+            rust_target: x86_64-pc-windows-msvc
+            file_name: freecamp-windows-x64.zip
+          - runner: windows-11-arm
+            platform: windows
+            arch: arm64
+            rust_target: aarch64-pc-windows-msvc
+            file_name: freecamp-windows-arm64.zip
+          - runner: macos-15-intel
+            platform: macos
+            arch: x64
+            rust_target: x86_64-apple-darwin
+            file_name: freecamp-macos-x64.tar.gz
+          - runner: macos-15
+            platform: macos
+            arch: arm64
+            rust_target: aarch64-apple-darwin
+            file_name: freecamp-macos-arm64.tar.gz
+
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@v1
+        with:
+          toolchain: stable
+
+      - name: Cache cargo registry
+        uses: actions/cache@v6
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+          key: ${{ matrix.runner }}-cargo-registry-${{ hashFiles('**/Cargo.lock') }}
+          restore-keys: |
+            ${{ matrix.runner }}-cargo-registry-
+
+      - name: Cache cargo target
+        uses: Swatinem/rust-cache@v2
+
+      - name: Verify native Rust target
+        shell: bash
+        run: |
+          rustc -vV
+          rustc -vV | grep -Fx "host: ${{ matrix.rust_target }}"
+
+      - name: Verify LLVM Clang for Windows ARM64
+        if: matrix.platform == 'windows' && matrix.arch == 'arm64'
+        shell: pwsh
+        run: |
+          Get-Command clang -ErrorAction Stop
+          clang --version
+
+      - name: Build release binaries (Windows ARM64)
+        if: matrix.platform == 'windows' && matrix.arch == 'arm64'
+        run: cargo build --release --workspace --locked
+        env:
+          CARGO_NET_RETRY: "10"
+          CC: clang
+
+      - name: Build release binaries (other native targets)
+        if: matrix.platform != 'windows' || matrix.arch != 'arm64'
+        run: cargo build --release --workspace --locked
+        env:
+          CARGO_NET_RETRY: "10"
+
+      - name: Package Windows binaries
+        if: matrix.platform == 'windows'
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force dist | Out-Null
+          Copy-Item target/release/freecamp.exe dist/
+          Copy-Item target/release/freecamp-gui.exe dist/
+          Compress-Archive -Path dist/* -DestinationPath "${{ matrix.file_name }}"
+
+      - name: Package macOS binaries
+        if: matrix.platform == 'macos'
+        run: |
+          mkdir -p dist
+          cp target/release/freecamp dist/
+          cp target/release/freecamp-gui dist/
+          tar -czf "${{ matrix.file_name }}" -C dist .
+          tar -tzf "${{ matrix.file_name }}"
+
+      # archive:false preserves the package file exactly as created above.
+      - name: Upload package without an outer archive
+        uses: actions/upload-artifact@v7
+        with:
+          name: ${{ matrix.file_name }}
+          path: ${{ matrix.file_name }}
+          archive: false
+          if-no-files-found: error
           retention-days: 14
