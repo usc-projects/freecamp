@@ -68,6 +68,14 @@ pub struct WindowState {
     pub width: f32,
     pub height: f32,
     pub maximized: bool,
+    /// Left pane fraction of the main window width (default 30%).
+    pub left_ratio: f32,
+    /// Right pane fraction of the main window width (default 30%).
+    pub right_ratio: f32,
+    /// Release-table column widths (date/artist/album), persistent.
+    pub col_date_w: f32,
+    pub col_artist_w: f32,
+    pub col_album_w: f32,
 }
 
 impl Default for WindowState {
@@ -78,6 +86,11 @@ impl Default for WindowState {
             width: 1280.0,
             height: 820.0,
             maximized: false,
+            left_ratio: 0.30,
+            right_ratio: 0.30,
+            col_date_w: 110.0,
+            col_artist_w: 180.0,
+            col_album_w: 320.0,
         }
     }
 }
