@@ -27,10 +27,25 @@ cargo test
 
 1. Open an issue describing the change (or pick an existing one).
 2. Branch, implement, add tests.
-3. Run `cargo fmt`, `cargo clippy`, `cargo test`.
-4. Update `CHANGELOG.md` and the `VERSION` file for user-visible changes
+3. Run the checks locally (PowerShell on Windows is the primary development and test environment):
+
+   ```powershell
+   cargo fmt --all --check
+   cargo clippy --all-targets -- -D warnings
+   cargo test --workspace --locked
+   cargo build --release --workspace --locked
+   ```
+
+4. GitHub Actions are manual to conserve the monthly minutes budget:
+   - **Windows x64 validation** runs formatting, Clippy, tests and a Windows x64
+     release build, then uploads `freecamp-windows-x64.zip`.
+   - **Full release build** runs the checks once, then builds Linux x64,
+     Windows x64/ARM64 and macOS x64/ARM64 packages.
+   - Neither workflow runs automatically on pushes or pull requests. Start
+     them from the repository's **Actions** tab when needed.
+5. Update `CHANGELOG.md` and the `VERSION` file for user-visible changes
    (see versioning in `docs/concept`).
-5. Open a pull request.
+6. Open a pull request.
 
 ## Versioning
 
