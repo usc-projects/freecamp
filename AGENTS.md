@@ -23,17 +23,19 @@ original-quality artwork, full tagging and foobar2000 patterns.
   worker tasks; the UI thread never blocks. Communicate via channels.
 - **Portable by default.** Never write settings outside the executable directory
   unless the user opted in.
-- **Versioning** follows `MAJOR.MINOR.REVISION.BUILD` (see `docs/concept`).
-  - Version changes only on application code updates (files in `crates/`),
-    never on documentation or other non-code files.
-  - The build process never mutates `VERSION` — build script only reads it.
-  - On any code change: `REVISION`++ and `BUILD`++.
-  - `REVISION` is only a bounded counter (0–99). When it exceeds 99 it
-    resets to 0 and `MINOR`++; `BUILD` continues growing and never resets.
-  - For significant new features it is allowed to reset `REVISION` early:
-    `MINOR`++, `REVISION` = 0, `BUILD` unchanged (for example `0.1.0.35`).
-  - If `MINOR` > 99: reset to 0 and `MAJOR`++.
-  - Update `CHANGELOG.md` and the `VERSION` file with every user-visible change.
+- **Versioning** follows `MAJOR.MINOR.REVISION.BUILD`.
+  - The only canonical rules are `docs/concept/versioning.md` and the tested
+    `bump_code_change()` / `bump_minor_feature()` in
+    `crates/core/src/version.rs`. Do not restate, reinterpret, or "improve"
+    them in this file or anywhere else.
+  - Version changes only with application code (files in `crates/`);
+    documentation-only changes never bump the version. The build script
+    only reads `VERSION`; it never mutates it.
+  - On ordinary code changes `REVISION` and `BUILD` always move together.
+    If a mistaken bump diverges them, correct the current `VERSION` once
+    before release; do not carry the divergence forward.
+  - In a code-change commit, keep `VERSION`, the first three components in
+    `Cargo.toml`, and the README version badge in sync.
 - **Verify before claiming done.** Run `cargo build`, `cargo test`, `cargo clippy`
   and `cargo fmt --check`. Do not claim tests pass unless they do.
 
@@ -52,7 +54,8 @@ docs/         # Russian concept + protocol documentation
 2. Make the smallest coherent change.
 3. Add/adjust unit tests near the code.
 4. Run the checks above.
-5. Update `CHANGELOG.md` and `VERSION` if user-visible.
+5. Update `CHANGELOG.md` if user-visible; bump the version only for code
+   changes, per the canonical rules above.
 6. Report what changed and what was verified.
 
 ## CI / GitHub Actions

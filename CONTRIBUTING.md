@@ -34,13 +34,10 @@ cargo test
 
 ## Versioning
 
-Freecamp versions as `MAJOR.MINOR.REVISION.BUILD`:
-
-- `REVISION` — ordinary changes, 0–99, carries into `MINOR`.
-- `MINOR` — significant features; resets `REVISION` to 0; 0–99, carries into
-  `MAJOR`.
-- `MAJOR` — only when `MINOR` would overflow past 99.
-- `BUILD` — ever-increasing build counter.
+Freecamp versions as `MAJOR.MINOR.REVISION.BUILD`. The canonical rules —
+including when each component increments and the carry behaviour — live in
+`docs/concept/versioning.md` and `crates/core/src/version.rs`; do not
+duplicate them here. Documentation-only changes do not bump the version.
 
 ## License
 
