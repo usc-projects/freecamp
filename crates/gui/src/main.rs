@@ -131,6 +131,7 @@ struct FreecampApp {
     cover_loading: bool,
     cover_requested: Option<u64>,
     cover_enabled: bool,
+    maximized_applied: bool,
 
     dark: bool,
     show_settings: bool,
@@ -192,6 +193,7 @@ impl FreecampApp {
             cover_loading: false,
             cover_requested: None,
             cover_enabled: true,
+            maximized_applied: false,
             dark,
             show_settings: false,
             settings_tab: SettingsTab::Appearance,
@@ -1018,6 +1020,14 @@ fn is_system_light() -> bool {
 impl eframe::App for FreecampApp {
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
         self.drain_events();
+        if self.cover_requested.is_none() {
+            if let Some(id) = self.albums.iter().find_map(|a| a.art_id) {
+                self.cover_requested = Some(id);
+                self.cover_art_id = Some(id);
+                self.cover_loading = true;
+                self.worker.send(Command::Cover { art_id: id });
+            }
+        }
 
         let viewport = ctx.input(|i| i.viewport().clone());
         let maximized = viewport.maximized.unwrap_or(false);
@@ -1030,6 +1040,12 @@ impl eframe::App for FreecampApp {
             }
         }
         self.settings.window.maximized = maximized;
+        if maximized && !self.maximized_applied {
+            ctx.send_viewport_cmd(egui::ViewportCommand::Maximized(true));
+            self.maximized_applied = true;
+        } else if !maximized {
+            self.maximized_applied = false;
+        }
 
         ctx.style_mut(|s| {
             s.spacing.item_spacing = egui::vec2(10.0, 10.0);
@@ -1089,9 +1105,12 @@ impl eframe::App for FreecampApp {
             visuals.widgets.hovered.fg_stroke.color = c;
             visuals.widgets.active.fg_stroke.color = c;
         }
-        visuals.widgets.inactive.bg_stroke.color = Color32::from_rgb(90, 90, 90);
-        visuals.widgets.hovered.bg_stroke.color = Color32::from_rgb(140, 140, 140);
-        visuals.widgets.active.bg_stroke.color = Color32::from_rgb(180, 180, 180);
+        visuals.widgets.inactive.bg_stroke.width = 1.0;
+        visuals.widgets.hovered.bg_stroke.width = 1.0;
+        visuals.widgets.active.bg_stroke.width = 1.0;
+        visuals.widgets.inactive.bg_stroke.color = Color32::from_rgb(110, 110, 110);
+        visuals.widgets.hovered.bg_stroke.color = Color32::from_rgb(150, 150, 150);
+        visuals.widgets.active.bg_stroke.color = Color32::from_rgb(190, 190, 190);
         if let Some(c) = palette.accent {
             let c = theme_color(c);
             visuals.hyperlink_color = c;
@@ -1120,7 +1139,7 @@ impl eframe::App for FreecampApp {
                 ui.label(self.translator.t("label.path"));
                 ui.add(
                     egui::TextEdit::singleline(&mut self.settings.download_path)
-                        .desired_width(200.0),
+                        .desired_width((ui.available_width() - 430.0).max(180.0)),
                 );
                 if ui.button("Browse").clicked() {
                     if let Some(p) = rfd::FileDialog::new().pick_folder() {
@@ -1129,7 +1148,7 @@ impl eframe::App for FreecampApp {
                 }
                 ui.label(self.translator.t("label.pattern"));
                 ui.add(
-                    egui::TextEdit::singleline(&mut self.settings.pattern).desired_width(240.0),
+                    egui::TextEdit::singleline(&mut self.settings.pattern).desired_width(260.0),
                 )
                 .on_hover_text(
                     "Tags: %artist%, %album artist%, %album%, %title%, %tracknumber%, %date%\nDate: %date-YYYYMMDD%, %date-YYMMDD%, %date-YMD%, %date-YYYY.MM.DD%",
@@ -1223,12 +1242,17 @@ impl eframe::App for FreecampApp {
                     });
                 });
                 ui.add_space(6.0);
-                ui.add(
-                    egui::TextEdit::multiline(&mut self.link_input)
-                        .desired_rows(4)
-                        .desired_width(f32::INFINITY)
-                        .hint_text("https://artist.bandcamp.com/album/..."),
-                );
+                egui::ScrollArea::vertical()
+                    .max_height(150.0)
+                    .show(ui, |ui| {
+                        ui.add(
+                            egui::TextEdit::multiline(&mut self.link_input)
+                                .desired_rows(6)
+                                .desired_width(f32::INFINITY)
+                                .clip_text(true)
+                                .hint_text("https://artist.bandcamp.com/album/..."),
+                        );
+                    });
                 if !self.urls.is_empty() {
                     ui.label(
                         RichText::new(format!("{} link(s) ready", self.urls.len()))
@@ -1237,24 +1261,32 @@ impl eframe::App for FreecampApp {
                     );
                 }
                 ui.separator();
-                ui.horizontal(|ui| {
-                    ui.label(RichText::new("").small());
-                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                        ui.checkbox(&mut self.selected_log_autoscroll, "auto");
-                    });
-                });
-                egui::ScrollArea::vertical()
-                    .stick_to_bottom(self.selected_log_autoscroll)
-                    .show(ui, |ui| {
-                        for (lvl, msg) in &self.log {
-                            let c = match lvl {
-                                LogLevel::Info => Color32::GRAY,
-                                LogLevel::Warn => Color32::from_rgb(210, 160, 40),
-                                LogLevel::Error => Color32::from_rgb(220, 80, 80),
-                            };
-                            ui.label(RichText::new(msg).monospace().size(11.0).color(c));
+                egui::Frame::group(ui.style()).show(ui, |ui| {
+                    let log_response = ui.interact(
+                        ui.available_rect_before_wrap(),
+                        egui::Id::new("log_area"),
+                        Sense::click(),
+                    );
+                    log_response.context_menu(|ui| {
+                        ui.checkbox(&mut self.selected_log_autoscroll, "Auto-scroll");
+                        if ui.button("Clear").clicked() {
+                            self.log.clear();
+                            ui.close_menu();
                         }
                     });
+                    egui::ScrollArea::vertical()
+                        .stick_to_bottom(self.selected_log_autoscroll)
+                        .show(ui, |ui| {
+                            for (lvl, msg) in &self.log {
+                                let c = match lvl {
+                                    LogLevel::Info => Color32::GRAY,
+                                    LogLevel::Warn => Color32::from_rgb(210, 160, 40),
+                                    LogLevel::Error => Color32::from_rgb(220, 80, 80),
+                                };
+                                ui.label(RichText::new(msg).monospace().size(11.0).color(c));
+                            }
+                        });
+                });
             });
 
         // Centre: smart release list.
