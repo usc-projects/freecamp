@@ -99,7 +99,7 @@ jobs:
         shell: bash
         run: |
           for binary in target/release/freecamp target/release/freecamp-gui; do
-            required="$(readelf --version-info "$binary" | grep -oE 'GLIBC_[0-9]+(\\.[0-9]+)+' | sed 's/GLIBC_//' | sort -Vu | tail -n 1)"
+            required="$(readelf --version-info "$binary" | grep -oE 'GLIBC_[0-9]+(\.[0-9]+)+' | sed 's/GLIBC_//' | sort -Vu | tail -n 1)"
             echo "$binary requires at most GLIBC_$required"
             dpkg --compare-versions "$required" le "2.35"
           done
