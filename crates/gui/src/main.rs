@@ -133,6 +133,7 @@ struct FreecampApp {
 
     log: Vec<(LogLevel, String)>,
     selected_log_autoscroll: bool,
+    link_ratio: f32,
 
     // download state
     downloading: bool,
@@ -202,6 +203,7 @@ impl FreecampApp {
             new_field_name: String::new(),
             log: vec![(LogLevel::Info, ready)],
             selected_log_autoscroll: true,
+            link_ratio: 0.25,
             downloading: false,
             progress: Default::default(),
             done_files: Default::default(),
@@ -1274,53 +1276,68 @@ impl eframe::App for FreecampApp {
                         }
                     });
                 });
-                ui.add_space(6.0);
-                egui::ScrollArea::vertical()
-                    .max_height(150.0)
-                    .show(ui, |ui| {
-                        let link_response = ui.add(
-                            egui::TextEdit::multiline(&mut self.link_input)
-                                .desired_rows(6)
-                                .desired_width(f32::INFINITY)
-                                .clip_text(true)
-                                .hint_text("https://artist.bandcamp.com/album/..."),
-                        );
-                        text_context_menu(ui, &link_response, &mut self.link_input);
-                    });
-                if !self.urls.is_empty() {
-                    ui.label(
-                        RichText::new(format!("{} link(s) ready", self.urls.len()))
-                            .small()
-                            .color(Color32::GRAY),
-                    );
-                }
-                ui.separator();
-                egui::Frame::group(ui.style()).show(ui, |ui| {
-                    let log_response = ui.interact(
-                        ui.available_rect_before_wrap(),
-                        egui::Id::new("log_area"),
-                        Sense::click(),
-                    );
-                    log_response.context_menu(|ui| {
-                        ui.checkbox(&mut self.selected_log_autoscroll, "Auto-scroll");
-                        if ui.button("Clear").clicked() {
-                            self.log.clear();
-                            ui.close_menu();
-                        }
-                    });
-                    egui::ScrollArea::vertical()
-                        .stick_to_bottom(self.selected_log_autoscroll)
-                        .show(ui, |ui| {
-                            for (lvl, msg) in &self.log {
-                                let c = match lvl {
-                                    LogLevel::Info => Color32::GRAY,
-                                    LogLevel::Warn => Color32::from_rgb(210, 160, 40),
-                                    LogLevel::Error => Color32::from_rgb(220, 80, 80),
-                                };
-                                ui.label(RichText::new(msg).monospace().size(11.0).color(c));
-                            }
+                let avail = ui.available_height();
+                let link_h = (avail * self.link_ratio).max(80.0);
+                ui.allocate_ui_with_layout(
+                    egui::vec2(ui.available_width(), link_h),
+                    Layout::top_down(Align::Center),
+                    |ui| {
+                        egui::ScrollArea::vertical().show(ui, |ui| {
+                            let link_response = ui.add(
+                                egui::TextEdit::multiline(&mut self.link_input)
+                                    .desired_rows(6)
+                                    .desired_width(f32::INFINITY)
+                                    .clip_text(true)
+                                    .hint_text("https://artist.bandcamp.com/album/..."),
+                            );
+                            text_context_menu(ui, &link_response, &mut self.link_input);
                         });
-                });
+                        if !self.urls.is_empty() {
+                            ui.label(
+                                RichText::new(format!("{} link(s) ready", self.urls.len()))
+                                    .small()
+                                    .color(Color32::GRAY),
+                            );
+                        }
+                    },
+                );
+                let new_ratio = h_splitter(ui, "left_split", self.link_ratio, 0.15);
+                self.link_ratio = new_ratio;
+                let log_h = ui.available_height();
+                ui.allocate_ui_with_layout(
+                    egui::vec2(ui.available_width(), log_h),
+                    Layout::top_down(Align::Center),
+                    |ui| {
+                        egui::Frame::group(ui.style()).show(ui, |ui| {
+                            let log_response = ui.interact(
+                                ui.available_rect_before_wrap(),
+                                egui::Id::new("log_area"),
+                                Sense::click(),
+                            );
+                            log_response.context_menu(|ui| {
+                                ui.checkbox(&mut self.selected_log_autoscroll, "Auto-scroll");
+                                if ui.button("Clear").clicked() {
+                                    self.log.clear();
+                                    ui.close_menu();
+                                }
+                            });
+                            egui::ScrollArea::vertical()
+                                .stick_to_bottom(self.selected_log_autoscroll)
+                                .show(ui, |ui| {
+                                    for (lvl, msg) in &self.log {
+                                        let c = match lvl {
+                                            LogLevel::Info => Color32::GRAY,
+                                            LogLevel::Warn => Color32::from_rgb(210, 160, 40),
+                                            LogLevel::Error => Color32::from_rgb(220, 80, 80),
+                                        };
+                                        ui.label(
+                                            RichText::new(msg).monospace().size(11.0).color(c),
+                                        );
+                                    }
+                                });
+                        });
+                    },
+                );
             });
 
         // Centre: smart release list.
@@ -1431,6 +1448,7 @@ impl FreecampApp {
                 });
                 egui::Frame::group(ui.style()).show(ui, |ui| {
                     ui.label(RichText::new(source).strong());
+                    let downloading = self.downloading;
                     TableBuilder::new(ui)
                         .resizable(true)
                         .striped(true)
@@ -1527,6 +1545,25 @@ impl FreecampApp {
                                                 .clicked()
                                             {
                                                 request_art = Some(id);
+                                            }
+                                        }
+                                        if a.expanded {
+                                            for t in &mut a.tracks {
+                                                ui.horizontal(|ui| {
+                                                    ui.add_enabled(
+                                                        !downloading && t.is_available,
+                                                        egui::Checkbox::without_text(
+                                                            &mut t.selected,
+                                                        ),
+                                                    );
+                                                    ui.label(format!("{}. {}", t.number, t.title));
+                                                    if t.has_free_download {
+                                                        ui.colored_label(_accent, "FREE");
+                                                    }
+                                                    if !t.is_available {
+                                                        ui.colored_label(Color32::RED, "N/A");
+                                                    }
+                                                });
                                             }
                                         }
                                     });
@@ -1901,6 +1938,28 @@ fn text_context_menu(_ui: &mut egui::Ui, response: &egui::Response, field: &mut 
             ui.close_menu();
         }
     });
+}
+
+fn h_splitter(ui: &mut egui::Ui, _id: &str, ratio: f32, min: f32) -> f32 {
+    let available_h = ui.available_height().max(1.0);
+    let (rect, response) =
+        ui.allocate_exact_size(egui::vec2(ui.available_width(), 6.0), Sense::drag());
+    let response = response;
+    let mut new_ratio = ratio;
+    if response.dragged() {
+        let dy = ui.input(|i| i.pointer.delta().y);
+        new_ratio = (ratio + dy / available_h).clamp(min, 1.0 - min);
+    }
+    if response.double_clicked() {
+        new_ratio = 0.25;
+    }
+    let color = if response.hovered() || response.dragged() {
+        Color32::from_rgb(150, 150, 150)
+    } else {
+        Color32::from_rgb(90, 90, 90)
+    };
+    ui.painter().rect_filled(rect, 2.0, color);
+    new_ratio
 }
 
 fn color_row(
