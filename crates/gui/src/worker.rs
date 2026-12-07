@@ -60,6 +60,7 @@ pub enum Event {
         is_free: bool,
         tracks: Vec<TrackRow>,
         art_id: Option<u64>,
+        release_date: String,
     },
     /// A standalone track was discovered.
     TrackDiscovered {
@@ -554,6 +555,7 @@ fn emit_page(page: &AlbumPage, ev_tx: &tokio::sync::mpsc::UnboundedSender<Event>
                 is_free: page.is_free,
                 tracks,
                 art_id: page.art_id,
+                release_date: page.release_date.clone().unwrap_or_default(),
             });
         }
     }

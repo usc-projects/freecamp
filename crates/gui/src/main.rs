@@ -67,9 +67,18 @@ struct AlbumRow {
     url: String,
     is_free: bool,
     art_id: Option<u64>,
+    release_date: String,
+    source: String,
     tracks: Vec<TrackRow>,
     selected: bool,
     expanded: bool,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum SortCol {
+    Date,
+    Artist,
+    Title,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -109,6 +118,10 @@ struct FreecampApp {
     filter: String,
 
     albums: Vec<AlbumRow>,
+    focused_rows: Vec<usize>,
+    focus_anchor: Option<usize>,
+    sort_col: SortCol,
+    sort_asc: bool,
     standalone_tracks: Vec<(TrackRow, String, bool)>,
     collection: Vec<CollectionRow>,
     identity_input: String,
@@ -175,6 +188,10 @@ impl FreecampApp {
             link_input: String::new(),
             filter: String::new(),
             albums: Vec::new(),
+            focused_rows: Vec::new(),
+            focus_anchor: None,
+            sort_col: SortCol::Date,
+            sort_asc: true,
             standalone_tracks: Vec::new(),
             collection: Vec::new(),
             identity_input: freecamp_core::auth::load_identity(&exe_dir).unwrap_or_default(),
@@ -227,6 +244,7 @@ impl FreecampApp {
                     is_free,
                     tracks,
                     art_id,
+                    release_date,
                 } => {
                     self.push_log(
                         LogLevel::Info,
@@ -236,12 +254,14 @@ impl FreecampApp {
                         id,
                         title,
                         artist,
-                        url,
+                        url: url.clone(),
                         is_free,
                         art_id,
                         tracks,
                         selected: false,
                         expanded: false,
+                        release_date,
+                        source: url,
                     });
                 }
                 Event::TrackDiscovered {
@@ -463,8 +483,7 @@ impl FreecampApp {
             .open(&mut open)
             .collapsible(false)
             .resizable(false)
-            .min_size([720.0, 500.0])
-            .max_size([720.0, 500.0])
+            .fixed_size([760.0, 520.0])
             .anchor(egui::Align2::CENTER_CENTER, egui::vec2(0.0, 0.0))
             .show(ctx, |ui| {
                 ui.horizontal(|ui| {
@@ -901,8 +920,7 @@ impl FreecampApp {
             .open(&mut open)
             .collapsible(false)
             .resizable(false)
-            .min_size([360.0, 420.0])
-            .max_size([360.0, 420.0])
+            .fixed_size([360.0, 420.0])
             .anchor(egui::Align2::CENTER_CENTER, egui::vec2(0.0, 0.0))
             .show(ctx, |ui| {
                 ui.vertical_centered(|ui| {
@@ -1054,6 +1072,18 @@ impl eframe::App for FreecampApp {
             s.spacing.interact_size = egui::vec2(12.0, 12.0).max(s.spacing.interact_size);
         });
 
+        if self.show_settings || self.show_about {
+            egui::Area::new("modal_blocker".into())
+                .fixed_pos(egui::pos2(0.0, 0.0))
+                .order(egui::Order::Foreground)
+                .show(ctx, |ui| {
+                    let (rect, _) =
+                        ui.allocate_exact_size(ctx.screen_rect().size(), Sense::click());
+                    ui.painter()
+                        .rect_filled(rect, 0.0, Color32::from_black_alpha(80));
+                });
+        }
+
         // Theme + palette.
         let palette = self.settings.palette.clone();
         let mut visuals = match self.settings.theme {
@@ -1137,20 +1167,22 @@ impl eframe::App for FreecampApp {
             ui.add_space(4.0);
             ui.horizontal(|ui| {
                 ui.label(self.translator.t("label.path"));
-                ui.add(
+                let path_response = ui.add(
                     egui::TextEdit::singleline(&mut self.settings.download_path)
                         .desired_width((ui.available_width() - 430.0).max(180.0)),
                 );
+                text_context_menu(ui, &path_response, &mut self.settings.download_path);
                 if ui.button("Browse").clicked() {
                     if let Some(p) = rfd::FileDialog::new().pick_folder() {
                         self.settings.download_path = p.display().to_string();
                     }
                 }
                 ui.label(self.translator.t("label.pattern"));
-                ui.add(
+                let pattern_response = ui.add(
                     egui::TextEdit::singleline(&mut self.settings.pattern).desired_width(260.0),
-                )
-                .on_hover_text(
+                );
+                text_context_menu(ui, &pattern_response, &mut self.settings.pattern);
+                pattern_response.on_hover_text(
                     "Tags: %artist%, %album artist%, %album%, %title%, %tracknumber%, %date%\nDate: %date-YYYYMMDD%, %date-YYMMDD%, %date-YMD%, %date-YYYY.MM.DD%",
                 );
                 ui.add_space(8.0);
@@ -1198,7 +1230,7 @@ impl eframe::App for FreecampApp {
 
         // Left column: links + Fetch + log.
         egui::SidePanel::left("left")
-            .default_width(ctx.screen_rect().width() * 0.25)
+            .default_width(ctx.screen_rect().width() * 0.30)
             .show(ctx, |ui| {
                 ui.horizontal(|ui| {
                     ui.label(RichText::new("").small());
@@ -1245,13 +1277,14 @@ impl eframe::App for FreecampApp {
                 egui::ScrollArea::vertical()
                     .max_height(150.0)
                     .show(ui, |ui| {
-                        ui.add(
+                        let link_response = ui.add(
                             egui::TextEdit::multiline(&mut self.link_input)
                                 .desired_rows(6)
                                 .desired_width(f32::INFINITY)
                                 .clip_text(true)
                                 .hint_text("https://artist.bandcamp.com/album/..."),
                         );
+                        text_context_menu(ui, &link_response, &mut self.link_input);
                     });
                 if !self.urls.is_empty() {
                     ui.label(
@@ -1299,7 +1332,7 @@ impl eframe::App for FreecampApp {
 
         // Right column: cover + tags.
         egui::SidePanel::right("right")
-            .default_width(ctx.screen_rect().width() * 0.25)
+            .default_width(ctx.screen_rect().width() * 0.30)
             .show(ctx, |ui| {
                 self.cover_ui(ui);
                 ui.separator();
@@ -1320,180 +1353,196 @@ impl FreecampApp {
         &mut self,
         ui: &mut egui::Ui,
         accent: Color32,
-        progress_color: Color32,
-        progress_alt: Color32,
-        gradient: &str,
+        _progress_color: Color32,
+        _progress_alt: Color32,
+        _gradient: &str,
     ) {
+        let mut request_art: Option<u64> = None;
+        let mut sort_col = self.sort_col;
+        let mut sort_asc = self.sort_asc;
         ui.horizontal(|ui| {
-            ui.label(RichText::new("").small());
-            ui.add_space(8.0);
-            ui.add(
+            let all_selected = self.albums.iter().all(|a| a.selected);
+            let mut all_selected_box = all_selected;
+            if ui
+                .add_enabled(
+                    !self.downloading,
+                    egui::Checkbox::without_text(&mut all_selected_box),
+                )
+                .clicked()
+            {
+                for a in &mut self.albums {
+                    a.selected = !all_selected;
+                }
+            }
+            if ui.button(if sort_asc { "↑" } else { "↓" }).clicked() {
+                sort_asc = !sort_asc;
+            }
+            ui.label("Date");
+            if ui.button("Artist").clicked() {
+                sort_col = SortCol::Artist;
+            }
+            if ui.button("Album").clicked() {
+                sort_col = SortCol::Title;
+            }
+            let _filter_response = ui.add(
                 egui::TextEdit::singleline(&mut self.filter)
                     .hint_text(self.translator.t("label.filter"))
                     .desired_width(220.0),
             );
-            if ui.button(self.translator.t("button.clear")).clicked() {
-                self.filter.clear();
-            }
-            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                if ui.button(self.translator.t("button.select_all")).clicked() {
-                    for a in &mut self.albums {
-                        a.selected = true;
-                    }
-                    for (_, _, s) in &mut self.standalone_tracks {
-                        *s = true;
-                    }
-                }
-                if ui.button(self.translator.t("button.select_none")).clicked() {
-                    for a in &mut self.albums {
-                        a.selected = false;
-                    }
-                    for (_, _, s) in &mut self.standalone_tracks {
-                        *s = false;
-                    }
-                }
-            });
+            text_context_menu(ui, &_filter_response, &mut self.filter);
         });
+        self.sort_col = sort_col;
+        self.sort_asc = sort_asc;
         ui.separator();
-
-        if !self.collection.is_empty() {
-            ui.horizontal(|ui| {
-                ui.label(RichText::new(self.translator.t("label.collection")).strong());
-                ui.label(RichText::new(format!("({})", self.collection.len())).small());
-                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                    if ui
-                        .add_enabled(
-                            !self.downloading,
-                            egui::Button::new(self.translator.t("button.download_selected")),
-                        )
-                        .clicked()
-                    {
-                        self.start_collection_download();
-                    }
-                });
-            });
-            for c in &mut self.collection {
-                ui.horizontal(|ui| {
-                    ui.add_enabled(
-                        !self.downloading && c.download_url.is_some(),
-                        egui::Checkbox::without_text(&mut c.selected),
-                    );
-                    ui.label(RichText::new(&c.title).strong());
-                    ui.label(RichText::new(&c.item_type).small().color(Color32::GRAY));
-                    if c.download_url.is_none() {
-                        ui.colored_label(Color32::GRAY, "no download link");
-                    }
-                });
-            }
-            ui.separator();
-        }
 
         let filter = self.filter.to_lowercase();
         let matches = |s: &str| filter.is_empty() || s.to_lowercase().contains(&filter);
+        let mut groups: Vec<(String, Vec<usize>)> = Vec::new();
+        for (i, a) in self.albums.iter().enumerate() {
+            if !matches(&a.title)
+                && !matches(&a.artist)
+                && !a.tracks.iter().any(|t| matches(&t.title))
+            {
+                continue;
+            }
+            if let Some((_, v)) = groups.iter_mut().find(|(s, _)| s == &a.source) {
+                v.push(i);
+            } else {
+                groups.push((a.source.clone(), vec![i]));
+            }
+        }
 
         egui::ScrollArea::vertical().show(ui, |ui| {
-            let mut request_art: Option<u64> = None;
-            let album_frac: std::collections::HashMap<u64, f32> = self
-                .albums
-                .iter()
-                .map(|a| (a.id, self.progress_for_album(a).unwrap_or(0.0)))
-                .collect();
-
-            for a in &mut self.albums {
-                let album_match = matches(&a.title) || matches(&a.artist);
-                let track_match = a.tracks.iter().any(|t| matches(&t.title));
-                if !album_match && !track_match {
-                    continue;
-                }
-                let row_selected = a.selected;
-                let has_own_cover = a.tracks.iter().any(|t| t.has_own_cover);
-                ui.horizontal(|ui| {
-                    ui.add_enabled(
-                        !self.downloading,
-                        egui::Checkbox::without_text(&mut a.selected),
-                    );
-                    let exp = if a.expanded {
-                        Icon::ChevronDown
-                    } else {
-                        Icon::ChevronRight
+            for (source, mut indices) in groups {
+                indices.sort_by(|a, b| {
+                    let av = &self.albums[*a];
+                    let bv = &self.albums[*b];
+                    let ord = match self.sort_col {
+                        SortCol::Date => av.release_date.cmp(&bv.release_date),
+                        SortCol::Artist => av.artist.cmp(&bv.artist),
+                        SortCol::Title => av.title.cmp(&bv.title),
                     };
-                    if !self.downloading && icon_button(ui, &mut self.icons, exp, 14.0).clicked() {
-                        a.expanded = !a.expanded;
+                    if self.sort_asc {
+                        ord
+                    } else {
+                        ord.reverse()
                     }
-                    ui.label(RichText::new(&a.title).strong());
-                    if a.is_free {
-                        ui.colored_label(accent, "FREE");
-                    }
-                    if has_own_cover {
-                        icon_image(ui, &mut self.icons, Icon::Image, 12.0);
-                    }
-                    if a.is_free {
-                        icon_image(ui, &mut self.icons, Icon::Star, 12.0);
-                    }
-                    if a.tracks.iter().any(|t| t.title == "Hidden Track") {
-                        icon_image(ui, &mut self.icons, Icon::EyeOff, 12.0);
-                    }
-                    if !self.downloading
-                        && icon_button(ui, &mut self.icons, Icon::Image, 16.0).clicked()
-                    {
-                        if let Some(id) = a.art_id {
-                            request_art = Some(id);
-                        }
-                    }
-                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                        if self.downloading {
-                            let f = album_frac.get(&a.id).copied().unwrap_or(0.0);
-                            if f > 0.0 {
-                                progress_bar(ui, f, progress_color, progress_alt, gradient);
-                            }
-                        }
-                    });
-                    let _ = row_selected;
                 });
-                if a.expanded {
-                    for t in &mut a.tracks {
-                        if !album_match && !matches(&t.title) {
-                            continue;
-                        }
-                        ui.horizontal(|ui| {
-                            ui.add_space(18.0);
-                            ui.add_enabled(
-                                !self.downloading && t.is_available,
-                                egui::Checkbox::without_text(&mut t.selected),
-                            );
-                            ui.label(format!("{}. {}", t.number, t.title));
-                            if t.has_free_download {
-                                ui.colored_label(accent, "FREE");
-                            }
-                            if t.has_own_cover {
-                                icon_image(ui, &mut self.icons, Icon::Image, 12.0);
-                            }
-                            if !t.is_available {
-                                ui.colored_label(Color32::RED, "N/A");
+                egui::Frame::group(ui.style()).show(ui, |ui| {
+                    ui.label(RichText::new(source).strong());
+                    egui::Grid::new("releases_grid")
+                        .num_columns(5)
+                        .striped(true)
+                        .show(ui, |ui| {
+                            for i in indices {
+                                let a = &mut self.albums[i];
+                                let partial = a.tracks.iter().any(|t| t.selected)
+                                    && !a.tracks.iter().all(|t| t.selected);
+                                ui.horizontal(|ui| {
+                                    if partial {
+                                        if ui.button("−").clicked() {
+                                            a.selected = true;
+                                        }
+                                    } else {
+                                        ui.add_enabled(
+                                            !self.downloading,
+                                            egui::Checkbox::without_text(&mut a.selected),
+                                        );
+                                    }
+                                });
+                                ui.label(if a.release_date.is_empty() {
+                                    "00 Mon 0000"
+                                } else {
+                                    &a.release_date
+                                });
+                                ui.label(&a.artist);
+                                let title_resp = ui.add(
+                                    egui::Label::new(RichText::new(&a.title).strong())
+                                        .sense(Sense::click()),
+                                );
+                                if title_resp.clicked() {
+                                    let mods = ui.input(|i| i.modifiers);
+                                    if mods.shift {
+                                        let anchor = self.focus_anchor.unwrap_or(i);
+                                        let (lo, hi) = if anchor <= i {
+                                            (anchor, i)
+                                        } else {
+                                            (i, anchor)
+                                        };
+                                        self.focused_rows = (lo..=hi).collect();
+                                    } else if mods.ctrl {
+                                        if let Some(p) =
+                                            self.focused_rows.iter().position(|x| *x == i)
+                                        {
+                                            self.focused_rows.remove(p);
+                                        } else {
+                                            self.focused_rows.push(i);
+                                        }
+                                    } else {
+                                        self.focused_rows = vec![i];
+                                    }
+                                    self.focus_anchor = Some(i);
+                                }
+                                if self.focused_rows.contains(&i) {
+                                    title_resp.highlight();
+                                }
+                                ui.horizontal(|ui| {
+                                    if a.tracks.iter().any(|t| t.title == "Hidden Track") {
+                                        icon_image(ui, &mut self.icons, Icon::EyeOff, 12.0);
+                                    }
+                                    if a.is_free {
+                                        icon_image(ui, &mut self.icons, Icon::Star, 12.0);
+                                    }
+                                    let exp = if a.expanded {
+                                        Icon::ChevronDown
+                                    } else {
+                                        Icon::ChevronRight
+                                    };
+                                    if icon_button(ui, &mut self.icons, exp, 14.0).clicked() {
+                                        a.expanded = !a.expanded;
+                                    }
+                                    if icon_button(ui, &mut self.icons, Icon::Globe, 14.0).clicked()
+                                    {
+                                        ui.ctx().open_url(egui::OpenUrl::new_tab(a.url.clone()));
+                                    }
+                                    if let Some(id) = a.art_id {
+                                        if icon_button(ui, &mut self.icons, Icon::Image, 14.0)
+                                            .clicked()
+                                        {
+                                            request_art = Some(id);
+                                        }
+                                    }
+                                });
+                                if a.expanded {
+                                    for t in &mut a.tracks {
+                                        ui.label("");
+                                        ui.label("");
+                                        ui.label("");
+                                        ui.horizontal(|ui| {
+                                            ui.add_enabled(
+                                                !self.downloading && t.is_available,
+                                                egui::Checkbox::without_text(&mut t.selected),
+                                            );
+                                            ui.label(format!("{}. {}", t.number, t.title));
+                                            if t.has_free_download {
+                                                ui.colored_label(accent, "FREE");
+                                            }
+                                            if !t.is_available {
+                                                ui.colored_label(Color32::RED, "N/A");
+                                            }
+                                        });
+                                        ui.label("");
+                                    }
+                                }
                             }
                         });
-                    }
-                }
-            }
-
-            for (t, url, sel) in &mut self.standalone_tracks {
-                if !matches(&t.title) {
-                    continue;
-                }
-                ui.horizontal(|ui| {
-                    ui.add_enabled(!self.downloading, egui::Checkbox::without_text(sel));
-                    ui.label(RichText::new(&t.title).strong());
-                    if t.is_free {
-                        ui.colored_label(accent, "FREE");
-                    }
-                    let _ = url;
                 });
-            }
-
-            if let Some(id) = request_art {
-                self.request_cover(id, ui.ctx());
+                ui.add_space(4.0);
             }
         });
+        if let Some(id) = request_art {
+            self.request_cover(id, ui.ctx());
+        }
     }
 
     fn progress_for_album(&self, a: &AlbumRow) -> Option<f32> {
@@ -1613,7 +1662,7 @@ impl FreecampApp {
             });
         });
         ui.add_space(4.0);
-        let multi = self.albums.iter().filter(|a| a.selected).count() > 1;
+        let multi = self.focused_rows.len() > 1;
         let mut commit: Option<usize> = None;
         let mut cancel = false;
         for i in 0..self.metadata.len() {
@@ -1829,6 +1878,24 @@ fn icon_image(
             .fit_to_exact_size(egui::vec2(size, size))
             .sense(Sense::hover()),
     )
+}
+
+fn text_context_menu(_ui: &mut egui::Ui, response: &egui::Response, field: &mut String) {
+    response.context_menu(|ui| {
+        if ui.button("Copy").clicked() {
+            ui.ctx().copy_text(field.clone());
+            ui.close_menu();
+        }
+        if ui.button("Cut").clicked() {
+            ui.ctx().copy_text(field.clone());
+            field.clear();
+            ui.close_menu();
+        }
+        if ui.button("Clear").clicked() {
+            field.clear();
+            ui.close_menu();
+        }
+    });
 }
 
 fn color_row(
