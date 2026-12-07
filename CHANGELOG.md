@@ -35,6 +35,8 @@ All notable changes to Freecamp are documented here. The format follows
   Settings.
 - Windows executables embed `freecamp_logo.ico` via `winresource` (Explorer,
   taskbar and file properties); the SVG is used for the in-app window icon.
+- GUI: restore maximized, 1px borders, scrollable links, framed log with
+  context menu, full-width bottom bar, auto cover request.
 - Hidden tracks: numbering gaps insert non-selectable Hidden Track / Hidden Artist
   placeholders and an eye-off album icon; Windows exe FileVersion metadata set.
 - Revert track numbering to `track_num` (hidden bonus tracks are real);
