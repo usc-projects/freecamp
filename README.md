@@ -7,7 +7,7 @@
 **A fast, compact, cross-platform Bandcamp downloader written in pure Rust.**
 
 [![License: GPL v3](https://img.shields.io/badge/License-GPLv3-blue.svg)](LICENSE)
-![Version](https://img.shields.io/badge/version-0.0.41.41-green.svg)
+![Version](https://img.shields.io/badge/version-0.1.0.42-green.svg)
 [![Platform](https://img.shields.io/badge/platform-Windows%20%7C%20Linux%20%7C%20macOS-lightgrey.svg)](#)
 
 Freecamp downloads albums, tracks and purchased collection items from Bandcamp —
@@ -52,8 +52,7 @@ a scriptable CLI for agents and automation.
   local TLS-intercepting proxy, a disposable browser profile with temporary CA
   trust, and the installed browser. No extension, WebDriver/Selenium, browser
   account, or permanent profile change is required; the proxy, profile, CA and
-  browser process are created and cleaned up automatically. The local MITM
-  interception concept was suggested by Gemini.
+  browser process are created and cleaned up automatically.
 
 ## Status
 
@@ -63,18 +62,15 @@ surface, then localisation and release automation. See [`CHANGELOG.md`](CHANGELO
 
 ## Installation
 
-Prebuilt packages are generated on demand by GitHub Actions for these native targets. During development, the Windows x64 validation workflow is started manually. The full five-target matrix is started manually when preparing a release; pushes and pull requests do not start Actions jobs:
-
-| Platform | CPU architecture | Package |
-|---|---|---|
-| Linux | x86_64 | `freecamp-linux-x64.tar.gz` |
-| Windows | x86_64 | `freecamp-windows-x64.zip` |
-| Windows | ARM64 | `freecamp-windows-arm64.zip` |
-| macOS | Intel x86_64 | `freecamp-macos-x64.tar.gz` |
-| macOS | Apple Silicon ARM64 | `freecamp-macos-arm64.tar.gz` |
-
-Each package is uploaded as a single Actions artifact without an additional wrapper archive. Artifacts are retained for 14 days; attach the downloaded packages to a GitHub Release when you need permanent distribution.
-
+Prebuilt packages are generated on demand for these native targets:
+<pre>
+| Platform | CPU architecture    | Package                       |
+| Linux    | x86_64              | `freecamp-linux-x64.tar.gz`   |
+| Windows  | x86_64              | `freecamp-windows-x64.zip`    |
+| Windows  | ARM64               | `freecamp-windows-arm64.zip`  |
+| macOS    | Intel x86_64        | `freecamp-macos-x64.tar.gz`   |
+| macOS    | Apple Silicon ARM64 | `freecamp-macos-arm64.tar.gz` |
+</pre>
 ### Linux compatibility
 
 The prebuilt Linux x86_64 binaries are compiled inside Ubuntu 22.04, using glibc 2.35 as the compatibility baseline. The CI checks the maximum glibc symbol version required by both executables.
@@ -122,9 +118,10 @@ or later**. See [`LICENSE`](LICENSE).
 
 ## Authors
 
-- **Concept** — Peter Sølvert.
-- **Code** — Baidu ERNIE-5.5-Flash.
-- **Original CAPTCHA-session idea; local TLS MITM interception** — suggested by Gemini.
+- **Concept and management** — Peter Sølvert.
+- **Initial architecture coding** — Baidu ERNIE-5.5-Flash.
+- **Comprehensive GUI overhaul** — Particle-1 (Particle AI).
+- **Original idea of MITM-proxy CAPTCHA-session interception** — Google Gemini.
 
 ## Icons
 
