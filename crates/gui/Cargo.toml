@@ -22,7 +22,6 @@ usvg.workspace = true
 resvg.workspace = true
 ico.workspace = true
 egui.workspace = true
-egui_extras.workspace = true
 arboard.workspace = true
 rfd.workspace = true
 tokio.workspace = true

@@ -57,6 +57,7 @@ docs/         # Russian concept + protocol documentation
 4. Run the checks above.
 5. Update `CHANGELOG.md` and `VERSION` if user-visible.
 6. Report what changed and what was verified.
+7. Mention yourself as a contributor in appropriate section of `README.md` and program information.
 
 ## CI / GitHub Actions
 

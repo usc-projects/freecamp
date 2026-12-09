@@ -6,8 +6,32 @@ All notable changes to Freecamp are documented here. The format follows
 
 ## [Unreleased]
 
+### Changed
+- Comprehensive main-window overhaul: thin theme-aware pane/column splitters
+  with 1:1 pointer tracking and double-click reset, reserved solid scrollbars,
+  fixed-height non-wrapping link editor with independent scrolling, selectable
+  log with break-anywhere URLs and `Clear`, release groups based on the source
+  Bandcamp page with release de-duplication, shared column widths, full-row
+  selection highlighting, synchronized album/track checkboxes, track duration
+  and width-aware track numbers.
+- Release list sorting controls (Date/Artist/Album with active state and
+  direction), Ctrl/Shift multi-selection with configurable Add/Invert range
+  mode (default Invert), and cover/metadata panels driven by the current
+  selection.
+- Metadata panel rebuilt as a bordered foobar2000-style table with an
+  `Add field` / `Remove field` / `Default` context menu, and the bottom bar
+  reflowed so all Path/Pattern/Download/Settings/About controls remain visible.
+- Pattern help is now a full structured reference (tags, functions, date
+  formatting, missing values, foobar2000 note) shown after 500 ms; Path and
+  Pattern gain a `Default` context action.
+- Main-window maximized state and safe on-screen position are restored on the
+  next launch; link/log ratio and column widths persist.
+
 ### Fixed
 - Main GUI layout accounts for egui's horizontal item spacing; expanded-track rows use no extra vertical gap so their content fits the calculated row height.
+- Right-hand splitter direction and the link/log splitter's accelerated motion.
+- Duplicate releases from repeated or equivalent Bandcamp URLs, and stale
+  automatic cover selection unrelated to the current selection.
 
 ### Added
 - Project foundation: Cargo workspace (`core`, `cli`, `gui`), GPL-3.0 license,

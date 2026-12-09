@@ -120,7 +120,7 @@ or later**. See [`LICENSE`](LICENSE).
 
 - **Concept and management** — Peter Sølvert.
 - **Initial architecture coding** — Baidu ERNIE-5.5-Flash.
-- **Comprehensive GUI overhaul** — Particle-1 (Particle AI).
+- **Comprehensive GUI overhaul** — Tinsel Alpha, Particle-1.
 - **Original idea of MITM-proxy CAPTCHA-session interception** — Google Gemini.
 
 ## Icons

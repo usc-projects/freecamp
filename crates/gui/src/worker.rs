@@ -57,6 +57,8 @@ pub enum Event {
         title: String,
         artist: String,
         url: String,
+        /// The Bandcamp page that led to this release (album link or artist page).
+        source: String,
         is_free: bool,
         tracks: Vec<TrackRow>,
         art_id: Option<u64>,
@@ -70,6 +72,7 @@ pub enum Event {
         url: String,
         is_free: bool,
         art_id: Option<u64>,
+        duration_secs: f64,
     },
     /// A log line.
     Log { level: LogLevel, message: String },
@@ -101,6 +104,8 @@ pub enum Event {
 pub struct TrackRow {
     pub number: u32,
     pub title: String,
+    /// Track duration in seconds (0.0 when unknown).
+    pub duration_secs: f64,
     pub is_free: bool,
     pub has_free_download: bool,
     pub is_available: bool,
@@ -474,7 +479,7 @@ async fn handle_fetch(
         }
         match norm.kind {
             UrlKind::Track | UrlKind::Album => match fetch_page(&client, norm.url.as_str()).await {
-                Ok(page) => emit_page(&page, ev_tx),
+                Ok(page) => emit_page(&page, norm.url.as_str(), ev_tx),
                 Err(e) => {
                     let _ = ev_tx.send(Event::Log {
                         level: LogLevel::Error,
@@ -491,7 +496,7 @@ async fn handle_fetch(
                         });
                         for rel in rels {
                             if let Ok(page) = fetch_page(&client, &rel.url).await {
-                                emit_page(&page, ev_tx);
+                                emit_page(&page, norm.url.as_str(), ev_tx);
                             }
                         }
                     }
@@ -519,7 +524,7 @@ async fn handle_fetch(
     }
 }
 
-fn emit_page(page: &AlbumPage, ev_tx: &tokio::sync::mpsc::UnboundedSender<Event>) {
+fn emit_page(page: &AlbumPage, source: &str, ev_tx: &tokio::sync::mpsc::UnboundedSender<Event>) {
     use freecamp_core::model::ReleaseKind;
     let tracks: Vec<TrackRow> = page
         .to_tracks()
@@ -527,6 +532,7 @@ fn emit_page(page: &AlbumPage, ev_tx: &tokio::sync::mpsc::UnboundedSender<Event>
         .map(|t| TrackRow {
             number: t.number,
             title: t.title.clone(),
+            duration_secs: t.duration_secs,
             is_free: t.is_free,
             has_free_download: t.has_free_download,
             is_available: t.is_available,
@@ -544,6 +550,7 @@ fn emit_page(page: &AlbumPage, ev_tx: &tokio::sync::mpsc::UnboundedSender<Event>
                 url: page.url.clone(),
                 is_free: page.is_free,
                 art_id: page.art_id,
+                duration_secs: tracks.first().map(|t| t.duration_secs).unwrap_or(0.0),
             });
         }
         ReleaseKind::Album => {
@@ -552,6 +559,7 @@ fn emit_page(page: &AlbumPage, ev_tx: &tokio::sync::mpsc::UnboundedSender<Event>
                 title: page.title.clone(),
                 artist: page.artist.clone(),
                 url: page.url.clone(),
+                source: source.to_string(),
                 is_free: page.is_free,
                 tracks,
                 art_id: page.art_id,

@@ -43,6 +43,16 @@ pub enum Theme {
     Neutral,
 }
 
+/// How Shift-click range selection behaves in the release list.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+pub enum RangeSelection {
+    /// Add every row in the range to the current selection.
+    Add,
+    /// Toggle every row in the range (XOR / symmetric difference).
+    #[default]
+    Invert,
+}
+
 /// A custom colour used by the user's skin.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ThemeColor {
@@ -72,6 +82,8 @@ pub struct WindowState {
     pub left_ratio: f32,
     /// Right pane fraction of the main window width (default 30%).
     pub right_ratio: f32,
+    /// Link/log split fraction of the left pane (default 25%).
+    pub link_ratio: f32,
     /// Release-table column widths (date/artist/album), persistent.
     pub col_date_w: f32,
     pub col_artist_w: f32,
@@ -88,6 +100,7 @@ impl Default for WindowState {
             maximized: false,
             left_ratio: 0.30,
             right_ratio: 0.30,
+            link_ratio: 0.25,
             col_date_w: 110.0,
             col_artist_w: 180.0,
             col_album_w: 320.0,
@@ -307,6 +320,8 @@ pub struct Settings {
     pub pattern: String,
     /// Cover thumbnail size in the UI: one of 200/250/300.
     pub cover_size: u32,
+    /// Shift-click behaviour in the release list.
+    pub range_selection: RangeSelection,
     /// Download engine tuning.
     pub download: DownloadSettings,
     /// Artwork handling.
@@ -334,6 +349,7 @@ impl Default for Settings {
             download_path: String::new(),
             pattern: "%artist%/%album%/%tracknumber% - %title%".to_string(),
             cover_size: 250,
+            range_selection: RangeSelection::default(),
             download: DownloadSettings::default(),
             artwork: ArtworkSettings::default(),
             tags: TagSettings::default(),
@@ -444,5 +460,21 @@ mod tests {
         let text = "cover_size = 300\nunknown_field = 42\n";
         let s: Settings = toml::from_str(text).unwrap();
         assert_eq!(s.cover_size, 300);
+    }
+
+    #[test]
+    fn range_selection_defaults_to_invert_and_roundtrips() {
+        let s = Settings::default();
+        assert_eq!(s.range_selection, RangeSelection::Invert);
+        let text = toml::to_string_pretty(&s).unwrap();
+        let back: Settings = toml::from_str(&text).unwrap();
+        assert_eq!(back.range_selection, RangeSelection::Invert);
+    }
+
+    #[test]
+    fn old_configs_get_default_window_split_ratios() {
+        let s: Settings = toml::from_str("[window]\nwidth = 1200.0\n").unwrap();
+        assert!((s.window.link_ratio - 0.25).abs() < f32::EPSILON);
+        assert!((s.window.left_ratio - 0.30).abs() < f32::EPSILON);
     }
 }
