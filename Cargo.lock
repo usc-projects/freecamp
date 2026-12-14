@@ -1368,7 +1368,7 @@ dependencies = [
 
 [[package]]
 name = "freecamp-cli"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "clap",
  "freecamp-core",
@@ -1382,12 +1382,13 @@ dependencies = [
 
 [[package]]
 name = "freecamp-core"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "aes-gcm",
  "async-trait",
  "base64 0.22.1",
  "directories",
+ "fs2",
  "futures",
  "html-escape",
  "image",
@@ -1418,7 +1419,7 @@ dependencies = [
 
 [[package]]
 name = "freecamp-gui"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "arboard",
  "eframe",
@@ -1430,11 +1431,22 @@ dependencies = [
  "reqwest",
  "resvg",
  "rfd",
+ "tempfile",
  "tokio",
  "tracing",
  "tracing-subscriber",
  "usvg",
  "winresource",
+]
+
+[[package]]
+name = "fs2"
+version = "0.4.3"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "9564fc758e15025b46aa6643b1b77d047d1a56a1aea6e01002ac0c7026876213"
+dependencies = [
+ "libc",
+ "winapi",
 ]
 
 [[package]]
@@ -1998,6 +2010,9 @@ checksum = "85ab80394333c02fe689eaf900ab500fbd0c2213da414687ebf995a65d5a6104"
 dependencies = [
  "bytemuck",
  "byteorder-lite",
+ "color_quant",
+ "gif",
+ "image-webp",
  "moxcms",
  "num-traits",
  "png",

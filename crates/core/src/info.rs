@@ -140,8 +140,10 @@ mod tests {
                 album_title: None,
                 artist: None,
                 extra: Default::default(),
+                ..Default::default()
             }],
             url: "u".into(),
+            ..Default::default()
         }
     }
 

@@ -64,6 +64,14 @@ pub enum Error {
     #[error("cancelled")]
     Cancelled,
 
+    /// The operation was paused by the user; partial state is preserved.
+    #[error("paused")]
+    Paused,
+
+    /// A completed transfer failed content verification and was not finalised.
+    #[error("verification failed: {0}")]
+    VerifyFailed(String),
+
     /// A supplied argument or setting is invalid.
     #[error("invalid argument: {0}")]
     Invalid(String),

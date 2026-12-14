@@ -24,6 +24,7 @@
 
 pub mod archive;
 pub mod artwork;
+pub mod audioprops;
 pub mod auth;
 pub mod bandcamp;
 pub mod browser;
@@ -37,11 +38,13 @@ pub mod free;
 pub mod http;
 pub mod i18n;
 pub mod info;
+pub mod ledger;
 pub mod mail;
 pub mod model;
 pub mod pattern;
 pub mod pipeline;
 pub mod sanitize;
+pub mod session;
 pub mod tags;
 pub mod version;
 

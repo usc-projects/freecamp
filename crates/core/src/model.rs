@@ -175,6 +175,110 @@ pub struct Artwork {
     pub is_distinct: bool,
 }
 
+/// Typed licence classification from scoped page evidence. Distinct from
+/// unknown/missing: `Copyright` is the explicit All Rights Reserved
+/// state. Raw evidence (`copyright_notice`, `license_type`) is preserved
+/// alongside on Track/Album.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub enum LicenceKind {
+    /// Explicit "All Rights Reserved" evidence.
+    Copyright,
+    /// A Creative Commons licence (detail in `License` when a URL was seen).
+    CreativeCommons,
+    /// Album text delegates licensing to individual tracks.
+    SeeIndividualTracks,
+    /// Album-level "Various" (compilation with mixed per-track licences).
+    Various,
+    /// No usable licence evidence.
+    #[default]
+    Unknown,
+}
+
+/// Whether a track-page description enrichment has been attempted and
+/// with what outcome. Distinguishes "never fetched" from "fetched, none".
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub enum DescriptionState {
+    #[default]
+    NotFetched,
+    FetchFailed,
+    FetchedNoDescription,
+    FetchedHasDescription,
+}
+
+/// Provenance of a track record's enriched facts.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub enum TrackDataSource {
+    /// Facts come from the album page payload only.
+    #[default]
+    AlbumPage,
+    /// At least one fact was enriched from the individual track page.
+    TrackPage,
+}
+
+/// Provenance of a track's [`Quality`] values.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub enum QualitySource {
+    #[default]
+    Unknown,
+    /// From album/track page payload hints (rare; often absent).
+    Page,
+    /// Measured from the downloaded official file.
+    DownloadedFile,
+    /// Measured from a downloaded preview stream file (never presented
+    /// as official-download quality).
+    PreviewStream,
+}
+
+/// How a digital release can be acquired, from page evidence only.
+/// `Unknown` preserves raw price/wording without claiming PWYW or fixed.
+#[derive(Debug, Clone, Copy, PartialEq, Default, Serialize, Deserialize)]
+pub enum AcquisitionKind {
+    /// No digital offer exists on the page.
+    None,
+    /// Free (price 0 with no pay-what-you-want marker).
+    Free,
+    /// Pay-what-you-want; `min` is the minimum price evidence when known.
+    PayWhatYouWant { min: Option<f64> },
+    /// Fixed price (no PWYW buy-area marker).
+    FixedPrice,
+    /// Evidence exists but PWYW vs fixed cannot be established reliably.
+    #[default]
+    Unknown,
+}
+
+/// A physical (or otherwise non-digital) package attached to a release.
+/// Packages are separate products linked to a digital release — never
+/// audio albums themselves. `download_has_audio` distinguishes audio
+/// bundles from sheet music/apparel/merch.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct PackageInfo {
+    pub id: u64,
+    pub type_name: String,
+    pub title: String,
+    pub price: Option<f64>,
+    pub currency: Option<String>,
+    /// `None` when the payload carries no quantity information.
+    pub quantity_available: Option<i64>,
+    pub sold_out: bool,
+    pub edition_size: Option<String>,
+    /// Whether this package grants access to a digital download
+    /// (ld `includes_digital_download` evidence).
+    pub includes_digital_download: bool,
+    /// Whether the linked download actually contains audio
+    /// (`download_has_audio` in the payload).
+    pub download_has_audio: bool,
+    /// Linked digital release identity (0/absent = no digital link).
+    pub download_id: Option<u64>,
+    pub download_url: Option<String>,
+    pub download_title: Option<String>,
+    pub download_track_count: Option<u32>,
+    pub download_is_preorder: bool,
+    /// Package artwork image ids (`arts[].id`), kept separate from
+    /// album/track artwork.
+    pub artwork_ids: Vec<u64>,
+    pub subscriber_only: bool,
+}
+
 /// A single track within a release.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Track {
@@ -202,14 +306,101 @@ pub struct Track {
     pub has_free_download: bool,
     /// The track's own page path (e.g. `/track/soul-of-the-sea`), if any.
     pub title_link: Option<String>,
-    /// Whether the track is currently streamable/downloadable at all.
+    /// Legacy actionable-audio flag: a preview stream exists OR a free
+    /// download path exists. It is **not** evidence of official download
+    /// availability — use `can_stream`, `official_download` and
+    /// `has_free_download` for eligibility decisions. GUI selection uses
+    /// this only as "actionable" (selectable), never as "officially
+    /// downloadable" (Stage 3B.1 contract).
     pub is_available: bool,
+    /// Typed licence classification from scoped evidence.
+    pub licence_kind: LicenceKind,
     /// The album title this track belongs to, if known.
     pub album_title: Option<String>,
     /// The artist of the parent album, if known.
     pub artist: Option<String>,
     /// Custom/extra tags discovered on the page (key → value).
     pub extra: BTreeMap<String, String>,
+    // ---- Stage 3B payload facts (additive; defaults = unknown) ----
+    /// Bandcamp track id (`track_id`/`id` in trackinfo), when present.
+    pub track_id: Option<u64>,
+    /// Raw `license_type` integer, preserved without enum guessing.
+    pub license_type: Option<i64>,
+    /// Raw `track_license_id` integer, preserved as-is.
+    pub track_license_id: Option<i64>,
+    /// ld+json per-track `copyrightNotice` string, when present.
+    pub copyright_notice: Option<String>,
+    /// Raw `streaming` flag value (1 = streamed in samples; absent = None).
+    pub streaming_flag: Option<i64>,
+    /// A preview stream URL is present (evidence of streamability only —
+    /// never implies official download availability).
+    pub can_stream: bool,
+    /// Payload `is_downloadable` official-download evidence
+    /// (None = unknown/not stated).
+    pub official_download: Option<bool>,
+    /// Whether the album listing marks this track as having an info page
+    /// (a hint only; the description itself is Stage 3C enrichment).
+    pub has_info: bool,
+    /// Album is in pre-order for this track.
+    pub album_preorder: bool,
+    /// Track not yet released/published.
+    pub unreleased: bool,
+    /// Description enrichment outcome (Stage 3C). `description` is populated
+    /// only on `FetchedHasDescription`.
+    pub description_state: DescriptionState,
+    /// Where enriched facts came from (album payload vs track page).
+    pub source: TrackDataSource,
+    /// Provenance of the sample-rate value (page vs measured file).
+    pub sample_rate_source: QualitySource,
+    /// Provenance of the bit-depth value (may differ from sample rate).
+    pub bit_depth_source: QualitySource,
+    /// A track-page acquisition probe has completed for this record
+    /// (within this in-memory representation; fresh parses reset it).
+    pub acquisition_checked: bool,
+    /// Numbering-gap placeholder (display-only; see Stage 3B correction).
+    /// Placeholders carry no title/artist/duration/audio/licence/artwork/ID
+    /// beyond a generic label and the missing number.
+    pub is_placeholder: bool,
+}
+
+impl Default for Track {
+    fn default() -> Self {
+        Track {
+            number: 0,
+            title: String::new(),
+            duration_secs: 0.0,
+            stream_url: String::new(),
+            artwork: None,
+            quality: Quality::UNKNOWN,
+            description: None,
+            lyrics: None,
+            license: None,
+            is_free: false,
+            has_free_download: false,
+            title_link: None,
+            is_available: false,
+            licence_kind: LicenceKind::Unknown,
+            album_title: None,
+            artist: None,
+            extra: BTreeMap::new(),
+            track_id: None,
+            license_type: None,
+            track_license_id: None,
+            copyright_notice: None,
+            streaming_flag: None,
+            can_stream: false,
+            official_download: None,
+            has_info: false,
+            album_preorder: false,
+            unreleased: false,
+            is_placeholder: false,
+            description_state: DescriptionState::NotFetched,
+            source: TrackDataSource::AlbumPage,
+            acquisition_checked: false,
+            sample_rate_source: QualitySource::Unknown,
+            bit_depth_source: QualitySource::Unknown,
+        }
+    }
 }
 
 /// An album: a group of tracks plus album-level metadata.
@@ -233,12 +424,133 @@ pub struct Album {
     pub tracks: Vec<Track>,
     /// Canonical Bandcamp URL.
     pub url: String,
+    // ---- Stage 3B payload facts (additive) ----
+    /// Digital offer price (None = no digital offer / unknown; never 0).
+    pub price: Option<f64>,
+    pub price_currency: Option<String>,
+    /// Offer minimum price evidence (`priceSpecification.minPrice`).
+    pub min_price: Option<f64>,
+    /// `current.minimum_price` from the payload.
+    pub minimum_price: Option<f64>,
+    /// `current.minimum_price_nonzero` from the payload (evidence used
+    /// only as an unresolved-acquisition trigger on free-priced albums).
+    pub minimum_price_nonzero: Option<f64>,
+    pub acquisition: AcquisitionKind,
+    /// Raw buy-area wording evidence ("name your price" / "or more").
+    pub buy_marker: Option<String>,
+    pub is_preorder: bool,
+    pub subscriber_only: bool,
+    /// ld+json album `copyrightNotice` (e.g. "All Rights Reserved").
+    pub copyright_notice: Option<String>,
+    /// Typed licence classification (see `LicenceKind`).
+    pub licence_kind: LicenceKind,
+    /// Album text explicitly delegates licensing to individual tracks.
+    pub license_delegates_to_tracks: bool,
+    /// Physical packages attached to this release (separate products).
+    pub packages: Vec<PackageInfo>,
+    /// Textual hint of hidden/unlisted content in the download
+    /// (from album about text), never a fabricated track.
+    pub hidden_track_hint: Option<String>,
+}
+
+impl Default for Album {
+    fn default() -> Self {
+        Album {
+            title: String::new(),
+            artist: String::new(),
+            release_date: None,
+            artwork: None,
+            description: None,
+            license: None,
+            is_free: false,
+            tracks: Vec::new(),
+            url: String::new(),
+            price: None,
+            price_currency: None,
+            min_price: None,
+            minimum_price: None,
+            minimum_price_nonzero: None,
+            acquisition: AcquisitionKind::Unknown,
+            buy_marker: None,
+            is_preorder: false,
+            subscriber_only: false,
+            copyright_notice: None,
+            licence_kind: LicenceKind::Unknown,
+            license_delegates_to_tracks: false,
+            packages: Vec::new(),
+            hidden_track_hint: None,
+        }
+    }
 }
 
 impl Album {
     /// Derive the album's effective quality range from its tracks.
     pub fn quality_range(&self) -> QualityRange {
         QualityRange::from_qualities(&self.tracks.iter().map(|t| t.quality).collect::<Vec<_>>())
+    }
+}
+
+/// Per-property album quality aggregate (Stage 3D).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct QualitySummary {
+    pub sample_rate_hz: Option<u32>,
+    pub sample_rate_mixed: bool,
+    pub bit_depth: Option<u8>,
+    pub bit_depth_mixed: bool,
+}
+
+impl QualitySummary {
+    pub fn is_unknown(&self) -> bool {
+        self.sample_rate_hz.is_none()
+            && !self.sample_rate_mixed
+            && self.bit_depth.is_none()
+            && !self.bit_depth_mixed
+    }
+}
+
+impl Album {
+    /// Aggregate per-track file properties, independently per property
+    /// (Stage 3D.1 semantics):
+    /// * all real tracks known and agreeing -> that value;
+    /// * >=2 differing known values -> Mixed;
+    /// * known values agree but any real track unknown -> Unknown;
+    /// * no known values -> Unknown.
+    ///
+    /// Placeholders never contribute.
+    pub fn quality_summary(&self) -> QualitySummary {
+        fn aggregate<T: Copy + PartialEq>(vals: Vec<Option<T>>) -> (Option<T>, bool) {
+            if vals.is_empty() {
+                return (None, false);
+            }
+            let mut distinct: Vec<T> = Vec::new();
+            let mut any_unknown = false;
+            for v in &vals {
+                match v {
+                    Some(x) => {
+                        if !distinct.contains(x) {
+                            distinct.push(*x);
+                        }
+                    }
+                    None => any_unknown = true,
+                }
+            }
+            if distinct.len() > 1 {
+                (None, true)
+            } else if any_unknown || distinct.is_empty() {
+                (None, false)
+            } else {
+                (Some(distinct[0]), false)
+            }
+        }
+        let real: Vec<&Track> = self.tracks.iter().filter(|t| !t.is_placeholder).collect();
+        let (sr, sr_mixed) = aggregate(real.iter().map(|t| t.quality.sample_rate_hz).collect());
+        let (bd, bd_mixed) = aggregate(real.iter().map(|t| t.quality.bit_depth).collect());
+        QualitySummary {
+            sample_rate_hz: sr,
+            sample_rate_mixed: sr_mixed,
+            bit_depth: bd,
+            bit_depth_mixed: bd_mixed,
+        }
     }
 }
 
@@ -262,4 +574,113 @@ pub struct FileState {
     pub received: u64,
     /// Whether the file is fully downloaded.
     pub completed: bool,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn track_q(number: u32, sr: Option<u32>, bd: Option<u8>, ph: bool) -> Track {
+        Track {
+            number,
+            title: format!("T{number}"),
+            quality: Quality {
+                sample_rate_hz: sr,
+                bit_depth: bd,
+            },
+            is_placeholder: ph,
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn quality_summary_uniform_mixed_unknown() {
+        // Uniform: all agree.
+        let a = Album {
+            tracks: vec![
+                track_q(1, Some(44100), Some(16), false),
+                track_q(2, Some(44100), Some(16), false),
+            ],
+            ..Default::default()
+        };
+        let s = a.quality_summary();
+        assert_eq!(s.sample_rate_hz, Some(44100));
+        assert!(!s.sample_rate_mixed);
+        assert_eq!(s.bit_depth, Some(16));
+        assert!(!s.bit_depth_mixed);
+        assert!(!s.is_unknown());
+        // Mixed sample rates.
+        let b = Album {
+            tracks: vec![
+                track_q(1, Some(44100), Some(16), false),
+                track_q(2, Some(48000), Some(16), false),
+            ],
+            ..Default::default()
+        };
+        let s = b.quality_summary();
+        assert!(s.sample_rate_mixed && s.sample_rate_hz.is_none());
+        assert_eq!(s.bit_depth, Some(16));
+        // Mixed bit depths only.
+        let c = Album {
+            tracks: vec![
+                track_q(1, Some(96000), Some(24), false),
+                track_q(2, Some(96000), Some(16), false),
+            ],
+            ..Default::default()
+        };
+        let s = c.quality_summary();
+        assert_eq!(s.sample_rate_hz, Some(96000));
+        assert!(s.bit_depth_mixed && s.bit_depth.is_none());
+        // Unknown: no evidence anywhere.
+        let d = Album {
+            tracks: vec![track_q(1, None, None, false)],
+            ..Default::default()
+        };
+        assert!(d.quality_summary().is_unknown());
+        // Partial evidence (3D.1): known values agree but a real track is
+        // unknown -> Unknown/blank for that property (not the known value).
+        let e = Album {
+            tracks: vec![
+                track_q(1, Some(44100), None, false),
+                track_q(2, None, None, false),
+            ],
+            ..Default::default()
+        };
+        let s = e.quality_summary();
+        assert_eq!(s.sample_rate_hz, None);
+        assert!(!s.sample_rate_mixed);
+        assert!(s.is_unknown());
+        // Differing known values stay Mixed even with an unknown track,
+        // while the agreeing-but-incomplete property stays Unknown.
+        let f = Album {
+            tracks: vec![
+                track_q(1, Some(44100), Some(16), false),
+                track_q(2, Some(48000), Some(16), false),
+                track_q(3, None, None, false),
+            ],
+            ..Default::default()
+        };
+        let s = f.quality_summary();
+        assert!(s.sample_rate_mixed && s.sample_rate_hz.is_none());
+        assert_eq!(s.bit_depth, None, "bit depth incomplete -> unknown");
+        assert!(!s.bit_depth_mixed);
+    }
+
+    #[test]
+    fn quality_summary_ignores_placeholders() {
+        let a = Album {
+            tracks: vec![
+                track_q(1, Some(44100), Some(16), false),
+                // Placeholder with (hypothetical) differing values must not
+                // turn the aggregate Mixed.
+                track_q(2, Some(192000), Some(24), true),
+            ],
+            ..Default::default()
+        };
+        let s = a.quality_summary();
+        assert_eq!(s.sample_rate_hz, Some(44100));
+        assert!(!s.sample_rate_mixed);
+        assert_eq!(s.bit_depth, Some(16));
+        assert!(!s.bit_depth_mixed);
+    }
 }

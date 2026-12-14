@@ -6,6 +6,126 @@ All notable changes to Freecamp are documented here. The format follows
 
 ## [Unreleased]
 
+### Added (Stage 1 — core configuration and downloader)
+- Durable SQLite ledger (`freecamp.db`): download jobs with
+  release/format/destination deduplication (completed only after verified
+  file check; missing/invalid files stay retryable), field-level metadata
+  overrides, collection membership references, remembered confirmations.
+- Safe download finalisation: `.part` files with JSON range/validator
+  sidecars, ETag/Last-Modified + `If-Range`, mandatory 206/Content-Range
+  validation, full completed-range accounting (no length-only completion),
+  content verification (media signatures; images fully decoded) and atomic
+  rename. Cooperative Pause/Resume in sequential and multi-connection paths.
+- Real throttled byte-progress events (`Progress::Bytes`) through pipeline
+  and worker to the GUI footer (aggregate speed + file/failed counts);
+  selection-honouring downloads (album subsets by track number).
+- Two-file configuration recovery (primary + last-known-good backup,
+  corrupt-file preservation), atomic saves, per-field schema validation
+  with defaults fallback, exit-only persistence with draft/Apply/Cancel
+  settings (metadata layout edits stage into the same draft; metadata
+  value edits persist as ledger overrides). Registry location removed
+  (legacy values load as User); macOS config moved to Application Support
+  with copy-forward migration.
+- Temporary crash-recovery snapshot (`session.tmp.json`): restores the
+  previous session representation marked for update without depending on
+  a successful Bandcamp refetch; deleted on normal exit.
+
+### Added (Stage 3E — catalogue metadata and status presentation)
+- Full catalogue columns (Year, Artist, Album, Title, Duration, Sample
+  Rate, Bit Depth, Download Format) with compact Lucide status icons:
+  independent licence/streaming/acquisition indicators with explanatory
+  tooltips, link/info/package-artwork/track-artwork markers, soft
+  semantic colours configurable in Settings, and measured-quality
+  provenance (page vs downloaded file vs preview stream) in tooltips.
+
+### Added (Stage 3D — audio file properties)
+- Measured per-file audio properties (sample rate; bit depth only where
+  the format exposes it) probed from completed downloads via lofty with
+  FLAC/WAV/MP3 header fallbacks, associated to real tracks by stable
+  identity (never placeholders/files-from-pages), with per-property
+  album aggregation (uniform / mixed / unknown).
+
+### Added (Stage 3C — track-page enrichment)
+- Bounded individual track-page enrichment (`core::bandcamp::enrich`):
+  per-track descriptions (fetched only when `has_info`), exact CC licence
+  versions, and per-track free-acquisition evidence (e.g. S4), with
+  URL dedup, concurrency/pacing limits, and failure isolation that never
+  corrupts album-page facts. Wired into direct album fetches in the GUI
+  worker (descriptions + licences + bounded acquisition probing for
+  direct album fetches, Stage 3C.1; failed descriptions retry on the
+  next explicit Fetch, empty successes are never re-requested).
+
+### Added (Stage 3B — Bandcamp payload parsing)
+- Explicit track numbers preserved (no renumbering); numbering gaps become
+  display-only placeholder rows (non-actionable, excluded from downloads,
+  selection tri-state and counters); standalone track pages always yield
+  exactly one track. Hidden-content textual hints recorded separately.
+- Streaming, official-download, free-download and unreleased/preorder
+  facts preserved independently (stream presence no longer implies
+  downloadability); per-track artists and raw licence evidence
+  (`license_type`, `track_license_id`, ld copyright notices) preserved
+  without guessing; album licence delegation detected from album text.
+- Acquisition evidence (price/currency/min-price, buy-area PWYW marker),
+  physical `packages[]` as separate products linked to digital releases,
+  subscriber-only and pre-order flags. Merch pages are rejected instead
+  of parsing as empty albums.
+- Offline parser fixtures from real pages under
+  `crates/core/tests/fixtures/bandcamp/` with regression tests.
+
+### Added (Stage 2 — catalogue and hierarchical table)
+- Releases are grouped by exact Bandcamp source domain (insertion-ordered
+  groups, sorting within groups only); album/track hierarchy with
+  expansion/collapse and tri-state selection over a flattened,
+  virtualized row index (visible rows + 30-row buffer; filter/sort run
+  over the full catalogue and are cached until inputs change).
+- Free List limit (default 1000, configurable 1–9999; standalone tracks
+  count as one release; duplicates never consume slots; warning logged
+  once when the limit is reached).
+- Free List / Collection views with a visible switch; Free List state
+  (selection, expansion, filter, sort, scroll) is preserved across
+  switches. Collection rows render without any deletion controls.
+- Removal controls (release, whole domain group, clear Free List) behind
+  a reusable slug confirmation manager with remembered Yes/No choices
+  (managed in Settings → Configuration). Catalogue removal never touches
+  download ledger records, downloaded files, or partial downloads.
+- Row-level download state/progress badges keyed by stable
+  release/track identity (no path/title matching); footer reports actual
+  speed plus Albums/Tracks done-and-remaining and failures — artwork
+  completions never increment the track counter.
+- Startup recovery: ledger jobs found in Resolving/Downloading at open
+  (unclean termination) are recovered to Paused with partials preserved.
+
+### Fixed (Stage 1.1 review)
+- Graceful shutdown is now an acknowledged protocol: the worker stops
+  accepting jobs, pauses transfers (sidecars persisted), checkpoints the
+  ledger WAL, acknowledges, and terminates; the GUI waits for ack +
+  thread termination before saving configuration and removing the crash
+  snapshot (snapshot retained if the worker does not confirm).
+- Exhausted temporary network retries preserve `.part` + sidecar and mark
+  the job `retryable` in the ledger; partials are deleted only for invalid
+  content or resource changes.
+- GUI and CLI share one data-directory resolver (`freecamp.db` beside the
+  active configuration; portable config wins when present).
+- Ledger runs with `synchronous=FULL` + WAL checkpoint policy documented
+  in `ledger.rs` (auto-checkpoint 1000 pages + shutdown checkpoint).
+- Footer status now reports album/track done-vs-total counts alongside
+  real byte speed.
+
+### Fixed
+- Sector downloads now honour cancellation/pause (previously ignored) and
+  the worker control channel stays responsive (Pause/Resume) while a
+  transfer runs; `Finished` is emitted on every worker exit path.
+- Multi-sector resume no longer trusts file length over sparse holes;
+  `200` replies to ranged sector requests restart safely instead of
+  corrupting a sector; failed HEAD probes no longer delete existing files.
+- Free-album ZIP tagging now applies each file's own track tags (was
+  track #1 for every file); bounded HTML-page resolution loop; whole-file
+  reads replaced by head sniffing on the free path; unique tag-cover temp
+  files; unknown-format artwork no longer deletes its own output.
+- Window startup no longer combines `with_inner_size` with
+  `with_maximized(true)`; `viewport.maximized == None` no longer triggers
+  geometry-based inference.
+
 ### Changed
 - Comprehensive main-window overhaul: thin theme-aware pane/column splitters
   with 1:1 pointer tracking and double-click reset, reserved solid scrollbars,

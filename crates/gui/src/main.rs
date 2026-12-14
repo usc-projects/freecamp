@@ -11,12 +11,13 @@ mod worker;
 
 use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
+use std::sync::Arc;
 
 use eframe::egui;
 use egui::containers::scroll_area::ScrollBarVisibility;
 use egui::{Align, Color32, Context, Key, Layout, Rect, RichText, Sense, Vec2};
 use lucide_static_svg::Icon;
-use worker::{Command, Event, LogLevel, TrackRow, Worker};
+use worker::{Command, DownloadItem, Event, LogLevel, RowDlState, TrackRow, Worker};
 
 use freecamp_core::bandcamp::url::{classify_url, UrlKind};
 use freecamp_core::config::RangeSelection;
@@ -24,9 +25,16 @@ use freecamp_core::sanitize::sanitize_text;
 
 const SPLITTER: f32 = 7.0;
 const CHECK_W: f32 = 24.0;
-const TIME_W: f32 = 54.0;
 const COL_GAP: f32 = 6.0;
-const ICONS_W: f32 = 112.0;
+const ICONS_W: f32 = 132.0;
+const DURATION_W: f32 = 54.0;
+const SAMPLE_RATE_W: f32 = 80.0;
+const BIT_DEPTH_W: f32 = 70.0;
+const FORMAT_W: f32 = 84.0;
+/// Minimum readable content width of the catalogue table (Stage 3E.1):
+/// checkbox 24 + year 58 + artist 64 + album 80 + title 110 + duration 54
+/// + sample rate 80 + bit depth 70 + format 84 + status 132 + gaps 42.
+const MIN_CONTENT_W: f32 = 798.0;
 const ALBUM_ROW_H: f32 = 28.0;
 const TRACK_ROW_H: f32 = 24.0;
 const BUTTON_ROW_H: f32 = 28.0;
@@ -87,20 +95,54 @@ fn main() -> eframe::Result<()> {
     );
     let user =
         freecamp_core::config::config_path(freecamp_core::config::ConfigLocation::User, &exe_dir);
+    // macOS: copy-forward migration from the legacy ~/.config location
+    // (source left in place; verified before it is ever retired).
+    #[cfg(target_os = "macos")]
+    if !user.exists() {
+        if let Some(legacy) = freecamp_core::config::legacy_macos_config_path() {
+            if legacy.exists() {
+                let _ = freecamp_core::config::migrate_copy_forward(&legacy, &user);
+            }
+        }
+    }
     let (config_path, settings) = if portable.exists() {
-        (portable.clone(), freecamp_core::config::load(&portable))
+        let out = freecamp_core::config::load2(&portable);
+        (portable.clone(), out.settings)
     } else if user.exists() {
-        (user.clone(), freecamp_core::config::load(&user))
+        let out = freecamp_core::config::load2(&user);
+        (user.clone(), out.settings)
     } else {
         (portable, freecamp_core::config::Settings::default())
     };
+    // Exclusive profile lock: a second GUI/CLI process for this profile
+    // must never run ledger startup recovery against live jobs.
+    let lock_dir = config_path
+        .parent()
+        .map(|p| p.to_path_buf())
+        .unwrap_or_else(|| exe_dir.clone());
+    let profile_lock = match freecamp_core::config::ProfileLock::acquire(&lock_dir) {
+        Ok(l) => l,
+        Err(e) => {
+            eprintln!("Freecamp: {e}");
+            let _ = rfd::MessageDialog::new()
+                .set_level(rfd::MessageLevel::Error)
+                .set_title("Freecamp — profile in use")
+                .set_description(format!(
+                    "{e}\n\nClose the other Freecamp window and try again."
+                ))
+                .show();
+            std::process::exit(2);
+        }
+    };
     let win = settings.window;
-    let mut viewport = egui::ViewportBuilder::default()
-        .with_inner_size([win.width, win.height])
-        .with_min_inner_size([1050.0, 640.0])
-        .with_position([win.x, win.y]);
+    let mut viewport = egui::ViewportBuilder::default().with_min_inner_size([1050.0, 640.0]);
     if win.maximized {
+        // NOTE: do not combine with with_inner_size() (eframe 0.29.1 issue).
         viewport = viewport.with_maximized(true);
+    } else {
+        viewport = viewport
+            .with_inner_size([win.width, win.height])
+            .with_position([win.x, win.y]);
     }
     if let Some(icon) = app_icon() {
         viewport = viewport.with_icon(icon);
@@ -112,7 +154,13 @@ fn main() -> eframe::Result<()> {
     eframe::run_native(
         &format!("Freecamp v{}", freecamp_core::VERSION),
         opts,
-        Box::new(move |_cc| Ok(Box::new(FreecampApp::new(config_path, settings)))),
+        Box::new(move |_cc| {
+            Ok(Box::new(FreecampApp::new(
+                config_path,
+                settings,
+                Some(profile_lock),
+            )))
+        }),
     )
 }
 
@@ -131,6 +179,22 @@ struct AlbumRow {
     tracks: Vec<TrackRow>,
     selected: bool,
     expanded: bool,
+    /// Restored from a crash snapshot; not yet refreshed from Bandcamp.
+    needs_update: bool,
+    dl_state: RowDlState,
+    dl_received: u64,
+    dl_total: u64,
+    // ---- Stage 3E status inputs ----
+    licence_kind: freecamp_core::model::LicenceKind,
+    license_name: Option<String>,
+    copyright_notice: Option<String>,
+    acquisition: freecamp_core::model::AcquisitionKind,
+    price: Option<f64>,
+    currency: Option<String>,
+    is_preorder: bool,
+    subscriber_only: bool,
+    has_package_artwork: bool,
+    has_packages: bool,
 }
 
 /// Identity of one visible row. Album indices are stable while the list is sorted.
@@ -138,6 +202,48 @@ struct AlbumRow {
 struct RowRef {
     album: usize,
     track: Option<usize>,
+}
+
+/// Which catalogue is shown in the centre pane. Free List state is
+/// preserved while Collection is viewed (separate fields, untouched here).
+#[derive(Clone, Copy, PartialEq, Eq, Default)]
+enum CatalogueView {
+    #[default]
+    FreeList,
+    Collection,
+}
+
+/// One row in the flattened virtualization index.
+#[derive(Debug, Clone, PartialEq)]
+enum FlatRow {
+    Group {
+        domain: String,
+        count: usize,
+    },
+    Album {
+        idx: usize,
+    },
+    Track {
+        album: usize,
+        track: usize,
+    },
+    /// 3px spacer after each group (matches the previous layout).
+    Gap,
+}
+
+/// A pending confirmation-dialog request.
+struct PendingConfirm {
+    slug: String,
+    title: String,
+    message: String,
+    action: ConfirmAction,
+}
+
+#[derive(Clone)]
+enum ConfirmAction {
+    RemoveAlbum { url: String },
+    RemoveGroup { domain: String },
+    ClearFreeList,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -181,6 +287,7 @@ struct CollectionRow {
 
 #[derive(Default)]
 struct AlbumRowAction {
+    remove: bool,
     clicked_row: bool,
     toggle_album: Option<bool>,
     toggle_expanded: bool,
@@ -193,6 +300,8 @@ struct TrackRowAction {
     clicked_row: bool,
     toggle_track: Option<bool>,
     request_art: Option<u64>,
+    show_info: Option<(String, String)>,
+    open_url: Option<String>,
 }
 
 #[derive(Default)]
@@ -205,14 +314,17 @@ struct MetaActions {
 
 #[derive(Clone, Copy)]
 struct Columns {
-    date: f32,
+    year: f32,
     artist: f32,
     album: f32,
+    title: f32,
 }
 
 /// The application state.
 struct FreecampApp {
     worker: Worker,
+    /// Held for the process lifetime (released on drop/exit).
+    profile_lock: Option<freecamp_core::config::ProfileLock>,
     events: tokio::sync::mpsc::UnboundedReceiver<Event>,
     settings: freecamp_core::config::Settings,
     config_path: PathBuf,
@@ -256,6 +368,32 @@ struct FreecampApp {
 
     dark: bool,
     show_settings: bool,
+    /// Staged settings draft (Settings dialog + sidebar layout edits).
+    /// Applied explicitly; discarded on Cancel/close-without-Apply.
+    settings_draft: Option<freecamp_core::config::Settings>,
+    draft_swapped: bool,
+    settings_decision: Option<bool>,
+    paused: bool,
+    ledger: Option<Arc<freecamp_core::ledger::Ledger>>,
+    bytes_progress: HashMap<String, (u64, u64)>,
+    speed_samples: Vec<(std::time::Instant, u64)>,
+    dl_files_done: usize,
+    dl_files_total: usize,
+    dl_albums_done: usize,
+    dl_albums_total: usize,
+    dl_failed: usize,
+    shutting_down: bool,
+    snapshot_dirty: bool,
+    last_snapshot_write: std::time::Instant,
+    view: CatalogueView,
+    row_cache: Vec<FlatRow>,
+    row_prefix: Vec<f32>,
+    cache_key: Option<(String, SortCol, bool, u64)>,
+    list_version: u64,
+    limit_warned: bool,
+    pending_confirm: Option<PendingConfirm>,
+    viewing_info: Option<(String, String)>,
+    confirm_remember: bool,
     settings_tab: SettingsTab,
     show_about: bool,
     icons: HashMap<String, egui::TextureHandle>,
@@ -263,7 +401,11 @@ struct FreecampApp {
 }
 
 impl FreecampApp {
-    fn new(config_path: PathBuf, mut settings: freecamp_core::config::Settings) -> Self {
+    fn new(
+        config_path: PathBuf,
+        mut settings: freecamp_core::config::Settings,
+        profile_lock: Option<freecamp_core::config::ProfileLock>,
+    ) -> Self {
         let exe_dir = exe_dir();
         if settings.download_path.trim().is_empty() {
             settings.download_path = default_download_dir();
@@ -287,8 +429,14 @@ impl FreecampApp {
         let ready = translator.t("status.ready");
         let dark = theme_is_dark(settings.theme);
         let link_ratio = settings.window.link_ratio.clamp(0.10, 0.80);
+        let ledger = freecamp_core::ledger::Ledger::open(
+            &freecamp_core::config::ledger_path_for_exe(&exe_dir),
+        )
+        .ok()
+        .map(Arc::new);
         let (worker, events) = Worker::spawn(settings.clone());
-        Self {
+        let app = Self {
+            profile_lock,
             worker,
             events,
             settings,
@@ -326,11 +474,38 @@ impl FreecampApp {
             cover_enabled: true,
             dark,
             show_settings: false,
+            settings_draft: None,
+            draft_swapped: false,
+            settings_decision: None,
+            paused: false,
+            ledger,
+            bytes_progress: HashMap::new(),
+            speed_samples: Vec::new(),
+            dl_files_done: 0,
+            dl_files_total: 0,
+            dl_albums_done: 0,
+            dl_albums_total: 0,
+            dl_failed: 0,
+            shutting_down: false,
+            snapshot_dirty: false,
+            last_snapshot_write: std::time::Instant::now(),
+            view: CatalogueView::FreeList,
+            row_cache: Vec::new(),
+            row_prefix: vec![0.0],
+            cache_key: None,
+            list_version: 0,
+            limit_warned: false,
+            pending_confirm: None,
+            viewing_info: None,
+            confirm_remember: false,
             settings_tab: SettingsTab::Appearance,
             show_about: false,
             icons: HashMap::new(),
             position_checked: false,
-        }
+        };
+        let mut app = app;
+        app.restore_snapshot();
+        app
     }
 
     fn push_log(&mut self, level: LogLevel, msg: impl Into<String>) {
@@ -338,6 +513,723 @@ impl FreecampApp {
         if self.log.len() > 500 {
             let drop = self.log.len() - 500;
             self.log.drain(0..drop);
+        }
+    }
+
+    /// Restore the previous session representation from the crash snapshot
+    /// (if any). Entries are marked needs-update and refreshed by a
+    /// background Fetch; if that fails, the restored representation stays.
+    /// This never depends on a permanent Bandcamp metadata cache.
+    /// Wait (bounded) for the worker's shutdown acknowledgement,
+    /// draining log lines meanwhile.
+    fn wait_for_shutdown_ack(&mut self, timeout: std::time::Duration) -> bool {
+        let deadline = std::time::Instant::now() + timeout;
+        loop {
+            match self.events.try_recv() {
+                Ok(Event::ShutdownAck) => return true,
+                Ok(Event::Log { level, message }) => self.push_log(level, message),
+                Ok(_) => {}
+                Err(tokio::sync::mpsc::error::TryRecvError::Empty) => {
+                    if std::time::Instant::now() >= deadline {
+                        return false;
+                    }
+                    std::thread::sleep(std::time::Duration::from_millis(10));
+                }
+                Err(tokio::sync::mpsc::error::TryRecvError::Disconnected) => return false,
+            }
+        }
+    }
+
+    fn restore_snapshot(&mut self) {
+        use freecamp_core::session;
+        let Some(snap) = session::load_snapshot(&self.config_path) else {
+            return;
+        };
+        if snap.free_list.is_empty() {
+            return;
+        }
+        let mut urls = Vec::new();
+        for e in &snap.free_list {
+            urls.push(e.source_url.clone());
+            let tracks: Vec<TrackRow> = e
+                .tracks
+                .iter()
+                .map(|t| TrackRow {
+                    number: t.number,
+                    title: t.title.clone(),
+                    duration_secs: t.duration_secs,
+                    is_free: false,
+                    has_free_download: false,
+                    is_available: t.is_available,
+                    has_own_cover: false,
+                    art_id: None,
+                    title_link: None,
+                    selected: false,
+                    dl_state: RowDlState::Idle,
+                    dl_received: 0,
+                    dl_total: 0,
+                    is_placeholder: false,
+                    description: None,
+                    description_state: freecamp_core::model::DescriptionState::NotFetched,
+                    licence_kind: t.licence_kind,
+                    license_name: None,
+                    sample_rate_hz: None,
+                    artist: None,
+                    can_stream: t.can_stream,
+                    official_download: None,
+                    unreleased: false,
+                    copyright_notice: None,
+                    bit_depth: None,
+                    sample_rate_source: freecamp_core::model::QualitySource::Unknown,
+                    bit_depth_source: freecamp_core::model::QualitySource::Unknown,
+                })
+                .collect();
+            if e.kind == "track" {
+                if let Some(t) = tracks.into_iter().next() {
+                    self.standalone_tracks
+                        .push((t, e.source_url.clone(), false));
+                }
+            } else {
+                self.albums.push(AlbumRow {
+                    id: e.id,
+                    title: e.title.clone(),
+                    artist: e.artist.clone(),
+                    url: e.source_url.clone(),
+                    is_free: false,
+                    art_id: None,
+                    release_date: String::new(),
+                    source: e.source_url.clone(),
+                    tracks,
+                    selected: false,
+                    expanded: false,
+                    needs_update: true,
+                    dl_state: RowDlState::Idle,
+                    dl_received: 0,
+                    dl_total: 0,
+                    licence_kind: freecamp_core::model::LicenceKind::Unknown,
+                    license_name: None,
+                    copyright_notice: None,
+                    acquisition: freecamp_core::model::AcquisitionKind::Unknown,
+                    price: None,
+                    currency: None,
+                    is_preorder: false,
+                    subscriber_only: false,
+                    has_package_artwork: false,
+                    has_packages: false,
+                });
+            }
+        }
+        for sel in &snap.selection {
+            match sel.track_number {
+                None => {
+                    if let Some(a) = self.albums.iter_mut().find(|a| a.url == sel.source_url) {
+                        a.selected = true;
+                        for t in &mut a.tracks {
+                            t.selected = t.is_available;
+                        }
+                    }
+                    for st in self.standalone_tracks.iter_mut() {
+                        if st.1 == sel.source_url {
+                            st.2 = true;
+                            st.0.selected = true;
+                        }
+                    }
+                }
+                Some(n) => {
+                    if let Some(a) = self.albums.iter_mut().find(|a| a.url == sel.source_url) {
+                        for t in &mut a.tracks {
+                            if t.number == n {
+                                t.selected = true;
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        self.list_version += 1;
+        self.push_log(
+            LogLevel::Warn,
+            format!(
+                "restored previous session ({} entries, unverified — refreshing)",
+                urls.len()
+            ),
+        );
+        self.worker.send(Command::Fetch { urls });
+    }
+
+    /// Persist the current session representation to the crash snapshot.
+    fn write_snapshot(&mut self) {
+        use freecamp_core::session::{SessionEntry, SessionSelection, SessionTrack};
+        let mut entries: Vec<SessionEntry> = Vec::new();
+        let mut selection: Vec<SessionSelection> = Vec::new();
+        for a in &self.albums {
+            entries.push(SessionEntry {
+                source_url: a.url.clone(),
+                kind: "album".into(),
+                id: a.id,
+                title: a.title.clone(),
+                artist: a.artist.clone(),
+                tracks: a
+                    .tracks
+                    .iter()
+                    .map(|t| SessionTrack {
+                        number: t.number,
+                        title: t.title.clone(),
+                        duration_secs: t.duration_secs,
+                        is_available: t.is_available,
+                        can_stream: t.can_stream,
+                        licence_kind: t.licence_kind,
+                    })
+                    .collect(),
+                needs_update: a.needs_update,
+            });
+            if a.selected {
+                selection.push(SessionSelection {
+                    source_url: a.url.clone(),
+                    track_number: None,
+                });
+            }
+            for t in a.tracks.iter().filter(|t| t.selected) {
+                selection.push(SessionSelection {
+                    source_url: a.url.clone(),
+                    track_number: Some(t.number),
+                });
+            }
+        }
+        for (t, url, sel) in &self.standalone_tracks {
+            entries.push(SessionEntry {
+                source_url: url.clone(),
+                kind: "track".into(),
+                id: 0,
+                title: t.title.clone(),
+                artist: String::new(),
+                tracks: vec![SessionTrack {
+                    number: t.number,
+                    title: t.title.clone(),
+                    duration_secs: t.duration_secs,
+                    is_available: t.is_available,
+                    can_stream: t.can_stream,
+                    licence_kind: t.licence_kind,
+                }],
+                needs_update: false,
+            });
+            if *sel {
+                selection.push(SessionSelection {
+                    source_url: url.clone(),
+                    track_number: None,
+                });
+            }
+        }
+        if entries.is_empty() {
+            return;
+        }
+        let snap = freecamp_core::session::SessionSnapshot::new(entries, selection);
+        if let Err(e) = freecamp_core::session::write_snapshot(&self.config_path, &snap) {
+            self.push_log(LogLevel::Warn, format!("session snapshot: {e}"));
+        }
+    }
+
+    /// Staged settings draft accessor (created lazily from active settings).
+    fn draft_mut(&mut self) -> &mut freecamp_core::config::Settings {
+        self.settings_draft
+            .get_or_insert_with(|| self.settings.clone())
+    }
+
+    /// The settings object GUI edits should bind to: the draft view while
+    /// the Settings dialog holds the swap, otherwise the staged draft.
+    fn edit_settings(&mut self) -> &mut freecamp_core::config::Settings {
+        if self.draft_swapped {
+            &mut self.settings
+        } else {
+            self.draft_mut()
+        }
+    }
+
+    fn rebuild_metadata_from_settings(&mut self) {
+        self.metadata = self
+            .settings
+            .tags
+            .field_order
+            .iter()
+            .map(|n| MetadataField {
+                name: n.clone(),
+                value: String::new(),
+                multiline: n.eq_ignore_ascii_case("comment"),
+            })
+            .collect();
+        self.metadata_focus_sig.clear();
+    }
+
+    /// Stage sidebar layout changes into the draft (Apply required; the
+    /// config file is only written on normal exit).
+    fn stage_metadata_layout(&mut self) {
+        let names: Vec<String> = self.metadata.iter().map(|f| f.name.clone()).collect();
+        let customs: Vec<(String, String)> = self
+            .metadata
+            .iter()
+            .map(|f| {
+                (
+                    f.name.clone(),
+                    if f.multiline { "multiline" } else { "single" }.to_string(),
+                )
+            })
+            .collect();
+        let target = self.edit_settings();
+        target.tags.field_order = names;
+        target.tags.custom_fields = customs;
+        self.push_log(
+            LogLevel::Info,
+            "metadata layout staged — open Settings and Apply to save".to_string(),
+        );
+    }
+
+    fn free_release_count(&self) -> usize {
+        self.albums.len() + self.standalone_tracks.len()
+    }
+
+    /// Admit one new unique release within the configured limit.
+    /// Logs a warning once when the limit is reached.
+    fn admit_new_release(&mut self) -> bool {
+        let limit = self.settings.free.list_limit.clamp(1, 9999);
+        if self.free_release_count() < limit {
+            self.limit_warned = false;
+            return true;
+        }
+        if !self.limit_warned {
+            self.limit_warned = true;
+            self.push_log(
+                LogLevel::Warn,
+                format!(
+                    "Free List limit ({limit}) reached — new releases not added. Remove entries or raise the limit in Settings."
+                ),
+            );
+        }
+        false
+    }
+
+    // ---- confirmations (slug-based, remembered in the ledger) ----
+
+    fn request_confirm(&mut self, slug: &str, title: &str, message: String, action: ConfirmAction) {
+        if let Some(ledger) = &self.ledger {
+            match ledger.get_confirm(slug) {
+                Ok(Some(true)) => {
+                    self.execute_confirm(action);
+                    return;
+                }
+                Ok(Some(false)) => {
+                    self.push_log(
+                        LogLevel::Info,
+                        format!("{slug}: remembered No — nothing removed"),
+                    );
+                    return;
+                }
+                _ => {}
+            }
+        }
+        self.confirm_remember = false;
+        self.pending_confirm = Some(PendingConfirm {
+            slug: slug.to_string(),
+            title: title.to_string(),
+            message,
+            action,
+        });
+    }
+
+    fn request_remove_album(&mut self, url: &str) {
+        let label = self
+            .albums
+            .iter()
+            .find(|a| a.url == url)
+            .map(|a| format!("{} — {}", a.artist, a.title))
+            .unwrap_or_else(|| url.to_string());
+        self.request_confirm(
+            "free.remove-release",
+            "Remove release",
+            format!("Remove “{label}” from the Free List?\nDownloaded files and download history are kept."),
+            ConfirmAction::RemoveAlbum { url: url.to_string() },
+        );
+    }
+
+    fn request_remove_group(&mut self, domain: &str) {
+        self.request_confirm(
+            "free.remove-group",
+            "Remove group",
+            format!("Remove all releases from “{domain}” from the Free List?\nDownloaded files and download history are kept."),
+            ConfirmAction::RemoveGroup {
+                domain: domain.to_string(),
+            },
+        );
+    }
+
+    fn request_clear_free_list(&mut self) {
+        self.request_confirm(
+            "free.clear-list",
+            "Clear Free List",
+            "Clear the entire Free List?\nDownloaded files, partial downloads and download history are kept.".to_string(),
+            ConfirmAction::ClearFreeList,
+        );
+    }
+
+    fn execute_confirm(&mut self, action: ConfirmAction) {
+        match action {
+            ConfirmAction::RemoveAlbum { url } => {
+                self.albums.retain(|a| a.url != url);
+                self.standalone_tracks.retain(|(_, u, _)| u != &url);
+            }
+            ConfirmAction::RemoveGroup { domain } => {
+                self.albums
+                    .retain(|a| source_domain(&a.source, &a.url) != domain);
+                self.standalone_tracks
+                    .retain(|(_, u, _)| source_domain(u, u) != domain);
+                self.collapsed_groups.remove(&domain);
+            }
+            ConfirmAction::ClearFreeList => {
+                self.albums.clear();
+                self.standalone_tracks.clear();
+                self.collapsed_groups.clear();
+            }
+        }
+        // Catalogue removal only: ledger rows, downloaded files and
+        // partial downloads are deliberately untouched.
+        self.focused_rows.clear();
+        self.metadata_focus_sig.clear();
+        self.editing_metadata = None;
+        self.list_version += 1;
+        self.snapshot_dirty = true;
+        self.limit_warned = false;
+    }
+
+    /// Resolve the pending confirmation: persist the remembered choice
+    /// (when requested) and execute the action on Yes. Shared by the Yes /
+    /// No buttons, Escape, and the window close control (all No paths).
+    fn resolve_confirm(&mut self, yes: bool, remember: bool) {
+        let Some(pending) = self.pending_confirm.take() else {
+            return;
+        };
+        if remember {
+            if let Some(ledger) = &self.ledger {
+                let _ = ledger.set_confirm(&pending.slug, yes);
+            }
+        }
+        if yes {
+            self.execute_confirm(pending.action);
+            self.push_log(LogLevel::Info, format!("{}: confirmed", pending.slug));
+        } else {
+            self.push_log(LogLevel::Info, format!("{}: cancelled", pending.slug));
+        }
+    }
+
+    /// Track-description viewer (Stage 3E): shows the fetched individual
+    /// track description only; never the album description.
+    fn info_viewer_ui(&mut self, ctx: &Context) {
+        let Some((title, text)) = self.viewing_info.clone() else {
+            return;
+        };
+        let mut open = true;
+        let mut close_clicked = false;
+        egui::Window::new(format!("Track info — {title}"))
+            .open(&mut open)
+            .collapsible(false)
+            .resizable(true)
+            .default_width(420.0)
+            .anchor(egui::Align2::CENTER_CENTER, egui::vec2(0.0, 0.0))
+            .order(egui::Order::Foreground)
+            .show(ctx, |ui| {
+                egui::ScrollArea::vertical()
+                    .id_salt("track_info_scroll")
+                    .max_height(320.0)
+                    .show(ui, |ui| {
+                        ui.label(&text);
+                    });
+                if ui.button("Close").clicked() {
+                    close_clicked = true;
+                }
+            });
+        if close_clicked {
+            open = false;
+        }
+        if !open {
+            self.viewing_info = None;
+        }
+    }
+
+    fn confirm_ui(&mut self, ctx: &Context) {
+        let Some(pending) = &self.pending_confirm else {
+            return;
+        };
+        let mut decision: Option<bool> = None;
+        let mut remember = self.confirm_remember;
+        let title = pending.title.clone();
+        let message = pending.message.clone();
+        // `open` drives the window's visible close (✕) control; closing
+        // via ✕ is exactly No (including when Remember is checked).
+        let mut open = true;
+        egui::Window::new(&title)
+            .open(&mut open)
+            .collapsible(false)
+            .resizable(false)
+            .anchor(egui::Align2::CENTER_CENTER, egui::vec2(0.0, 0.0))
+            .order(egui::Order::Foreground)
+            .show(ctx, |ui| {
+                ui.label(&message);
+                ui.add_space(6.0);
+                ui.checkbox(&mut remember, "Remember my choice for this action");
+                ui.add_space(6.0);
+                ui.horizontal(|ui| {
+                    if ui.button("Yes").clicked() {
+                        decision = Some(true);
+                    }
+                    if ui.button("No").clicked() {
+                        decision = Some(false);
+                    }
+                });
+            });
+        self.confirm_remember = remember;
+        if !open && decision.is_none() {
+            decision = Some(false);
+        }
+        // Escape means No.
+        if decision.is_none() && ctx.input(|i| i.key_pressed(Key::Escape)) {
+            decision = Some(false);
+        }
+        if let Some(yes) = decision {
+            self.resolve_confirm(yes, remember);
+        }
+    }
+
+    /// Mark a finished release by stable identity (URL), never by title.
+    /// Returns true when a catalogue row matched.
+    fn apply_release_done(&mut self, release_key: &str) -> bool {
+        if release_key.is_empty() {
+            return false;
+        }
+        if let Some(a) = self.albums.iter_mut().find(|a| a.url == release_key) {
+            a.dl_state = RowDlState::Completed;
+            return true;
+        }
+        let mut matched = false;
+        for (t, url, sel) in &mut self.standalone_tracks {
+            if url == release_key {
+                t.dl_state = RowDlState::Completed;
+                *sel = t.selected;
+                matched = true;
+            }
+        }
+        matched
+    }
+
+    /// Mark a failed release by stable identity. Returns match status.
+    fn apply_failed_key(&mut self, release_key: &str) -> bool {
+        if release_key.is_empty() {
+            return false;
+        }
+        if let Some(a) = self.albums.iter_mut().find(|a| a.url == release_key) {
+            a.dl_state = RowDlState::Failed;
+            return true;
+        }
+        let mut matched = false;
+        for (t, url, _) in &mut self.standalone_tracks {
+            if url == release_key {
+                t.dl_state = RowDlState::Failed;
+                matched = true;
+            }
+        }
+        matched
+    }
+
+    /// Count a finished transfer toward track completion. Artwork and
+    /// release-level transfers (empty track key) never count.
+    fn note_file_done(&mut self, artwork: bool, track_key: &str) {
+        if !artwork && track_key.starts_with('#') {
+            self.dl_files_done += 1;
+        }
+    }
+
+    fn refresh_album_dl(a: &mut AlbumRow) {
+        a.dl_received = a.tracks.iter().map(|t| t.dl_received).sum();
+        a.dl_total = a.tracks.iter().map(|t| t.dl_total).sum();
+        if !a.tracks.is_empty() && a.tracks.iter().all(|t| t.dl_state == RowDlState::Completed) {
+            a.dl_state = RowDlState::Completed;
+        }
+    }
+
+    fn track_key_is_placeholder(&self, release: &str, track: &str) -> bool {
+        let Some(n) = track.strip_prefix('#').and_then(|x| x.parse::<u32>().ok()) else {
+            return false;
+        };
+        if let Some(a) = self.albums.iter().find(|a| a.url == release) {
+            return a
+                .tracks
+                .iter()
+                .find(|t| t.number == n)
+                .map(|t| t.is_placeholder)
+                .unwrap_or(false);
+        }
+        self.standalone_tracks
+            .iter()
+            .find(|(t, url, _)| url == release && t.number == n)
+            .map(|(t, _, _)| t.is_placeholder)
+            .unwrap_or(false)
+    }
+
+    /// Apply measured file properties by stable identity (Stage 3D).
+    /// Placeholders are never modified. No layout change: values are
+    /// carried on the row for later UI use.
+    fn apply_track_quality(
+        &mut self,
+        release: &str,
+        track: &str,
+        sample_rate_hz: Option<u32>,
+        bit_depth: Option<u8>,
+        sample_rate_source: freecamp_core::model::QualitySource,
+        bit_depth_source: freecamp_core::model::QualitySource,
+    ) {
+        if self.track_key_is_placeholder(release, track) {
+            return;
+        }
+        let n = track.strip_prefix('#').and_then(|x| x.parse::<u32>().ok());
+        let Some(n) = n else { return };
+        if let Some(a) = self.albums.iter_mut().find(|a| a.url == release) {
+            if let Some(t) = a.tracks.iter_mut().find(|t| t.number == n) {
+                if sample_rate_hz.is_some() {
+                    t.sample_rate_hz = sample_rate_hz;
+                }
+                if bit_depth.is_some() {
+                    t.bit_depth = bit_depth;
+                }
+                t.sample_rate_source = sample_rate_source;
+                t.bit_depth_source = bit_depth_source;
+            }
+            return;
+        }
+        for (t, url, _) in &mut self.standalone_tracks {
+            if url == release && t.number == n {
+                if sample_rate_hz.is_some() {
+                    t.sample_rate_hz = sample_rate_hz;
+                }
+                if bit_depth.is_some() {
+                    t.bit_depth = bit_depth;
+                }
+                t.sample_rate_source = sample_rate_source;
+                t.bit_depth_source = bit_depth_source;
+            }
+        }
+    }
+
+    /// Apply real byte progress by stable release/track identity.
+    fn apply_bytes(&mut self, release: &str, track: &str, received: u64, total: u64) {
+        let state = if self.paused {
+            RowDlState::Paused
+        } else {
+            RowDlState::Downloading
+        };
+        if !track.is_empty() {
+            let n = track.strip_prefix('#').and_then(|x| x.parse::<u32>().ok());
+            if let Some(n) = n {
+                if let Some(a) = self.albums.iter_mut().find(|a| a.url == release) {
+                    if let Some(t) = a.tracks.iter_mut().find(|t| t.number == n) {
+                        if t.is_placeholder {
+                            return;
+                        }
+                        t.dl_received = received;
+                        if total > 0 {
+                            t.dl_total = total;
+                        }
+                        if t.dl_state != RowDlState::Completed {
+                            t.dl_state = state;
+                        }
+                    }
+                    Self::refresh_album_dl(a);
+                    return;
+                }
+                for (t, url, _) in &mut self.standalone_tracks {
+                    if url == release && t.number == n && !t.is_placeholder {
+                        t.dl_received = received;
+                        if total > 0 {
+                            t.dl_total = total;
+                        }
+                        if t.dl_state != RowDlState::Completed {
+                            t.dl_state = state;
+                        }
+                    }
+                }
+            }
+        } else if let Some(a) = self.albums.iter_mut().find(|a| a.url == release) {
+            a.dl_received = received;
+            if total > 0 {
+                a.dl_total = total;
+            }
+            if a.dl_state != RowDlState::Completed {
+                a.dl_state = state;
+            }
+        }
+    }
+
+    /// Apply a finished transfer by stable identity + counters.
+    fn apply_file_done(&mut self, release: &str, track: &str, artwork: bool) {
+        if artwork {
+            return;
+        }
+        // Placeholders never count or complete (Stage 3B.1).
+        if self.track_key_is_placeholder(release, track) {
+            return;
+        }
+        self.note_file_done(artwork, track);
+        if !track.is_empty() {
+            let n = track.strip_prefix('#').and_then(|x| x.parse::<u32>().ok());
+            if let Some(n) = n {
+                if let Some(a) = self.albums.iter_mut().find(|a| a.url == release) {
+                    if let Some(t) = a.tracks.iter_mut().find(|t| t.number == n) {
+                        t.dl_state = RowDlState::Completed;
+                        if t.dl_total > 0 {
+                            t.dl_received = t.dl_total;
+                        }
+                    }
+                    Self::refresh_album_dl(a);
+                    return;
+                }
+                for (t, url, _) in &mut self.standalone_tracks {
+                    if url == release && t.number == n {
+                        t.dl_state = RowDlState::Completed;
+                        if t.dl_total > 0 {
+                            t.dl_received = t.dl_total;
+                        }
+                    }
+                }
+            }
+        } else if let Some(a) = self.albums.iter_mut().find(|a| a.url == release) {
+            if a.dl_state != RowDlState::Completed {
+                a.dl_state = RowDlState::Downloading;
+            }
+        }
+    }
+
+    fn mark_finished_row_states(&mut self) {
+        let fallback = if self.paused {
+            RowDlState::Paused
+        } else {
+            RowDlState::Failed
+        };
+        for a in &mut self.albums {
+            for t in &mut a.tracks {
+                if t.dl_state == RowDlState::Downloading {
+                    t.dl_state = fallback;
+                }
+            }
+            if a.dl_state == RowDlState::Downloading {
+                if !a.tracks.is_empty()
+                    && a.tracks.iter().all(|t| t.dl_state == RowDlState::Completed)
+                {
+                    a.dl_state = RowDlState::Completed;
+                } else {
+                    a.dl_state = fallback;
+                }
+            }
+        }
+        for (t, _, _) in &mut self.standalone_tracks {
+            if t.dl_state == RowDlState::Downloading {
+                t.dl_state = fallback;
+            }
         }
     }
 
@@ -360,11 +1252,30 @@ impl FreecampApp {
                     tracks,
                     art_id,
                     release_date,
+                    licence_kind,
+                    license_name,
+                    copyright_notice,
+                    acquisition,
+                    price,
+                    currency,
+                    is_preorder,
+                    subscriber_only,
+                    has_package_artwork,
+                    has_packages,
                 } => {
                     self.push_log(
                         LogLevel::Info,
                         format!("album: {title} ({artist}, {} tracks)", tracks.len()),
                     );
+                    let is_new = !self
+                        .albums
+                        .iter()
+                        .any(|a| (a.id != 0 && a.id == id) || a.url == url);
+                    if is_new && !self.admit_new_release() {
+                        continue;
+                    }
+                    self.snapshot_dirty = true;
+                    self.list_version += 1;
                     upsert_album(
                         &mut self.albums,
                         AlbumRow {
@@ -377,6 +1288,20 @@ impl FreecampApp {
                             tracks,
                             selected: false,
                             expanded: false,
+                            needs_update: false,
+                            dl_state: RowDlState::Idle,
+                            dl_received: 0,
+                            dl_total: 0,
+                            licence_kind,
+                            license_name,
+                            copyright_notice,
+                            acquisition,
+                            price,
+                            currency,
+                            is_preorder,
+                            subscriber_only,
+                            has_package_artwork,
+                            has_packages,
                             release_date,
                             source,
                         },
@@ -390,9 +1315,14 @@ impl FreecampApp {
                     is_free,
                     art_id,
                     duration_secs,
+                    licence_kind,
+                    license_name,
                 } => {
                     self.push_log(LogLevel::Info, format!("track: {title} ({artist})"));
                     if self.standalone_tracks.iter().any(|(_, u, _)| u == &url) {
+                        continue;
+                    }
+                    if !self.admit_new_release() {
                         continue;
                     }
                     let tr = TrackRow {
@@ -404,8 +1334,27 @@ impl FreecampApp {
                         is_available: true,
                         has_own_cover: false,
                         art_id,
+                        title_link: None,
                         selected: false,
+                        dl_state: RowDlState::Idle,
+                        dl_received: 0,
+                        dl_total: 0,
+                        is_placeholder: false,
+                        description: None,
+                        description_state: freecamp_core::model::DescriptionState::NotFetched,
+                        licence_kind,
+                        license_name,
+                        sample_rate_hz: None,
+                        artist: Some(artist.clone()),
+                        can_stream: duration_secs > 0.0,
+                        official_download: None,
+                        unreleased: false,
+                        copyright_notice: None,
+                        bit_depth: None,
+                        sample_rate_source: freecamp_core::model::QualitySource::Unknown,
+                        bit_depth_source: freecamp_core::model::QualitySource::Unknown,
                     };
+                    self.snapshot_dirty = true;
                     self.standalone_tracks.push((tr, url, false));
                 }
                 Event::CollectionItem {
@@ -427,11 +1376,58 @@ impl FreecampApp {
                 Event::Progress { name, fraction } => {
                     self.progress.insert(name, fraction);
                 }
-                Event::FileDone { name } => {
+                Event::Bytes {
+                    release_key,
+                    track_key,
+                    artwork: _artwork,
+                    name,
+                    received,
+                    total,
+                } => {
+                    self.bytes_progress.insert(name.clone(), (received, total));
+                    if total > 0 {
+                        self.progress.insert(name, received as f32 / total as f32);
+                    }
+                    self.apply_bytes(&release_key, &track_key, received, total);
+                }
+                Event::FileDone {
+                    release_key,
+                    track_key,
+                    artwork,
+                    name,
+                } => {
                     self.done_files.insert(name.clone());
                     self.progress.insert(name, 1.0);
+                    self.apply_file_done(&release_key, &track_key, artwork);
                 }
-                Event::ReleaseDone { title, files } => {
+                Event::ShutdownAck => {
+                    self.push_log(LogLevel::Info, "worker shutdown acknowledged");
+                }
+                Event::TrackQuality {
+                    release_key,
+                    track_key,
+                    sample_rate_hz,
+                    bit_depth,
+                    sample_rate_source,
+                    bit_depth_source,
+                } => {
+                    self.apply_track_quality(
+                        &release_key,
+                        &track_key,
+                        sample_rate_hz,
+                        bit_depth,
+                        sample_rate_source,
+                        bit_depth_source,
+                    );
+                }
+                Event::ReleaseDone {
+                    release_key,
+                    title,
+                    files,
+                } => {
+                    if self.apply_release_done(&release_key) {
+                        self.dl_albums_done += 1;
+                    }
                     self.push_log(LogLevel::Info, format!("done: {title} ({files} files)"));
                 }
                 Event::Finished { jobs, files } => {
@@ -440,8 +1436,17 @@ impl FreecampApp {
                         format!("finished: {jobs} job(s), {files} file(s)"),
                     );
                     self.downloading = false;
+                    self.mark_finished_row_states();
+                    self.paused = false;
                 }
-                Event::Failed { title, message } => {
+                Event::Failed {
+                    release_key,
+                    title,
+                    message,
+                } => {
+                    if self.apply_failed_key(&release_key) {
+                        self.dl_failed += 1;
+                    }
                     self.push_log(LogLevel::Error, format!("failed: {title}: {message}"));
                 }
                 Event::CoverBytes { art_id, bytes } => {
@@ -466,21 +1471,81 @@ impl FreecampApp {
     }
 
     fn start_download(&mut self) {
-        let urls: Vec<String> = self
-            .urls
-            .iter()
-            .filter(|u| !u.trim().is_empty())
-            .cloned()
-            .collect();
-        if urls.is_empty() {
-            self.push_log(LogLevel::Warn, self.translator.t("status.no_urls"));
+        if self.shutting_down {
+            return;
+        }
+        // Download exactly the selection (completed work is skipped by the
+        // pipeline's ledger check, never re-downloaded blindly).
+        let mut items: Vec<DownloadItem> = Vec::new();
+        let mut expected: usize = 0;
+        for a in &self.albums {
+            let available: Vec<&TrackRow> = a.tracks.iter().filter(|t| t.is_available).collect();
+            let selected: Vec<&TrackRow> =
+                available.iter().filter(|t| t.selected).cloned().collect();
+            if selected.is_empty() {
+                continue;
+            }
+            expected += selected.len();
+            if selected.len() == available.len() {
+                items.push(DownloadItem {
+                    url: a.url.clone(),
+                    only_tracks: None,
+                });
+            } else {
+                items.push(DownloadItem {
+                    url: a.url.clone(),
+                    only_tracks: Some(selected.iter().map(|t| t.number).collect()),
+                });
+            }
+        }
+        for (t, url, sel) in &self.standalone_tracks {
+            if *sel {
+                expected += 1;
+                let _ = t;
+                items.push(DownloadItem {
+                    url: url.clone(),
+                    only_tracks: None,
+                });
+            }
+        }
+        if items.is_empty() {
+            self.push_log(LogLevel::Warn, "nothing selected to download");
             return;
         }
         self.downloading = true;
+        self.paused = false;
         self.progress.clear();
         self.done_files.clear();
+        self.bytes_progress.clear();
+        self.speed_samples.clear();
+        self.dl_files_done = 0;
+        self.dl_files_total = expected;
+        self.dl_albums_done = 0;
+        self.dl_albums_total = items.len();
+        self.dl_failed = 0;
+        for a in &mut self.albums {
+            for t in &mut a.tracks {
+                if t.selected && t.is_available {
+                    t.dl_state = RowDlState::Downloading;
+                    t.dl_received = 0;
+                    t.dl_total = 0;
+                }
+            }
+            if a.tracks.iter().any(|t| t.selected) {
+                a.dl_state = RowDlState::Downloading;
+                a.dl_received = 0;
+                a.dl_total = 0;
+            }
+        }
+        for (t, _, sel) in &mut self.standalone_tracks {
+            if *sel {
+                t.dl_state = RowDlState::Downloading;
+                t.dl_received = 0;
+                t.dl_total = 0;
+            }
+        }
         self.worker.send(Command::Download {
-            urls,
+            items,
             out_dir: self.settings.download_path.clone(),
             pattern: self.settings.pattern.clone(),
         });
@@ -555,6 +1620,9 @@ impl FreecampApp {
     }
 
     fn do_fetch(&mut self) {
+        if self.shutting_down {
+            return;
+        }
         self.collect_urls();
         if self.urls.is_empty() {
             self.push_log(LogLevel::Warn, "no valid Bandcamp links found");
@@ -571,7 +1639,9 @@ impl FreecampApp {
         });
     }
 
-    fn persist_settings(&mut self) {
+    /// Activate the applied draft in memory and push it to the worker.
+    /// Deliberately does NOT write the config file (exit-only persistence).
+    fn apply_settings_draft(&mut self) {
         if self.settings.download_path.trim().is_empty() {
             self.settings.download_path = default_download_dir();
         }
@@ -581,32 +1651,12 @@ impl FreecampApp {
                 .mail_providers
                 .push("guerrillamail".to_string());
         }
-        self.settings.tags.field_order = self
-            .metadata
-            .iter()
-            .map(|f| f.name.clone())
-            .collect::<Vec<_>>();
-        self.settings.tags.custom_fields = self
-            .metadata
-            .iter()
-            .map(|f| {
-                (
-                    f.name.clone(),
-                    if f.multiline { "multiline" } else { "single" }.to_string(),
-                )
-            })
-            .collect();
-        let path = self.config_path();
-        let _ = freecamp_core::config::save(&path, &self.settings);
-    }
-
-    fn save_settings(&mut self) {
-        self.persist_settings();
         self.push_log(
             LogLevel::Info,
-            self.translator
-                .t("status.settings_saved")
-                .replace("{}", &self.config_path().display().to_string()),
+            format!(
+                "settings applied (saved on exit): {}",
+                self.config_path().display()
+            ),
         );
         let lang = if self.settings.language.trim().is_empty() {
             "en"
@@ -618,7 +1668,62 @@ impl FreecampApp {
             .send(Command::UpdateSettings(Box::new(self.settings.clone())));
     }
 
+    /// Persist configuration to disk. Called ONLY on normal exit.
+    /// Handles location migration: write + verify the new location first,
+    /// only then retire the old primary (renamed aside, never destroyed
+    /// before verification).
+    fn save_config_to_disk(&mut self) {
+        let exe = exe_dir();
+        let target = freecamp_core::config::config_path(self.settings.location, &exe);
+        if target != self.config_path {
+            match freecamp_core::config::save(&target, &self.settings) {
+                Ok(_) => {
+                    let verified = freecamp_core::config::serialize_settings(&self.settings)
+                        .ok()
+                        .zip(std::fs::read_to_string(&target).ok())
+                        .map(|(a, b)| a == b)
+                        .unwrap_or(false);
+                    if verified {
+                        if self.config_path.exists() {
+                            let ts = std::time::SystemTime::now()
+                                .duration_since(std::time::UNIX_EPOCH)
+                                .map(|d| d.as_secs())
+                                .unwrap_or(0);
+                            let aside = PathBuf::from(format!(
+                                "{}.migrated-{ts}",
+                                self.config_path.display()
+                            ));
+                            let _ = std::fs::rename(&self.config_path, &aside);
+                            let old_bak = freecamp_core::config::backup_path(&self.config_path);
+                            if old_bak.exists() {
+                                let _ = std::fs::rename(
+                                    &old_bak,
+                                    PathBuf::from(format!("{}.migrated-{ts}", old_bak.display())),
+                                );
+                            }
+                        }
+                    } else {
+                        self.push_log(
+                            LogLevel::Error,
+                            "config location migration FAILED verification; kept old location"
+                                .to_string(),
+                        );
+                    }
+                }
+                Err(e) => {
+                    self.push_log(
+                        LogLevel::Error,
+                        format!("config save to {} failed: {e}", target.display()),
+                    );
+                }
+            }
+        } else if let Err(e) = freecamp_core::config::save(&self.config_path, &self.settings) {
+            self.push_log(LogLevel::Error, format!("config save failed: {e}"));
+        }
+    }
+
     fn set_album_checked(&mut self, album: usize, checked: bool) {
+        self.snapshot_dirty = true;
         if let Some(a) = self.albums.get_mut(album) {
             a.selected = checked;
             for t in &mut a.tracks {
@@ -630,6 +1735,7 @@ impl FreecampApp {
     }
 
     fn set_track_checked(&mut self, album: usize, track: usize, checked: bool) {
+        self.snapshot_dirty = true;
         if let Some(a) = self.albums.get_mut(album) {
             if let Some(t) = a.tracks.get_mut(track) {
                 if t.is_available {
@@ -659,16 +1765,31 @@ impl FreecampApp {
         }
     }
 
+    fn is_placeholder_row(&self, row: RowRef) -> bool {
+        row.track
+            .and_then(|t| self.albums.get(row.album).and_then(|a| a.tracks.get(t)))
+            .map(|t| t.is_placeholder)
+            .unwrap_or(false)
+    }
+
     fn apply_row_click(&mut self, row: RowRef, visible: &[RowRef], mods: egui::Modifiers) {
+        if self.is_placeholder_row(row) {
+            return;
+        }
         if mods.shift {
             let anchor = self.focus_anchor.unwrap_or(row);
             let pa = visible.iter().position(|r| *r == anchor);
             let pc = visible.iter().position(|r| *r == row);
             if let (Some(pa), Some(pc)) = (pa, pc) {
                 let (lo, hi) = if pa <= pc { (pa, pc) } else { (pc, pa) };
+                let range: Vec<RowRef> = visible[lo..=hi]
+                    .iter()
+                    .cloned()
+                    .filter(|r| !self.is_placeholder_row(*r))
+                    .collect();
                 apply_shift_range(
                     &mut self.focused_rows,
-                    &visible[lo..=hi],
+                    &range,
                     self.settings.range_selection,
                 );
             } else {
@@ -737,38 +1858,93 @@ impl FreecampApp {
         self.edit_buffer.clear();
     }
 
+    /// Source value for one row from Bandcamp data only (no overrides).
+    fn source_value_for(&self, a: &AlbumRow, row: &RowRef, name: &str) -> String {
+        let key = name.to_lowercase();
+        match key.as_str() {
+            "artist" | "album artist" => a.artist.clone(),
+            "album" => a.title.clone(),
+            "title" => row
+                .track
+                .and_then(|t| a.tracks.get(t))
+                .map(|t| t.title.clone())
+                .unwrap_or_default(),
+            "track" | "tracknumber" => row
+                .track
+                .and_then(|t| a.tracks.get(t))
+                .map(|t| format_track_number(t.number, a.tracks.len()))
+                .unwrap_or_default(),
+            "date" => a.release_date.clone(),
+            "year" => a
+                .release_date
+                .get(0..4)
+                .filter(|y| y.chars().all(|c| c.is_ascii_digit()))
+                .unwrap_or("")
+                .to_string(),
+            _ => String::new(),
+        }
+    }
+
+    fn track_key_for(a: &AlbumRow, row: &RowRef) -> String {
+        row.track
+            .and_then(|t| a.tracks.get(t))
+            .map(|t| {
+                t.title_link
+                    .clone()
+                    .unwrap_or_else(|| format!("#{}", t.number))
+            })
+            .unwrap_or_default()
+    }
+
+    fn override_value(&self, a: &AlbumRow, row: &RowRef, name: &str) -> Option<String> {
+        let ledger = self.ledger.as_ref()?;
+        let track_key = Self::track_key_for(a, row);
+        ledger
+            .get_override(&a.url, &track_key, &name.to_lowercase())
+            .ok()
+            .flatten()
+    }
+
+    /// Persist a confirmed metadata-value edit as field-level overrides
+    /// (original Bandcamp value recorded for later conflict detection).
+    /// Editing back to the source value removes the override.
+    fn persist_metadata_override(&mut self, field_name: &str, new_value: &str) {
+        let Some(ledger) = self.ledger.clone() else {
+            self.push_log(
+                LogLevel::Warn,
+                "metadata override not saved: ledger unavailable".to_string(),
+            );
+            return;
+        };
+        let field = field_name.to_lowercase();
+        for row in self.focused_rows.clone() {
+            let Some(a) = self.albums.get(row.album) else {
+                continue;
+            };
+            let original = self.source_value_for(a, &row, field_name);
+            let track_key = Self::track_key_for(a, &row);
+            if new_value == original {
+                let _ = ledger.delete_override(&a.url, &track_key, &field);
+            } else if let Err(e) =
+                ledger.set_override(&a.url, &track_key, &field, &original, new_value)
+            {
+                self.push_log(LogLevel::Warn, format!("metadata override: {e}"));
+            }
+        }
+    }
+
     fn metadata_value(&self, name: &str) -> String {
         if self.focused_rows.is_empty() {
             return String::new();
         }
-        let key = name.to_lowercase();
         let mut values = Vec::new();
         for row in &self.focused_rows {
             let Some(a) = self.albums.get(row.album) else {
                 continue;
             };
-            let value = match key.as_str() {
-                "artist" | "album artist" => a.artist.clone(),
-                "album" => a.title.clone(),
-                "title" => row
-                    .track
-                    .and_then(|t| a.tracks.get(t))
-                    .map(|t| t.title.clone())
-                    .unwrap_or_default(),
-                "track" | "tracknumber" => row
-                    .track
-                    .and_then(|t| a.tracks.get(t))
-                    .map(|t| format_track_number(t.number, a.tracks.len()))
-                    .unwrap_or_default(),
-                "date" => a.release_date.clone(),
-                "year" => a
-                    .release_date
-                    .get(0..4)
-                    .filter(|y| y.chars().all(|c| c.is_ascii_digit()))
-                    .unwrap_or("")
-                    .to_string(),
-                _ => String::new(),
-            };
+            let value = self
+                .override_value(a, row, name)
+                .unwrap_or_else(|| self.source_value_for(a, row, name));
             values.push(value);
         }
         if values.is_empty() {
@@ -794,6 +1970,27 @@ impl FreecampApp {
 impl eframe::App for FreecampApp {
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
         self.drain_events();
+        if self.snapshot_dirty
+            && self.last_snapshot_write.elapsed() > std::time::Duration::from_secs(1)
+        {
+            self.write_snapshot();
+            self.snapshot_dirty = false;
+            self.last_snapshot_write = std::time::Instant::now();
+        }
+        if self.downloading {
+            let total_received: u64 = self.bytes_progress.values().map(|(r, _)| *r).sum();
+            let now = std::time::Instant::now();
+            let due = self
+                .speed_samples
+                .last()
+                .map(|(t, _)| now.duration_since(*t) >= std::time::Duration::from_millis(250))
+                .unwrap_or(true);
+            if due {
+                self.speed_samples.push((now, total_received));
+            }
+            let cutoff = now - std::time::Duration::from_millis(2500);
+            self.speed_samples.retain(|(t, _)| *t >= cutoff);
+        }
         self.update_window_state(ctx);
 
         // Theme + palette.
@@ -912,28 +2109,56 @@ impl eframe::App for FreecampApp {
         self.settings_ui(ctx);
         self.about_ui(ctx);
         self.add_field_window(ctx);
+        self.confirm_ui(ctx);
+        self.info_viewer_ui(ctx);
     }
 
     fn on_exit(&mut self, _gl: Option<&eframe::glow::Context>) {
+        // If the Settings dialog is mid-swap at exit, discard the draft:
+        // only applied (active) settings may reach disk.
+        if self.draft_swapped {
+            if let Some(draft) = self.settings_draft.as_mut() {
+                std::mem::swap(&mut self.settings, draft);
+            }
+            self.draft_swapped = false;
+            self.settings_draft = None;
+        }
         self.settings.window.link_ratio = self.link_ratio;
-        self.persist_settings();
+
+        // Acknowledged shutdown protocol:
+        // 1) stop accepting new jobs, 2) worker pauses transfers (sidecars
+        //    persisted) and checkpoints the ledger, 3) wait for the
+        //    worker's ack AND thread termination, 4) save configuration,
+        // 5) only then remove the crash snapshot.
+        self.shutting_down = true;
+        self.worker.send(Command::Shutdown);
+        let acked = self.wait_for_shutdown_ack(std::time::Duration::from_secs(15));
+        let stopped = acked && self.worker.wait_finished(std::time::Duration::from_secs(5));
+
+        self.save_config_to_disk();
+
+        if stopped {
+            freecamp_core::session::remove_snapshot(&self.config_path);
+        } else {
+            // Never delete the crash snapshot unless the worker confirmed
+            // a clean stop: the next launch can then restore the session.
+            self.push_log(
+                LogLevel::Error,
+                "worker did not confirm shutdown; session snapshot retained".to_string(),
+            );
+        }
+        self.worker.send(Command::Quit);
     }
 }
 
 impl FreecampApp {
     fn update_window_state(&mut self, ctx: &Context) {
         let viewport = ctx.input(|i| i.viewport().clone());
-        let maximized = viewport.maximized.unwrap_or_else(|| {
-            match (viewport.inner_rect, viewport.monitor_size) {
-                (Some(inner), Some(monitor)) => {
-                    inner.width() >= monitor.x - 2.0 && inner.height() >= monitor.y - 2.0
-                }
-                _ => self.settings.window.maximized,
-            }
-        });
+        // None = unknown: keep the stored value, never infer from geometry.
+        let maximized = viewport.maximized.unwrap_or(self.settings.window.maximized);
         if maximized != self.settings.window.maximized {
+            // In-memory only; persisted on normal exit (never per-frame).
             self.settings.window.maximized = maximized;
-            self.persist_settings();
         }
         if !maximized {
             if let Some(rect) = viewport.outer_rect {
@@ -960,66 +2185,116 @@ impl FreecampApp {
         }
     }
 
+    fn current_speed_bps(&self) -> f64 {
+        let (Some(first), Some(last)) = (self.speed_samples.first(), self.speed_samples.last())
+        else {
+            return 0.0;
+        };
+        let dt = last.0.duration_since(first.0).as_secs_f64();
+        if dt < 0.2 || last.1 <= first.1 {
+            return 0.0;
+        }
+        (last.1 - first.1) as f64 / dt
+    }
+
+    fn download_status_text(&self) -> String {
+        let speed = self.current_speed_bps();
+        let speed_s = if speed > 1024.0 * 1024.0 {
+            format!("{:.1} MB/s", speed / 1048576.0)
+        } else if speed >= 1024.0 {
+            format!("{:.0} KB/s", speed / 1024.0)
+        } else if speed > 0.5 {
+            format!("{speed:.0} B/s")
+        } else {
+            "—".to_string()
+        };
+        if self.downloading || self.dl_files_total > 0 {
+            format!(
+                "↓ {speed_s} · albums {}/{} · tracks {}/{} · ✕{}",
+                self.dl_albums_done,
+                self.dl_albums_total,
+                self.dl_files_done,
+                self.dl_files_total,
+                self.dl_failed
+            )
+        } else {
+            format!("↓ {speed_s}")
+        }
+    }
+
     fn bottom_panel_ui(&mut self, ctx: &Context, accent: Color32, danger: Color32) {
         let default_path = default_download_dir();
         let default_pattern = freecamp_core::config::Settings::default().pattern;
         egui::TopBottomPanel::bottom("bottom").show(ctx, |ui| {
             ui.add_space(4.0);
             ui.horizontal(|ui| {
+                ui.label(self.download_status_text());
                 ui.label(self.translator.t("label.path"));
                 let reserve = buttons_reserve(ui, &["Browse"]);
                 let width = (ui.available_width() - reserve).max(120.0);
                 let path_response = ui.add(
-                    egui::TextEdit::singleline(&mut self.settings.download_path)
+                    egui::TextEdit::singleline(&mut self.edit_settings().download_path)
                         .desired_width(width),
                 );
                 text_context_menu_with_default(
                     ui,
                     &path_response,
-                    &mut self.settings.download_path,
+                    &mut self.edit_settings().download_path,
                     Some(&default_path),
                 );
                 if ui.button("Browse").clicked() {
                     if let Some(p) = rfd::FileDialog::new().pick_folder() {
-                        self.settings.download_path = p.display().to_string();
+                        self.edit_settings().download_path = p.display().to_string();
                     }
                 }
             });
             ui.horizontal(|ui| {
                 ui.label(self.translator.t("label.pattern"));
-                let download_label = if self.downloading {
-                    format!("■ {}", self.translator.t("button.stop"))
-                } else {
-                    format!("⬇ {}", self.translator.t("button.download"))
-                };
+                let download_label = format!("⬇ {}", self.translator.t("button.download"));
                 let settings_label = format!("⚙ {}", self.translator.t("button.settings"));
                 let about_label = format!("? {}", self.translator.t("button.about"));
                 let reserve =
                     buttons_reserve(ui, &[&download_label, &settings_label, &about_label]);
                 let width = (ui.available_width() - reserve).max(100.0);
                 let pattern_response = ui.add(
-                    egui::TextEdit::singleline(&mut self.settings.pattern).desired_width(width),
+                    egui::TextEdit::singleline(&mut self.edit_settings().pattern)
+                        .desired_width(width),
                 );
                 text_context_menu_with_default(
                     ui,
                     &pattern_response,
-                    &mut self.settings.pattern,
+                    &mut self.edit_settings().pattern,
                     Some(&default_pattern),
                 );
                 pattern_response.on_hover_ui(pattern_help_ui);
                 if self.downloading {
+                    let (label, fill) = if self.paused {
+                        ("▶ Resume".to_string(), accent)
+                    } else {
+                        ("❚❚ Pause".to_string(), danger)
+                    };
                     if ui
-                        .add(egui::Button::new(RichText::new(download_label).strong()).fill(danger))
+                        .add(egui::Button::new(RichText::new(label).strong()).fill(fill))
                         .clicked()
                     {
-                        self.worker.send(Command::Stop);
-                        self.push_log(LogLevel::Warn, "stop requested");
+                        if self.paused {
+                            self.worker.send(Command::Resume);
+                            self.paused = false;
+                            self.push_log(LogLevel::Info, "resumed");
+                        } else {
+                            self.worker.send(Command::Pause);
+                            self.paused = true;
+                            self.push_log(LogLevel::Warn, "paused");
+                        }
                     }
                 } else if ui
                     .add(egui::Button::new(RichText::new(download_label).strong()).fill(accent))
                     .clicked()
                 {
-                    self.start_download();
+                    match self.view {
+                        CatalogueView::FreeList => self.start_download(),
+                        CatalogueView::Collection => self.start_collection_download(),
+                    }
                 }
                 if ui.button(settings_label).clicked() {
                     self.show_settings = true;
@@ -1122,7 +2397,12 @@ impl FreecampApp {
                 |ui| {
                     ui.set_clip_rect(center_rect.intersect(ui.clip_rect()));
                     ui.set_min_size(center_rect.size());
-                    self.release_list_ui(ui, center_rect, accent);
+                    match self.view {
+                        CatalogueView::FreeList => self.release_list_ui(ui, center_rect, accent),
+                        CatalogueView::Collection => {
+                            self.collection_list_ui(ui, center_rect, accent)
+                        }
+                    }
                 },
             );
             // Keep the cover consistent with the selection made in the list
@@ -1329,13 +2609,89 @@ impl FreecampApp {
         paint_h_splitter(ui, split_rect, split_resp.hovered() || split_resp.dragged());
     }
 
+    fn view_switch_ui(&mut self, ui: &mut egui::Ui) {
+        ui.horizontal(|ui| {
+            if ui
+                .selectable_label(self.view == CatalogueView::FreeList, "Free List")
+                .clicked()
+            {
+                self.view = CatalogueView::FreeList;
+            }
+            let coll_label = format!("Collection ({})", self.collection.len());
+            if ui
+                .selectable_label(self.view == CatalogueView::Collection, coll_label)
+                .clicked()
+            {
+                self.view = CatalogueView::Collection;
+            }
+        });
+        ui.add_space(4.0);
+    }
+
+    fn collection_list_ui(&mut self, ui: &mut egui::Ui, rect: Rect, _accent: Color32) {
+        ui.set_clip_rect(rect.intersect(ui.clip_rect()));
+        self.view_switch_ui(ui);
+        ui.label(
+            RichText::new("Bandcamp Collection — purchased items")
+                .strong()
+                .small()
+                .color(ui.visuals().weak_text_color()),
+        );
+        ui.add_space(4.0);
+        if self.collection.is_empty() {
+            ui.label("No collection items fetched yet. Use the collection fetch in the left pane.");
+            return;
+        }
+        // Virtualized like the Free List: selection lives on the complete
+        // dataset (self.collection); only the visible window is rendered.
+        const ROW_H: f32 = 24.0;
+        egui::ScrollArea::vertical()
+            .id_salt("collection_scroll")
+            .auto_shrink([false, false])
+            .scroll_bar_visibility(ScrollBarVisibility::AlwaysVisible)
+            .drag_to_scroll(false)
+            .show(ui, |ui| {
+                ui.spacing_mut().item_spacing.y = 0.0;
+                let content_top = ui.cursor().min.y;
+                let clip = ui.clip_rect();
+                let offset = (clip.min.y - content_top).max(0.0);
+                let total = self.collection.len();
+                let (start, end) = visible_range_uniform(total, ROW_H, offset, clip.height());
+                let top_h = start as f32 * ROW_H;
+                if top_h > 0.0 {
+                    ui.allocate_space(egui::vec2(1.0, top_h));
+                }
+                for c in &mut self.collection[start..end] {
+                    ui.allocate_ui_with_layout(
+                        egui::vec2(ui.available_width(), ROW_H),
+                        Layout::left_to_right(Align::Center),
+                        |ui| {
+                            ui.spacing_mut().item_spacing.y = 0.0;
+                            ui.checkbox(&mut c.selected, "");
+                            ui.label(&c.title);
+                            ui.label(
+                                RichText::new(&c.item_type)
+                                    .small()
+                                    .color(ui.visuals().weak_text_color()),
+                            );
+                        },
+                    );
+                }
+                let bottom_h = (total - end) as f32 * ROW_H;
+                if bottom_h > 0.0 {
+                    ui.allocate_space(egui::vec2(1.0, bottom_h));
+                }
+            });
+    }
+
     fn release_list_ui(&mut self, ui: &mut egui::Ui, rect: Rect, accent: Color32) {
         ui.set_clip_rect(rect.intersect(ui.clip_rect()));
+        self.view_switch_ui(ui);
         self.control_bar_ui(ui);
-        let columns = self.columns_for((ui.available_width() - 16.0).max(120.0));
-        self.header_ui(ui, columns);
-        let groups = self.filtered_groups();
-        let visible_rows = self.visible_rows(&groups);
+        let pane_w = (ui.available_width() - 16.0).max(120.0);
+        let content_w = pane_w.max(MIN_CONTENT_W);
+        let columns = self.columns_for(content_w);
+        self.ensure_row_cache();
         let mut actions = ReleaseActions::default();
         {
             let albums = &self.albums;
@@ -1343,6 +2699,11 @@ impl FreecampApp {
             let collapsed = &self.collapsed_groups;
             let icons = &mut self.icons;
             let downloading = self.downloading;
+            let paused = self.paused;
+            let status_colors = self.settings.status_colors.clone();
+            let configured_format = configured_format_label(&self.settings.free.format);
+            let row_cache = &self.row_cache;
+            let row_prefix = &self.row_prefix;
             let selection_bg =
                 ui.visuals()
                     .selection
@@ -1350,91 +2711,152 @@ impl FreecampApp {
                     .gamma_multiply(if self.dark { 0.38 } else { 0.26 });
             let divider = ui.visuals().weak_text_color().gamma_multiply(0.45);
             let faint = ui.visuals().faint_bg_color;
-            egui::ScrollArea::vertical()
-                .id_salt("release_list_scroll")
+            egui::ScrollArea::horizontal()
+                .id_salt("release_hscroll")
                 .auto_shrink([false, false])
                 .scroll_bar_visibility(ScrollBarVisibility::AlwaysVisible)
-                .drag_to_scroll(false)
                 .show(ui, |ui| {
-                    ui.spacing_mut().item_spacing.y = 0.0;
-                    for (source, indices) in &groups {
-                        let is_collapsed = collapsed.contains(source);
-                        if group_header_ui(ui, source, indices.len(), !is_collapsed, icons, faint) {
-                            actions.toggle_group = Some(source.clone());
-                        }
-                        if is_collapsed {
-                            continue;
-                        }
-                        for &i in indices {
-                            let row = RowRef {
-                                album: i,
-                                track: None,
-                            };
-                            let action = album_row_ui(
-                                ui,
-                                &albums[i],
-                                row,
-                                columns,
-                                focused.contains(&row),
-                                downloading,
-                                icons,
-                                selection_bg,
-                                divider,
-                            );
-                            if action.clicked_row {
-                                actions.clicked_row = Some(row);
+                    ui.set_min_width(content_w);
+                    Self::header_ui(ui, columns, &mut self.settings.window);
+                    egui::ScrollArea::vertical()
+                        .id_salt("release_list_scroll")
+                        .auto_shrink([false, false])
+                        .scroll_bar_visibility(ScrollBarVisibility::AlwaysVisible)
+                        .drag_to_scroll(false)
+                        .show(ui, |ui| {
+                            ui.spacing_mut().item_spacing.y = 0.0;
+                            let content_top = ui.cursor().min.y;
+                            let clip = ui.clip_rect();
+                            let offset = (clip.min.y - content_top).max(0.0);
+                            let (start, end) = visible_range_in(row_prefix, offset, clip.height());
+                            let top_h = row_prefix[start];
+                            if top_h > 0.0 {
+                                ui.allocate_space(egui::vec2(1.0, top_h));
                             }
-                            if let Some(checked) = action.toggle_album {
-                                actions.toggle_album = Some((i, checked));
-                            }
-                            if action.toggle_expanded {
-                                actions.toggle_expanded = Some(i);
-                            }
-                            if let Some(url) = action.open_url {
-                                actions.open_url = Some(url);
-                            }
-                            if let Some(id) = action.request_art {
-                                actions.request_art = Some(id);
-                            }
-                            if albums[i].expanded {
-                                for ti in 0..albums[i].tracks.len() {
-                                    let row = RowRef {
-                                        album: i,
-                                        track: Some(ti),
-                                    };
-                                    let taction = track_row_ui(
-                                        ui,
-                                        &albums[i],
-                                        ti,
-                                        row,
-                                        columns,
-                                        focused.contains(&row),
-                                        downloading,
-                                        icons,
-                                        selection_bg,
-                                        divider,
-                                    );
-                                    if taction.clicked_row {
-                                        actions.clicked_row = Some(row);
+                            for flat in &row_cache[start..end] {
+                                match flat {
+                                    FlatRow::Gap => {
+                                        ui.add_space(3.0);
                                     }
-                                    if let Some(checked) = taction.toggle_track {
-                                        actions.toggle_track = Some((i, ti, checked));
+                                    FlatRow::Group { domain, count } => {
+                                        let is_collapsed = collapsed.contains(domain);
+                                        let (toggled, remove) = group_header_ui(
+                                            ui,
+                                            domain,
+                                            *count,
+                                            !is_collapsed,
+                                            icons,
+                                            faint,
+                                        );
+                                        if toggled {
+                                            actions.toggle_group = Some(domain.clone());
+                                        }
+                                        if remove {
+                                            actions.remove_group = Some(domain.clone());
+                                        }
                                     }
-                                    if let Some(id) = taction.request_art {
-                                        actions.request_art = Some(id);
+                                    FlatRow::Album { idx } => {
+                                        let i = *idx;
+                                        let row = RowRef {
+                                            album: i,
+                                            track: None,
+                                        };
+                                        let action = album_row_ui(
+                                            ui,
+                                            &albums[i],
+                                            row,
+                                            columns,
+                                            focused.contains(&row),
+                                            downloading,
+                                            paused,
+                                            icons,
+                                            selection_bg,
+                                            divider,
+                                            &status_colors,
+                                            &configured_format,
+                                        );
+                                        if action.clicked_row {
+                                            actions.clicked_row = Some(row);
+                                        }
+                                        if let Some(checked) = action.toggle_album {
+                                            actions.toggle_album = Some((i, checked));
+                                        }
+                                        if action.toggle_expanded {
+                                            actions.toggle_expanded = Some(i);
+                                        }
+                                        if let Some(url) = action.open_url {
+                                            actions.open_url = Some(url);
+                                        }
+                                        if let Some(id) = action.request_art {
+                                            actions.request_art = Some(id);
+                                        }
+                                        if action.remove {
+                                            actions.remove_album = Some(albums[i].url.clone());
+                                        }
+                                    }
+                                    FlatRow::Track {
+                                        album: ai,
+                                        track: ti,
+                                    } => {
+                                        let i = *ai;
+                                        let ti = *ti;
+                                        let row = RowRef {
+                                            album: i,
+                                            track: Some(ti),
+                                        };
+                                        let taction = track_row_ui(
+                                            ui,
+                                            &albums[i],
+                                            ti,
+                                            row,
+                                            columns,
+                                            focused.contains(&row),
+                                            downloading,
+                                            paused,
+                                            icons,
+                                            selection_bg,
+                                            divider,
+                                            &status_colors,
+                                            &configured_format,
+                                        );
+                                        if taction.clicked_row {
+                                            actions.clicked_row = Some(row);
+                                        }
+                                        if let Some(checked) = taction.toggle_track {
+                                            actions.toggle_track = Some((i, ti, checked));
+                                        }
+                                        if let Some(id) = taction.request_art {
+                                            actions.request_art = Some(id);
+                                        }
+                                        if let Some(info) = taction.show_info {
+                                            actions.show_info = Some(info);
+                                        }
+                                        if let Some(url) = taction.open_url {
+                                            actions.open_url = Some(url);
+                                        }
                                     }
                                 }
                             }
-                        }
-                        ui.add_space(3.0);
-                    }
+                            let total_h = row_prefix.last().copied().unwrap_or(0.0);
+                            let bottom_h = total_h - row_prefix[end];
+                            if bottom_h > 0.0 {
+                                ui.allocate_space(egui::vec2(1.0, bottom_h));
+                            }
+                        });
                 });
         }
 
         if let Some(source) = actions.toggle_group {
+            self.list_version += 1;
             if !self.collapsed_groups.remove(&source) {
                 self.collapsed_groups.insert(source);
             }
+        }
+        if let Some(url) = actions.remove_album {
+            self.request_remove_album(&url);
+        }
+        if let Some(domain) = actions.remove_group {
+            self.request_remove_group(&domain);
         }
         if let Some((album, checked)) = actions.toggle_album {
             self.set_album_checked(album, checked);
@@ -1443,16 +2865,21 @@ impl FreecampApp {
             self.set_track_checked(album, track, checked);
         }
         if let Some(album) = actions.toggle_expanded {
+            self.list_version += 1;
             if let Some(a) = self.albums.get_mut(album) {
                 a.expanded = !a.expanded;
             }
         }
         if let Some(row) = actions.clicked_row {
             let mods = ui.input(|i| i.modifiers);
+            let visible_rows = self.visible_rows_cached();
             self.apply_row_click(row, &visible_rows, mods);
         }
         if let Some(url) = actions.open_url {
             ui.ctx().open_url(egui::OpenUrl::new_tab(url));
+        }
+        if let Some(info) = actions.show_info {
+            self.viewing_info = Some(info);
         }
         if let Some(id) = actions.request_art {
             self.request_cover(id);
@@ -1471,6 +2898,9 @@ impl FreecampApp {
             if wide {
                 ui.horizontal(|ui| {
                     self.select_all_ui(ui);
+                    if ui.button("Clear list").clicked() {
+                        self.request_clear_free_list();
+                    }
                     ui.add_space(10.0);
                     self.sort_controls_ui(ui);
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
@@ -1480,6 +2910,9 @@ impl FreecampApp {
             } else {
                 ui.horizontal(|ui| {
                     self.select_all_ui(ui);
+                    if ui.button("Clear list").clicked() {
+                        self.request_clear_free_list();
+                    }
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                         self.filter_ui(ui);
                     });
@@ -1544,7 +2977,11 @@ impl FreecampApp {
         text_context_menu(ui, &response, &mut self.filter);
     }
 
-    fn header_ui(&mut self, ui: &mut egui::Ui, columns: Columns) {
+    fn header_ui(
+        ui: &mut egui::Ui,
+        columns: Columns,
+        window: &mut freecamp_core::config::WindowState,
+    ) {
         let h = 22.0;
         let row_rect = Rect::from_min_size(ui.cursor().min, egui::vec2(ui.available_width(), h));
         ui.scope_builder(
@@ -1562,31 +2999,23 @@ impl FreecampApp {
                         Layout::left_to_right(Align::Center),
                         |_ui| {},
                     );
-                    table_label_cell(ui, columns.date, h, "Date");
-                    column_resize_handle(
-                        ui,
-                        "col_date_handle",
-                        &mut self.settings.window.col_date_w,
-                        110.0,
-                        h,
-                    );
+                    table_label_cell(ui, columns.year, h, "Year");
+                    column_resize_handle(ui, "col_date_handle", &mut window.col_date_w, 110.0, h);
                     table_label_cell(ui, columns.artist, h, "Artist");
                     column_resize_handle(
                         ui,
                         "col_artist_handle",
-                        &mut self.settings.window.col_artist_w,
+                        &mut window.col_artist_w,
                         180.0,
                         h,
                     );
                     table_label_cell(ui, columns.album, h, "Album");
-                    column_resize_handle(
-                        ui,
-                        "col_album_handle",
-                        &mut self.settings.window.col_album_w,
-                        320.0,
-                        h,
-                    );
-                    table_label_cell(ui, TIME_W, h, "Time");
+                    column_resize_handle(ui, "col_album_handle", &mut window.col_album_w, 320.0, h);
+                    table_label_cell(ui, columns.title, h, "Title");
+                    table_label_cell(ui, DURATION_W, h, "Duration");
+                    table_label_cell(ui, SAMPLE_RATE_W, h, "Sample Rate");
+                    table_label_cell(ui, BIT_DEPTH_W, h, "Bit Depth");
+                    table_label_cell(ui, FORMAT_W, h, "Download Format");
                 });
             },
         );
@@ -1601,62 +3030,103 @@ impl FreecampApp {
         )
     }
 
+    /// Filtered albums grouped by exact source domain. Group order is
+    /// first-appearance (discovery) order — new groups append at the end;
+    /// sorting applies within each group only, never across groups.
     fn filtered_groups(&self) -> Vec<(String, Vec<usize>)> {
         let filter = self.filter.to_lowercase();
         let matches = |s: &str| filter.is_empty() || s.to_lowercase().contains(&filter);
-        let mut indices: Vec<usize> = self
-            .albums
-            .iter()
-            .enumerate()
-            .filter(|(_, a)| {
-                matches(&a.title)
-                    || matches(&a.artist)
-                    || a.tracks.iter().any(|t| matches(&t.title))
-            })
-            .map(|(i, _)| i)
-            .collect();
-        indices.sort_by(|a, b| {
-            compare_albums(
-                &self.albums[*a],
-                &self.albums[*b],
-                self.sort_col,
-                self.sort_asc,
-            )
-        });
         let mut groups: Vec<(String, Vec<usize>)> = Vec::new();
-        for i in indices {
-            let source = self.albums[i].source.clone();
-            if let Some((_, rows)) = groups.iter_mut().find(|(s, _)| s == &source) {
-                rows.push(i);
-            } else {
-                groups.push((source, vec![i]));
+        for (i, a) in self.albums.iter().enumerate() {
+            if !(matches(&a.title)
+                || matches(&a.artist)
+                || a.tracks.iter().any(|t| matches(&t.title)))
+            {
+                continue;
             }
+            let domain = source_domain(&a.source, &a.url);
+            match groups.iter_mut().find(|(g, _)| *g == domain) {
+                Some((_, rows)) => rows.push(i),
+                None => groups.push((domain, vec![i])),
+            }
+        }
+        for (_, rows) in &mut groups {
+            rows.sort_by(|&x, &y| {
+                compare_albums(
+                    &self.albums[x],
+                    &self.albums[y],
+                    self.sort_col,
+                    self.sort_asc,
+                )
+            });
         }
         groups
     }
 
-    fn visible_rows(&self, groups: &[(String, Vec<usize>)]) -> Vec<RowRef> {
-        let mut rows = Vec::new();
-        for (source, indices) in groups {
-            if self.collapsed_groups.contains(source) {
-                continue;
-            }
-            for &i in indices {
-                rows.push(RowRef {
-                    album: i,
-                    track: None,
-                });
-                if self.albums[i].expanded {
-                    for t in 0..self.albums[i].tracks.len() {
-                        rows.push(RowRef {
-                            album: i,
-                            track: Some(t),
-                        });
+    /// Rebuild the flat virtualization index when inputs changed.
+    fn ensure_row_cache(&mut self) {
+        let key = (
+            self.filter.clone(),
+            self.sort_col,
+            self.sort_asc,
+            self.list_version,
+        );
+        if self.cache_key.as_ref() == Some(&key) {
+            return;
+        }
+        let groups = self.filtered_groups();
+        let mut rows: Vec<FlatRow> = Vec::new();
+        for (domain, indices) in &groups {
+            let collapsed = self.collapsed_groups.contains(domain);
+            rows.push(FlatRow::Group {
+                domain: domain.clone(),
+                count: indices.len(),
+            });
+            if !collapsed {
+                for &i in indices {
+                    rows.push(FlatRow::Album { idx: i });
+                    if self.albums[i].expanded {
+                        for t in 0..self.albums[i].tracks.len() {
+                            rows.push(FlatRow::Track { album: i, track: t });
+                        }
                     }
                 }
             }
+            rows.push(FlatRow::Gap);
         }
-        rows
+        let mut prefix: Vec<f32> = Vec::with_capacity(rows.len() + 1);
+        prefix.push(0.0);
+        for r in &rows {
+            let h = match r {
+                FlatRow::Group { .. } => 25.0,
+                FlatRow::Album { .. } => ALBUM_ROW_H,
+                FlatRow::Track { .. } => TRACK_ROW_H,
+                FlatRow::Gap => 3.0,
+            };
+            prefix.push(prefix.last().copied().unwrap_or(0.0) + h);
+        }
+        self.row_cache = rows;
+        self.row_prefix = prefix;
+        self.cache_key = Some(key);
+    }
+
+    /// Selectable rows (album/track) in current display order, for
+    /// Shift-range selection. Derived from the cached flat index.
+    fn visible_rows_cached(&self) -> Vec<RowRef> {
+        self.row_cache
+            .iter()
+            .filter_map(|r| match r {
+                FlatRow::Album { idx } => Some(RowRef {
+                    album: *idx,
+                    track: None,
+                }),
+                FlatRow::Track { album, track } => Some(RowRef {
+                    album: *album,
+                    track: Some(*track),
+                }),
+                _ => None,
+            })
+            .collect()
     }
 
     fn right_panel_ui(&mut self, ui: &mut egui::Ui) {
@@ -1820,7 +3290,10 @@ impl FreecampApp {
                                         inp.key_pressed(Key::Enter) && !inp.modifiers.shift
                                     }) || response.lost_focus()
                                     {
-                                        self.metadata[i].value = sanitize_text(&buf);
+                                        let committed = sanitize_text(&buf);
+                                        let field_name = self.metadata[i].name.clone();
+                                        self.persist_metadata_override(&field_name, &committed);
+                                        self.metadata[i].value = committed;
                                         self.editing_metadata = None;
                                         self.edit_buffer.clear();
                                     } else {
@@ -1864,7 +3337,7 @@ impl FreecampApp {
         }
         if meta.default {
             self.reset_metadata_to_default();
-            self.persist_settings();
+            self.stage_metadata_layout();
         }
         if let Some(i) = meta.remove {
             if i < self.metadata.len() {
@@ -1872,7 +3345,7 @@ impl FreecampApp {
                 self.metadata_focus_sig.clear();
                 self.editing_metadata = None;
                 self.edit_buffer.clear();
-                self.persist_settings();
+                self.stage_metadata_layout();
             }
         }
         if let Some(i) = meta.start_edit {
@@ -1924,7 +3397,7 @@ impl FreecampApp {
                     multiline: false,
                 });
                 self.metadata_focus_sig.clear();
-                self.persist_settings();
+                self.stage_metadata_layout();
             }
             close = true;
         }
@@ -1938,6 +3411,18 @@ impl FreecampApp {
         if !self.show_settings {
             return;
         }
+        // Draft model: ensure a staged copy exists and swap it into the
+        // live `settings` slot for the dialog's bindings. Swapped back at
+        // the end of this call; Apply commits, Cancel/close discards.
+        if self.settings_draft.is_none() {
+            self.settings_draft = Some(self.settings.clone());
+        }
+        if !self.draft_swapped {
+            let draft = self.settings_draft.as_mut().expect("draft exists");
+            std::mem::swap(&mut self.settings, draft);
+            self.draft_swapped = true;
+        }
+        self.settings_decision = None;
         let this = self;
         ctx.show_viewport_immediate(
             egui::ViewportId::from_hash_of("freecamp_settings"),
@@ -2102,6 +3587,51 @@ impl FreecampApp {
                                         );
                                         if ui.button("Reset palette").clicked() {
                                             this.settings.palette = Default::default();
+                                        }
+                                        ui.add_space(6.0);
+                                        ui.label("Status icon colours");
+                                        status_color_row(
+                                            ui,
+                                            "Yellow (link / paid)",
+                                            &mut this.settings.status_colors.yellow,
+                                        );
+                                        status_color_row(
+                                            ui,
+                                            "Red (copyright / unavailable)",
+                                            &mut this.settings.status_colors.red,
+                                        );
+                                        status_color_row(
+                                            ui,
+                                            "Blue (Creative Commons)",
+                                            &mut this.settings.status_colors.blue,
+                                        );
+                                        status_color_row(
+                                            ui,
+                                            "Green (available / free)",
+                                            &mut this.settings.status_colors.green,
+                                        );
+                                        status_color_row(
+                                            ui,
+                                            "Orange (partial)",
+                                            &mut this.settings.status_colors.orange,
+                                        );
+                                        status_color_row(
+                                            ui,
+                                            "Purple (delegated / packages)",
+                                            &mut this.settings.status_colors.purple,
+                                        );
+                                        status_color_row(
+                                            ui,
+                                            "Pink (track artwork)",
+                                            &mut this.settings.status_colors.pink,
+                                        );
+                                        status_color_row(
+                                            ui,
+                                            "Neutral (info)",
+                                            &mut this.settings.status_colors.neutral,
+                                        );
+                                        if ui.button("Reset status colours").clicked() {
+                                            this.settings.status_colors = Default::default();
                                         }
                                         ui.horizontal(|ui| {
                                             ui.label(this.translator.t("label.gradient"));
@@ -2287,6 +3817,17 @@ impl FreecampApp {
                                             this.settings.free.format = fmt;
                                         });
                                         ui.horizontal(|ui| {
+                                            ui.label("Free List limit:");
+                                            let mut limit = this.settings.free.list_limit;
+                                            ui.add(
+                                                egui::DragValue::new(&mut limit)
+                                                    .range(1..=9999)
+                                                    .speed(10),
+                                            );
+                                            this.settings.free.list_limit = limit;
+                                            ui.label("(unique releases, default 1000)");
+                                        });
+                                        ui.horizontal(|ui| {
                                             ui.label("Country:");
                                             let mut country = this.settings.free.country.clone();
                                             egui::ComboBox::from_id_salt("free_country")
@@ -2417,11 +3958,6 @@ impl FreecampApp {
                                                         ConfigLocation::User,
                                                         "User",
                                                     );
-                                                    ui.selectable_value(
-                                                        &mut loc,
-                                                        ConfigLocation::Registry,
-                                                        "Registry",
-                                                    );
                                                 });
                                             this.settings.location = loc;
                                         });
@@ -2430,12 +3966,52 @@ impl FreecampApp {
                                                 .small()
                                                 .color(ui.visuals().weak_text_color()),
                                         );
+                                        ui.add_space(10.0);
+                                        ui.heading("Remembered confirmations");
+                                        let confirms = this
+                                            .ledger
+                                            .as_ref()
+                                            .and_then(|l| l.all_confirms().ok())
+                                            .unwrap_or_default();
+                                        if confirms.is_empty() {
+                                            ui.label("None remembered.");
+                                        } else {
+                                            let mut reset_slug: Option<String> = None;
+                                            for (slug, choice) in &confirms {
+                                                ui.horizontal(|ui| {
+                                                    ui.label(format!(
+                                                        "{slug}: {}",
+                                                        if *choice { "Yes" } else { "No" }
+                                                    ));
+                                                    if ui.button("Reset").clicked() {
+                                                        reset_slug = Some(slug.clone());
+                                                    }
+                                                });
+                                            }
+                                            if let Some(slug) = reset_slug {
+                                                if let Some(l) = &this.ledger {
+                                                    let _ = l.clear_confirm(&slug);
+                                                }
+                                            }
+                                            if ui.button("Reset all").clicked() {
+                                                if let Some(l) = &this.ledger {
+                                                    for (slug, _) in &confirms {
+                                                        let _ = l.clear_confirm(slug);
+                                                    }
+                                                }
+                                            }
+                                        }
                                     }
                                 }
                                 ui.add_space(10.0);
                                 ui.horizontal(|ui| {
                                     if ui.button(this.translator.t("button.apply")).clicked() {
-                                        this.save_settings();
+                                        this.settings_decision = Some(true);
+                                        this.show_settings = false;
+                                    }
+                                    if ui.button("Cancel").clicked() {
+                                        this.settings_decision = Some(false);
+                                        this.show_settings = false;
                                     }
                                     ui.menu_button("Defaults", |ui| {
                                         if ui.button("Restore initial settings").clicked() {
@@ -2444,7 +4020,6 @@ impl FreecampApp {
                                             this.link_ratio = this.settings.window.link_ratio;
                                             this.metadata = default_metadata();
                                             this.metadata_focus_sig.clear();
-                                            this.save_settings();
                                             ui.close_menu();
                                         }
                                     });
@@ -2454,6 +4029,31 @@ impl FreecampApp {
                 });
             },
         );
+        if this.draft_swapped {
+            let draft = this.settings_draft.as_mut().expect("draft exists");
+            std::mem::swap(&mut this.settings, draft);
+            this.draft_swapped = false;
+        }
+        match this.settings_decision.take() {
+            Some(true) => {
+                if let Some(active) = this.settings_draft.take() {
+                    this.settings = active;
+                }
+                this.apply_settings_draft();
+            }
+            Some(false) => {
+                this.settings_draft = None;
+                this.rebuild_metadata_from_settings();
+                this.refresh_metadata_values();
+            }
+            None => {
+                if !this.show_settings {
+                    this.settings_draft = None;
+                    this.rebuild_metadata_from_settings();
+                    this.refresh_metadata_values();
+                }
+            }
+        }
     }
 
     fn about_ui(&mut self, ctx: &egui::Context) {
@@ -2514,6 +4114,9 @@ impl FreecampApp {
 
 #[derive(Default)]
 struct ReleaseActions {
+    show_info: Option<(String, String)>,
+    remove_album: Option<String>,
+    remove_group: Option<String>,
     clicked_row: Option<RowRef>,
     toggle_album: Option<(usize, bool)>,
     toggle_track: Option<(usize, usize, bool)>,
@@ -2523,6 +4126,353 @@ struct ReleaseActions {
     request_art: Option<u64>,
 }
 
+// ---- Stage 3E status derivation (pure functions over row data) ----
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum StreamingState {
+    Available,
+    Partial,
+    Off,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum AcquisitionState {
+    Paid,
+    Free,
+    Unavailable,
+    PartialUnavailable,
+    PartialFree,
+}
+
+fn licence_icon(kind: freecamp_core::model::LicenceKind) -> Option<Icon> {
+    use freecamp_core::model::LicenceKind as LK;
+    match kind {
+        LK::Copyright => Some(Icon::CircleLetterC),
+        LK::CreativeCommons => Some(Icon::CreativeCommons),
+        LK::SeeIndividualTracks | LK::Various => Some(Icon::CircleEllipsis),
+        LK::Unknown => None,
+    }
+}
+
+fn track_streaming_state(t: &TrackRow) -> StreamingState {
+    if !t.is_placeholder && t.can_stream {
+        StreamingState::Available
+    } else {
+        StreamingState::Off
+    }
+}
+
+fn album_streaming_state(a: &AlbumRow) -> StreamingState {
+    let real: Vec<&TrackRow> = a.tracks.iter().filter(|t| !t.is_placeholder).collect();
+    let streamable = real.iter().filter(|t| t.can_stream).count();
+    if streamable == 0 || real.is_empty() {
+        StreamingState::Off
+    } else if streamable == real.len() {
+        StreamingState::Available
+    } else {
+        StreamingState::Partial
+    }
+}
+
+fn track_acquisition_state(t: &TrackRow) -> Option<AcquisitionState> {
+    if t.is_placeholder {
+        return None;
+    }
+    if t.has_free_download || t.is_free {
+        Some(AcquisitionState::Free)
+    } else if t.official_download == Some(true) || t.can_stream {
+        // Officially purchasable, or preview of a paid release.
+        Some(AcquisitionState::Paid)
+    } else {
+        Some(AcquisitionState::Unavailable)
+    }
+}
+
+fn album_acquisition_state(a: &AlbumRow) -> Option<AcquisitionState> {
+    use freecamp_core::model::AcquisitionKind as AK;
+    let real: Vec<&TrackRow> = a.tracks.iter().filter(|t| !t.is_placeholder).collect();
+    if real.is_empty() {
+        return None;
+    }
+    match a.acquisition {
+        AK::Free | AK::PayWhatYouWant { .. } => {
+            if real
+                .iter()
+                .all(|t| t.has_free_download || t.is_free || t.can_stream)
+            {
+                Some(AcquisitionState::Free)
+            } else {
+                Some(AcquisitionState::PartialFree)
+            }
+        }
+        AK::FixedPrice => {
+            if real
+                .iter()
+                .all(|t| !t.can_stream && !t.has_free_download && t.official_download != Some(true))
+            {
+                Some(AcquisitionState::Unavailable)
+            } else {
+                Some(AcquisitionState::Paid)
+            }
+        }
+        AK::None => {
+            if real.iter().any(|t| t.has_free_download || t.is_free) {
+                Some(AcquisitionState::PartialUnavailable)
+            } else {
+                Some(AcquisitionState::Unavailable)
+            }
+        }
+        AK::Unknown => {
+            if a.subscriber_only {
+                Some(AcquisitionState::Unavailable)
+            } else {
+                None
+            }
+        }
+    }
+}
+
+fn album_year(a: &AlbumRow) -> String {
+    let y = &a.release_date;
+    if y.len() >= 4 && y[..4].chars().all(|c| c.is_ascii_digit()) {
+        y[..4].to_string()
+    } else if y.is_empty() {
+        "—".to_string()
+    } else {
+        y.clone()
+    }
+}
+
+fn fmt_sr(v: u32) -> String {
+    if v % 1000 == 0 {
+        format!("{} kHz", v / 1000)
+    } else {
+        let s = format!("{:.1}", v as f64 / 1000.0);
+        format!("{} kHz", s.trim_end_matches(".0"))
+    }
+}
+
+fn fmt_bd(v: u8) -> String {
+    format!("{v}-bit")
+}
+
+fn source_label(s: freecamp_core::model::QualitySource) -> &'static str {
+    use freecamp_core::model::QualitySource as QS;
+    match s {
+        QS::DownloadedFile => "downloaded file",
+        QS::PreviewStream => "preview stream",
+        QS::Page => "page data",
+        QS::Unknown => "unknown source",
+    }
+}
+
+fn track_quality_cells(t: &TrackRow) -> ((String, String), (String, String)) {
+    let sr = match t.sample_rate_hz {
+        Some(v) => (
+            fmt_sr(v),
+            format!(
+                "Sample rate {} — {}",
+                fmt_sr(v),
+                source_label(t.sample_rate_source)
+            ),
+        ),
+        None => (String::new(), "Sample rate unknown".to_string()),
+    };
+    let bd = match t.bit_depth {
+        Some(v) => (
+            fmt_bd(v),
+            format!(
+                "Bit depth {} — {}",
+                fmt_bd(v),
+                source_label(t.bit_depth_source)
+            ),
+        ),
+        None => (String::new(), "Bit depth unknown".to_string()),
+    };
+    (sr, bd)
+}
+
+/// Album aggregate cells with the Stage 3D.1 semantics applied to GUI
+/// rows: value only when every real track's value is known and agrees;
+/// Mixed when >=2 known values differ; blank otherwise. Tooltip always
+/// names provenance (mixed sources are called out, never homogenised).
+fn album_quality_cells(a: &AlbumRow) -> ((String, String), (String, String)) {
+    use freecamp_core::model::QualitySource as QS;
+    let real: Vec<&TrackRow> = a.tracks.iter().filter(|t| !t.is_placeholder).collect();
+    let agg = |get: fn(&TrackRow) -> Option<u32>,
+               get_src: fn(&TrackRow) -> QS,
+               what: &str,
+               fmt: fn(u32) -> String|
+     -> (String, String) {
+        let mut distinct: Vec<u32> = Vec::new();
+        let mut sources: Vec<QS> = Vec::new();
+        let mut any_unknown = false;
+        for t in &real {
+            match get(t) {
+                Some(v) => {
+                    if !distinct.contains(&v) {
+                        distinct.push(v);
+                    }
+                    let s = get_src(t);
+                    if !sources.contains(&s) {
+                        sources.push(s);
+                    }
+                }
+                None => any_unknown = true,
+            }
+        }
+        if distinct.len() > 1 {
+            return ("Mixed".to_string(), format!("Mixed {what} across tracks"));
+        }
+        if any_unknown || distinct.is_empty() {
+            return (String::new(), format!("{what} unknown"));
+        }
+        let v = distinct[0];
+        let labels: Vec<&str> = sources.iter().map(|s| source_label(*s)).collect();
+        let tooltip = if labels.len() > 1 {
+            format!("{} — mixed sources ({})", fmt(v), labels.join(", "))
+        } else {
+            format!(
+                "{} — {}",
+                fmt(v),
+                labels.first().copied().unwrap_or("unknown source")
+            )
+        };
+        (fmt(v), tooltip)
+    };
+    let sr = agg(
+        |t| t.sample_rate_hz,
+        |t| t.sample_rate_source,
+        "sample rates",
+        fmt_sr,
+    );
+    let bd = agg(
+        |t| t.bit_depth.map(u32::from),
+        |t| t.bit_depth_source,
+        "bit depths",
+        |v| fmt_bd(v as u8),
+    );
+    (sr, bd)
+}
+
+fn configured_format_label(raw: &str) -> String {
+    let s = raw.trim();
+    if s.is_empty() {
+        "FLAC".to_string()
+    } else {
+        s.to_uppercase()
+    }
+}
+
+fn album_format_label(a: &AlbumRow, configured: &str) -> String {
+    use freecamp_core::model::AcquisitionKind as AK;
+    let real: Vec<&TrackRow> = a.tracks.iter().filter(|t| !t.is_placeholder).collect();
+    if real.is_empty() {
+        return String::new();
+    }
+    let any_actionable = real
+        .iter()
+        .any(|t| t.has_free_download || t.is_free || t.can_stream);
+    let any_stream = real.iter().any(|t| t.can_stream);
+    match a.acquisition {
+        // Whole-album official path exists (free album download).
+        AK::Free | AK::PayWhatYouWant { min: Some(0.0) } => {
+            if any_actionable {
+                configured.to_string()
+            } else {
+                String::new()
+            }
+        }
+        // Paid/PWYW-min albums: the established path is preview streams.
+        AK::PayWhatYouWant { .. } | AK::FixedPrice | AK::Unknown => {
+            if any_stream {
+                "MP3-128".to_string()
+            } else {
+                String::new()
+            }
+        }
+        // No whole-album digital offer: the album cell must never imply a
+        // whole-album download (per-track paths are shown on track rows).
+        AK::None => String::new(),
+    }
+}
+
+fn track_format_label(
+    t: &TrackRow,
+    configured: &str,
+    album_acquisition: freecamp_core::model::AcquisitionKind,
+) -> String {
+    use freecamp_core::model::AcquisitionKind as AK;
+    if t.is_placeholder {
+        return String::new();
+    }
+    if t.has_free_download || t.is_free {
+        return configured.to_string();
+    }
+    // Streamable tracks on a free/PWYW-0 album arrive via the whole-album
+    // official download, so their actual format is the configured one.
+    let album_freeish = matches!(
+        album_acquisition,
+        AK::Free | AK::PayWhatYouWant { min: Some(0.0) }
+    );
+    if album_freeish && t.can_stream {
+        return configured.to_string();
+    }
+    if t.can_stream {
+        return "MP3-128".to_string();
+    }
+    String::new()
+}
+
+fn absolutize_link(album_url: &str, link: &str) -> Option<String> {
+    if link.starts_with("http://") || link.starts_with("https://") {
+        return Some(link.to_string());
+    }
+    let host = host_of(album_url)?;
+    let scheme = album_url.split("://").next().unwrap_or("https");
+    Some(format!(
+        "{scheme}://{host}{}",
+        if link.starts_with('/') {
+            link.to_string()
+        } else {
+            format!("/{link}")
+        }
+    ))
+}
+
+fn status_color(colors: &freecamp_core::config::StatusColors, role: &str) -> Color32 {
+    let c = match role {
+        "yellow" => colors.yellow,
+        "red" => colors.red,
+        "blue" => colors.blue,
+        "green" => colors.green,
+        "orange" => colors.orange,
+        "purple" => colors.purple,
+        "pink" => colors.pink,
+        _ => colors.neutral,
+    };
+    theme_color(c)
+}
+
+/// Text badge for a row's download state (icons/colours are Stage 3).
+fn dl_badge(state: RowDlState, received: u64, total: u64, paused: bool) -> Option<String> {
+    match state {
+        RowDlState::Idle => None,
+        RowDlState::Completed => Some("✓".to_string()),
+        RowDlState::Failed => Some("✕".to_string()),
+        RowDlState::Paused => Some("❚❚".to_string()),
+        RowDlState::Downloading => {
+            if paused {
+                Some("❚❚".to_string())
+            } else if let Some(pct) = received.checked_mul(100).and_then(|n| n.checked_div(total)) {
+                Some(format!("{pct}%"))
+            } else {
+                Some("↓".to_string())
+            }
+        }
+    }
+}
+
 fn album_row_ui(
     ui: &mut egui::Ui,
     album: &AlbumRow,
@@ -2530,9 +4480,12 @@ fn album_row_ui(
     columns: Columns,
     highlighted: bool,
     downloading: bool,
+    paused: bool,
     icons: &mut HashMap<String, egui::TextureHandle>,
     selection_bg: Color32,
     divider: Color32,
+    colors: &freecamp_core::config::StatusColors,
+    configured_format: &str,
 ) -> AlbumRowAction {
     let mut action = AlbumRowAction::default();
     let row_rect = Rect::from_min_size(
@@ -2559,12 +4512,14 @@ fn album_row_ui(
                     }
                 },
             );
-            let date = if album.release_date.is_empty() {
-                "—".to_string()
-            } else {
-                album.release_date.clone()
-            };
-            if clickable_table_cell(ui, columns.date, ALBUM_ROW_H, &date, false, true) {
+            if clickable_table_cell(
+                ui,
+                columns.year,
+                ALBUM_ROW_H,
+                &album_year(album),
+                false,
+                true,
+            ) {
                 action.clicked_row = true;
             }
             data_gap(ui, ALBUM_ROW_H, divider);
@@ -2577,18 +4532,94 @@ fn album_row_ui(
             }
             data_gap(ui, ALBUM_ROW_H, divider);
             ui.allocate_ui_with_layout(
-                egui::vec2(TIME_W, ALBUM_ROW_H),
+                egui::vec2(columns.title, ALBUM_ROW_H),
+                Layout::left_to_right(Align::Center),
+                |_ui| {},
+            );
+            data_gap(ui, ALBUM_ROW_H, divider);
+            // Duration: sum over real tracks.
+            let total_dur: f64 = album
+                .tracks
+                .iter()
+                .filter(|t| !t.is_placeholder)
+                .map(|t| t.duration_secs)
+                .sum();
+            let dur_text = if total_dur > 0.0 {
+                format_duration(total_dur)
+            } else {
+                String::new()
+            };
+            ui.allocate_ui_with_layout(
+                egui::vec2(DURATION_W, ALBUM_ROW_H),
                 Layout::right_to_left(Align::Center),
                 |ui| {
                     ui.add_space(4.0);
                     ui.label(
-                        RichText::new("")
+                        RichText::new(dur_text)
                             .small()
                             .color(ui.visuals().weak_text_color()),
                     );
                 },
             );
+            data_gap(ui, ALBUM_ROW_H, divider);
+            let ((sr_text, sr_tip), (bd_text, bd_tip)) = album_quality_cells(album);
+            let sr_resp = ui.allocate_ui_with_layout(
+                egui::vec2(SAMPLE_RATE_W, ALBUM_ROW_H),
+                Layout::left_to_right(Align::Center),
+                |ui| {
+                    ui.add_space(4.0);
+                    ui.label(
+                        RichText::new(sr_text)
+                            .small()
+                            .color(ui.visuals().weak_text_color()),
+                    );
+                },
+            );
+            sr_resp.response.on_hover_text(sr_tip);
+            data_gap(ui, ALBUM_ROW_H, divider);
+            let bd_resp = ui.allocate_ui_with_layout(
+                egui::vec2(BIT_DEPTH_W, ALBUM_ROW_H),
+                Layout::left_to_right(Align::Center),
+                |ui| {
+                    ui.add_space(4.0);
+                    ui.label(
+                        RichText::new(bd_text)
+                            .small()
+                            .color(ui.visuals().weak_text_color()),
+                    );
+                },
+            );
+            bd_resp.response.on_hover_text(bd_tip);
+            data_gap(ui, ALBUM_ROW_H, divider);
+            let fmt_text = album_format_label(album, configured_format);
+            let fmt_resp = ui.allocate_ui_with_layout(
+                egui::vec2(FORMAT_W, ALBUM_ROW_H),
+                Layout::left_to_right(Align::Center),
+                |ui| {
+                    ui.add_space(4.0);
+                    ui.label(
+                        RichText::new(fmt_text.clone())
+                            .small()
+                            .color(ui.visuals().weak_text_color()),
+                    );
+                },
+            );
+            if !fmt_text.is_empty() {
+                let tip = if fmt_text == "MP3-128" {
+                    "Preview stream download (128 kbps MP3)"
+                } else {
+                    "Official download format (Settings)"
+                };
+                fmt_resp.response.on_hover_text(tip);
+            }
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                if ui
+                    .button("✕")
+                    .on_hover_text("Remove from Free List")
+                    .clicked()
+                {
+                    action.remove = true;
+                }
                 let expand = if album.expanded {
                     Icon::ChevronDown
                 } else {
@@ -2604,11 +4635,53 @@ fn album_row_ui(
                 {
                     action.toggle_expanded = true;
                 }
-                if icon_button(ui, icons, Icon::Globe, 16.0)
-                    .on_hover_text("Open on Bandcamp")
+                // ---- status icons (Stage 3E) ----
+                if icon_button_colored(ui, icons, Icon::Link, 15.0, status_color(colors, "yellow"))
+                    .on_hover_text(album.url.clone())
                     .clicked()
                 {
                     action.open_url = Some(album.url.clone());
+                }
+                if let Some(icon) = licence_icon(album.licence_kind) {
+                    use freecamp_core::model::LicenceKind as LK;
+                    let (role, tip) = match album.licence_kind {
+                        LK::Copyright => ("red", album_licence_tooltip(album)),
+                        LK::CreativeCommons => ("blue", album_licence_tooltip(album)),
+                        LK::SeeIndividualTracks | LK::Various => {
+                            ("purple", album_licence_tooltip(album))
+                        }
+                        LK::Unknown => ("neutral", album_licence_tooltip(album)),
+                    };
+                    let _ = icon_image_colored(ui, icons, icon, 15.0, status_color(colors, role))
+                        .on_hover_text(tip);
+                }
+                let (s_icon, s_role, s_tip) = match album_streaming_state(album) {
+                    StreamingState::Available => {
+                        (Icon::AudioLines, "green", "Preview streaming available")
+                    }
+                    StreamingState::Partial => (
+                        Icon::AudioLinesX,
+                        "orange",
+                        "Partial streaming — some tracks unavailable",
+                    ),
+                    StreamingState::Off => (Icon::AudioLinesOff, "red", "No preview streaming"),
+                };
+                let _ = icon_image_colored(ui, icons, s_icon, 15.0, status_color(colors, s_role))
+                    .on_hover_text(s_tip);
+                if let Some(state) = album_acquisition_state(album) {
+                    let (icon, role) = acquisition_visual(state);
+                    let _ = icon_image_colored(ui, icons, icon, 15.0, status_color(colors, role))
+                        .on_hover_text(album_acquisition_tooltip(album, state));
+                }
+                if album.has_package_artwork {
+                    let _ = icon_image_colored(
+                        ui,
+                        icons,
+                        Icon::ImagePlus,
+                        15.0,
+                        status_color(colors, "purple"),
+                    )
+                    .on_hover_text("Additional artwork with physical packages");
                 }
                 if let Some(id) = album.art_id {
                     if icon_button(ui, icons, Icon::Image, 16.0)
@@ -2619,16 +4692,82 @@ fn album_row_ui(
                         action.clicked_row = true;
                     }
                 }
-                if album.is_free {
-                    let _ = icon_image(ui, icons, Icon::Star, 15.0);
+                if album.tracks.iter().any(|t| t.is_placeholder) {
+                    let _ = icon_image(ui, icons, Icon::EyeOff, 15.0)
+                        .on_hover_text("Numbering gaps in track listing");
                 }
-                if album.tracks.iter().any(|t| t.title == "Hidden Track") {
-                    let _ = icon_image(ui, icons, Icon::EyeOff, 15.0);
+                if album.needs_update {
+                    ui.label(RichText::new("↻").small().color(ui.visuals().warn_fg_color));
+                }
+                if let Some(badge) =
+                    dl_badge(album.dl_state, album.dl_received, album.dl_total, paused)
+                {
+                    let color = match album.dl_state {
+                        RowDlState::Failed => ui.visuals().warn_fg_color,
+                        RowDlState::Completed => ui.visuals().text_color(),
+                        _ => ui.visuals().weak_text_color(),
+                    };
+                    ui.label(RichText::new(badge).small().color(color));
                 }
             });
         },
     );
     action
+}
+
+fn acquisition_visual(state: AcquisitionState) -> (Icon, &'static str) {
+    match state {
+        AcquisitionState::Paid => (Icon::CircleDollarSign, "yellow"),
+        AcquisitionState::Free => (Icon::CircleArrowDown, "green"),
+        AcquisitionState::Unavailable => (Icon::CircleX, "red"),
+        AcquisitionState::PartialUnavailable => (Icon::CircleX, "orange"),
+        AcquisitionState::PartialFree => (Icon::CircleArrowDown, "orange"),
+    }
+}
+
+fn album_licence_tooltip(album: &AlbumRow) -> String {
+    use freecamp_core::model::LicenceKind as LK;
+    match album.licence_kind {
+        LK::Copyright => "Copyright — All Rights Reserved".to_string(),
+        LK::CreativeCommons => album
+            .license_name
+            .clone()
+            .map(|n| format!("Creative Commons — {n}"))
+            .unwrap_or_else(|| "Creative Commons licence".to_string()),
+        LK::SeeIndividualTracks => {
+            "Licence differs per track — see individual track licences".to_string()
+        }
+        LK::Various => "Various licences — see individual track pages".to_string(),
+        LK::Unknown => "Licence unknown".to_string(),
+    }
+}
+
+fn album_acquisition_tooltip(album: &AlbumRow, state: AcquisitionState) -> String {
+    let mut tip = match state {
+        AcquisitionState::Paid => match (album.price, &album.currency) {
+            (Some(p), Some(c)) => format!("Paid download — {p} {c}"),
+            (Some(p), None) => format!("Paid download — {p}"),
+            _ => "Paid download".to_string(),
+        },
+        AcquisitionState::Free => "Free / pay-what-you-want download".to_string(),
+        AcquisitionState::PartialFree => "Partially available for free download".to_string(),
+        AcquisitionState::PartialUnavailable => {
+            "Album unavailable as a whole — individual tracks available".to_string()
+        }
+        AcquisitionState::Unavailable => {
+            if album.subscriber_only {
+                "Subscriber-only release".to_string()
+            } else if album.has_packages {
+                "No standalone digital release — physical packages only".to_string()
+            } else {
+                "Not available for download".to_string()
+            }
+        }
+    };
+    if album.is_preorder {
+        tip.push_str(" (pre-order)");
+    }
+    tip
 }
 
 fn track_row_ui(
@@ -2639,9 +4778,12 @@ fn track_row_ui(
     columns: Columns,
     highlighted: bool,
     downloading: bool,
+    paused: bool,
     icons: &mut HashMap<String, egui::TextureHandle>,
     selection_bg: Color32,
     divider: Color32,
+    colors: &freecamp_core::config::StatusColors,
+    configured_format: &str,
 ) -> TrackRowAction {
     let mut action = TrackRowAction::default();
     let track = &album.tracks[ti];
@@ -2655,7 +4797,7 @@ fn track_row_ui(
     let number = format_track_number(track.number, album.tracks.len());
     let title = format!("{number}   {}", track.title);
     let duration = format_duration(track.duration_secs);
-    let enabled = !downloading && track.is_available;
+    let enabled = !downloading && track.is_available && !track.is_placeholder;
     ui.allocate_ui_with_layout(
         egui::vec2(ui.available_width(), TRACK_ROW_H),
         Layout::left_to_right(Align::Center),
@@ -2680,17 +4822,41 @@ fn track_row_ui(
                     }
                 },
             );
+            // Year is an album-level fact: blank on track rows.
             ui.allocate_ui_with_layout(
-                egui::vec2(columns.date, TRACK_ROW_H),
+                egui::vec2(columns.year, TRACK_ROW_H),
                 Layout::left_to_right(Align::Center),
                 |_ui| {},
             );
             data_gap(ui, TRACK_ROW_H, divider);
-            ui.allocate_ui_with_layout(
-                egui::vec2(columns.artist, TRACK_ROW_H),
-                Layout::left_to_right(Align::Center),
-                |_ui| {},
-            );
+            // Artist: per-track artist when the payload carries one.
+            let artist_text = track
+                .artist
+                .as_deref()
+                .filter(|s| !s.is_empty())
+                .unwrap_or(&album.artist);
+            if clickable_table_cell(
+                ui,
+                columns.artist,
+                TRACK_ROW_H,
+                artist_text,
+                false,
+                track.is_available,
+            ) {
+                action.clicked_row = true;
+            }
+            data_gap(ui, TRACK_ROW_H, divider);
+            if clickable_table_cell_colored(
+                ui,
+                columns.album,
+                TRACK_ROW_H,
+                &album.title,
+                false,
+                track.is_available,
+                ui.visuals().weak_text_color(),
+            ) {
+                action.clicked_row = true;
+            }
             data_gap(ui, TRACK_ROW_H, divider);
             let color = if track.is_available {
                 ui.visuals().text_color()
@@ -2699,7 +4865,7 @@ fn track_row_ui(
             };
             if clickable_table_cell_colored(
                 ui,
-                columns.album,
+                columns.title,
                 TRACK_ROW_H,
                 &title,
                 false,
@@ -2710,7 +4876,7 @@ fn track_row_ui(
             }
             data_gap(ui, TRACK_ROW_H, divider);
             ui.allocate_ui_with_layout(
-                egui::vec2(TIME_W, TRACK_ROW_H),
+                egui::vec2(DURATION_W, TRACK_ROW_H),
                 Layout::right_to_left(Align::Center),
                 |ui| {
                     ui.add_space(4.0);
@@ -2721,21 +4887,192 @@ fn track_row_ui(
                     );
                 },
             );
-            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                if track.has_free_download {
-                    let _ = icon_image(ui, icons, Icon::Star, 14.0);
-                }
-                if !track.is_available {
+            data_gap(ui, TRACK_ROW_H, divider);
+            let ((sr_text, sr_tip), (bd_text, bd_tip)) = track_quality_cells(track);
+            let sr_resp = ui.allocate_ui_with_layout(
+                egui::vec2(SAMPLE_RATE_W, TRACK_ROW_H),
+                Layout::left_to_right(Align::Center),
+                |ui| {
+                    ui.add_space(4.0);
                     ui.label(
-                        RichText::new("N/A")
+                        RichText::new(sr_text)
                             .small()
-                            .color(ui.visuals().warn_fg_color),
+                            .color(ui.visuals().weak_text_color()),
                     );
+                },
+            );
+            sr_resp.response.on_hover_text(sr_tip);
+            data_gap(ui, TRACK_ROW_H, divider);
+            let bd_resp = ui.allocate_ui_with_layout(
+                egui::vec2(BIT_DEPTH_W, TRACK_ROW_H),
+                Layout::left_to_right(Align::Center),
+                |ui| {
+                    ui.add_space(4.0);
+                    ui.label(
+                        RichText::new(bd_text)
+                            .small()
+                            .color(ui.visuals().weak_text_color()),
+                    );
+                },
+            );
+            bd_resp.response.on_hover_text(bd_tip);
+            data_gap(ui, TRACK_ROW_H, divider);
+            let fmt_text = track_format_label(track, configured_format, album.acquisition);
+            let fmt_resp = ui.allocate_ui_with_layout(
+                egui::vec2(FORMAT_W, TRACK_ROW_H),
+                Layout::left_to_right(Align::Center),
+                |ui| {
+                    ui.add_space(4.0);
+                    ui.label(
+                        RichText::new(fmt_text.clone())
+                            .small()
+                            .color(ui.visuals().weak_text_color()),
+                    );
+                },
+            );
+            if !fmt_text.is_empty() {
+                let tip = if fmt_text == "MP3-128" {
+                    "Preview stream download (128 kbps MP3)"
+                } else {
+                    "Official download format (Settings)"
+                };
+                fmt_resp.response.on_hover_text(tip);
+            }
+            // Trailing status icons (placeholders: none, non-interactive).
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                if !track.is_placeholder {
+                    if let Some(badge) =
+                        dl_badge(track.dl_state, track.dl_received, track.dl_total, paused)
+                    {
+                        let color = match track.dl_state {
+                            RowDlState::Failed => ui.visuals().warn_fg_color,
+                            RowDlState::Completed => ui.visuals().text_color(),
+                            _ => ui.visuals().weak_text_color(),
+                        };
+                        ui.label(RichText::new(badge).small().color(color));
+                    }
+                    // Info: only when a separate description actually exists.
+                    if track.description_state
+                        == freecamp_core::model::DescriptionState::FetchedHasDescription
+                    {
+                        if let Some(desc) = &track.description {
+                            if icon_button_colored(
+                                ui,
+                                icons,
+                                Icon::Info,
+                                15.0,
+                                status_color(colors, "neutral"),
+                            )
+                            .on_hover_text("View track description")
+                            .clicked()
+                            {
+                                action.show_info = Some((track.title.clone(), desc.clone()));
+                            }
+                        }
+                    }
+                    if track.has_own_cover {
+                        let _ = icon_image_colored(
+                            ui,
+                            icons,
+                            Icon::ImageSparkles,
+                            15.0,
+                            status_color(colors, "pink"),
+                        )
+                        .on_hover_text("Distinct track artwork");
+                    }
+                    let (s_icon, s_role, s_tip) = match track_streaming_state(track) {
+                        StreamingState::Available => {
+                            (Icon::AudioLines, "green", "Preview streaming available")
+                        }
+                        StreamingState::Partial => (
+                            Icon::AudioLinesX,
+                            "orange",
+                            "Partial streaming availability",
+                        ),
+                        StreamingState::Off => (Icon::AudioLinesOff, "red", "No preview streaming"),
+                    };
+                    let _ =
+                        icon_image_colored(ui, icons, s_icon, 15.0, status_color(colors, s_role))
+                            .on_hover_text(s_tip);
+                    if let Some(state) = track_acquisition_state(track) {
+                        let (icon, role) = acquisition_visual(state);
+                        let tip = match state {
+                            AcquisitionState::Free => {
+                                "Free / pay-what-you-want download".to_string()
+                            }
+                            AcquisitionState::Paid
+                                if track.can_stream
+                                    && !track.official_download.unwrap_or(false) =>
+                            {
+                                "Preview only — no official track download".to_string()
+                            }
+                            AcquisitionState::Paid => "Paid download".to_string(),
+                            AcquisitionState::Unavailable => {
+                                "Not available for download".to_string()
+                            }
+                            _ => String::new(),
+                        };
+                        let _ =
+                            icon_image_colored(ui, icons, icon, 15.0, status_color(colors, role))
+                                .on_hover_text(tip);
+                    }
+                    if let Some(icon) = licence_icon(track.licence_kind) {
+                        use freecamp_core::model::LicenceKind as LK;
+                        let role = match track.licence_kind {
+                            LK::Copyright => "red",
+                            LK::CreativeCommons => "blue",
+                            LK::SeeIndividualTracks | LK::Various => "purple",
+                            LK::Unknown => "neutral",
+                        };
+                        let tip = track_licence_tooltip(track);
+                        let _ =
+                            icon_image_colored(ui, icons, icon, 15.0, status_color(colors, role))
+                                .on_hover_text(tip);
+                    }
+                    if let Some(link) = track
+                        .title_link
+                        .as_deref()
+                        .and_then(|l| absolutize_link(&album.url, l))
+                    {
+                        if icon_button_colored(
+                            ui,
+                            icons,
+                            Icon::Link,
+                            15.0,
+                            status_color(colors, "yellow"),
+                        )
+                        .on_hover_text(link.clone())
+                        .clicked()
+                        {
+                            action.open_url = Some(link);
+                        }
+                    }
                 }
             });
         },
     );
     action
+}
+
+fn track_licence_tooltip(t: &TrackRow) -> String {
+    use freecamp_core::model::LicenceKind as LK;
+    match t.licence_kind {
+        LK::Copyright => t
+            .copyright_notice
+            .clone()
+            .map(|n| format!("Copyright — {n}"))
+            .unwrap_or_else(|| "Copyright — All Rights Reserved".to_string()),
+        LK::CreativeCommons => t
+            .license_name
+            .clone()
+            .map(|n| format!("Creative Commons — {n}"))
+            .or_else(|| t.copyright_notice.clone())
+            .unwrap_or_else(|| "Creative Commons licence".to_string()),
+        LK::SeeIndividualTracks | LK::Various => {
+            "Licence differs per track — see this track's page".to_string()
+        }
+        LK::Unknown => "Licence unknown".to_string(),
+    }
 }
 
 fn group_header_ui(
@@ -2745,8 +5082,9 @@ fn group_header_ui(
     expanded: bool,
     icons: &mut HashMap<String, egui::TextureHandle>,
     faint: Color32,
-) -> bool {
+) -> (bool, bool) {
     let mut toggled = false;
+    let mut remove = false;
     let rect = Rect::from_min_size(ui.cursor().min, egui::vec2(ui.available_width(), 25.0));
     ui.painter().rect_filled(rect, 2.0, faint);
     ui.allocate_ui_with_layout(
@@ -2783,9 +5121,18 @@ fn group_header_ui(
                     .small()
                     .color(ui.visuals().weak_text_color()),
             );
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                if ui
+                    .button("✕")
+                    .on_hover_text("Remove group from Free List")
+                    .clicked()
+                {
+                    remove = true;
+                }
+            });
         },
     );
-    toggled
+    (toggled, remove)
 }
 
 fn table_label_cell(ui: &mut egui::Ui, width: f32, height: f32, text: &str) {
@@ -3048,24 +5395,38 @@ fn fit_aspect(width: f32, height: f32, max_w: f32, max_h: f32) -> Vec2 {
 }
 
 fn compute_columns(total: f32, date_w: f32, artist_w: f32, album_w: f32) -> Columns {
-    let available = (total - CHECK_W - TIME_W - ICONS_W - COL_GAP * 3.0).max(90.0);
-    let mut date = date_w.clamp(58.0, 240.0);
+    // Budget: checkbox + Year + Artist + Album + Title + Duration +
+    // Sample Rate + Bit Depth + Download Format + status icons.
+    // Year/Artist/Album keep persisted preferences (shrunk toward
+    // minimums under pressure); Title takes the remainder.
+    let available = (total
+        - CHECK_W
+        - DURATION_W
+        - SAMPLE_RATE_W
+        - BIT_DEPTH_W
+        - FORMAT_W
+        - ICONS_W
+        - COL_GAP * 7.0)
+        .max(120.0);
+    let mut year = date_w.clamp(58.0, 240.0);
     let mut artist = artist_w.clamp(64.0, 420.0);
     let mut album = album_w.clamp(80.0, 640.0);
-    let mut excess = (date + artist + album - available).max(0.0);
+    let mut excess = (year + artist + album - (available - 110.0).max(0.0)).max(0.0);
     for (value, min) in [
         (&mut artist, 64.0f32),
-        (&mut date, 58.0),
+        (&mut year, 58.0),
         (&mut album, 80.0),
     ] {
         let take = (*value - min).min(excess);
         *value -= take;
         excess -= take;
     }
+    let title = (available - year - artist - album).max(40.0);
     Columns {
-        date,
+        year,
         artist,
         album,
+        title,
     }
 }
 
@@ -3094,11 +5455,70 @@ fn compare_albums(a: &AlbumRow, b: &AlbumRow, col: SortCol, asc: bool) -> std::c
     }
 }
 
+/// Exact Bandcamp source domain for grouping (host of the source page,
+/// falling back to the release URL host).
+fn source_domain(source: &str, fallback_url: &str) -> String {
+    for cand in [source, fallback_url] {
+        if let Some(h) = host_of(cand) {
+            return h.to_lowercase();
+        }
+    }
+    "unknown".to_string()
+}
+
+fn host_of(u: &str) -> Option<String> {
+    let rest = u.split("://").nth(1).unwrap_or(u);
+    let host = rest.split(['/', ':', '?', '#']).next()?;
+    if host.is_empty() {
+        None
+    } else {
+        Some(host.to_string())
+    }
+}
+
+/// Visible row window (start, end) for a scroll offset/viewport height,
+/// widened by a 30-row buffer on each side (spec: ~20-50 neighbours).
+/// Operates on prefix sums so cost is O(log n) regardless of catalogue size.
+fn visible_range_in(prefix: &[f32], offset: f32, viewport_h: f32) -> (usize, usize) {
+    let rows = prefix.len().saturating_sub(1);
+    if rows == 0 {
+        return (0, 0);
+    }
+    let start0 = prefix
+        .partition_point(|p| *p <= offset)
+        .saturating_sub(1)
+        .min(rows - 1);
+    let end0 = prefix
+        .partition_point(|p| *p < offset + viewport_h)
+        .min(rows);
+    (start0.saturating_sub(30), (end0 + 30).min(rows))
+}
+
+/// Visible window for a uniform-row-height list (Collection view):
+/// same 30-row buffer policy as the Free List prefix-sum version.
+fn visible_range_uniform(rows: usize, row_h: f32, offset: f32, viewport_h: f32) -> (usize, usize) {
+    if rows == 0 || row_h <= 0.0 {
+        return (0, 0);
+    }
+    let start0 = ((offset / row_h).floor() as usize).min(rows - 1);
+    let end0 = (((offset + viewport_h) / row_h).ceil() as usize).min(rows);
+    (start0.saturating_sub(30), (end0 + 30).min(rows))
+}
+
 fn upsert_album(albums: &mut Vec<AlbumRow>, row: AlbumRow) {
     if let Some(existing) = albums
         .iter_mut()
         .find(|a| (a.id != 0 && a.id == row.id) || (!a.url.is_empty() && a.url == row.url))
     {
+        if existing.needs_update {
+            // Fresh page data replaces the restored representation wholesale
+            // (selection/expansion user state is preserved).
+            let (expanded, selected) = (existing.expanded, existing.selected);
+            *existing = row;
+            existing.expanded = expanded;
+            existing.selected = selected;
+            return;
+        }
         if source_rank(&row.source) > source_rank(&existing.source) {
             existing.source = row.source.clone();
         }
@@ -3439,6 +5859,54 @@ fn icon_image(
     response
 }
 
+fn icon_image_colored(
+    ui: &mut egui::Ui,
+    cache: &mut HashMap<String, egui::TextureHandle>,
+    icon: Icon,
+    size: f32,
+    color: Color32,
+) -> egui::Response {
+    let (rect, response) =
+        ui.allocate_exact_size(egui::vec2(size + 6.0, size + 6.0), Sense::hover());
+    if ui.is_rect_visible(rect) {
+        let tex = icon_texture(ui.ctx(), cache, icon, color);
+        let image_rect = Rect::from_center_size(rect.center(), egui::vec2(size, size));
+        ui.painter().image(
+            tex.id(),
+            image_rect,
+            Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1.0, 1.0)),
+            Color32::WHITE,
+        );
+    }
+    response
+}
+
+fn icon_button_colored(
+    ui: &mut egui::Ui,
+    cache: &mut HashMap<String, egui::TextureHandle>,
+    icon: Icon,
+    size: f32,
+    color: Color32,
+) -> egui::Response {
+    let (rect, response) =
+        ui.allocate_exact_size(egui::vec2(size + 6.0, size + 6.0), Sense::click());
+    if ui.is_rect_visible(rect) {
+        if response.hovered() && ui.is_enabled() {
+            ui.painter()
+                .rect_filled(rect, 4.0, ui.style().interact(&response).weak_bg_fill);
+        }
+        let tex = icon_texture(ui.ctx(), cache, icon, color);
+        let image_rect = Rect::from_center_size(rect.center(), egui::vec2(size, size));
+        ui.painter().image(
+            tex.id(),
+            image_rect,
+            Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1.0, 1.0)),
+            Color32::WHITE,
+        );
+    }
+    response
+}
+
 fn render_svg_colored(svg: &str, max_size: f32, color: Color32) -> Option<egui::ColorImage> {
     let svg = svg.replace("currentColor", &color_to_hex(color));
     render_svg(&svg, max_size)
@@ -3552,6 +6020,20 @@ fn color_row(
     });
 }
 
+fn status_color_row(ui: &mut egui::Ui, label: &str, slot: &mut freecamp_core::config::ThemeColor) {
+    ui.horizontal(|ui| {
+        ui.label(label);
+        let mut c = theme_color(*slot);
+        ui.color_edit_button_srgba(&mut c);
+        *slot = freecamp_core::config::ThemeColor {
+            r: c.r(),
+            g: c.g(),
+            b: c.b(),
+            a: c.a(),
+        };
+    });
+}
+
 /// Decode downloaded cover bytes into an egui ColorImage (UI thread).
 fn decode_cover(bytes: &[u8]) -> Option<egui::ColorImage> {
     let img = image::load_from_memory(bytes).ok()?;
@@ -3662,17 +6144,24 @@ mod tests {
 
     #[test]
     fn columns_fit_the_minimum_release_pane() {
-        // 1020 px window -> about 430 px for the centre pane, minus the
-        // reserved solid scrollbar (16 px) = ~414 px for the table.
-        let columns = compute_columns(414.0, 110.0, 180.0, 320.0);
+        // At the 1020 px minimum window the centre pane is ~414 px and the
+        // full Stage 3E column set cannot fit: fixed columns keep their
+        // widths and flexible columns bottom out (cells clip gracefully).
+        // At a realistic 760 px pane the whole set must fit exactly.
+        let columns = compute_columns(760.0, 110.0, 180.0, 320.0);
         let used = CHECK_W
-            + TIME_W
+            + DURATION_W
+            + SAMPLE_RATE_W
+            + BIT_DEPTH_W
+            + FORMAT_W
             + ICONS_W
-            + COL_GAP * 3.0
-            + columns.date
+            + COL_GAP * 7.0
+            + columns.year
             + columns.artist
-            + columns.album;
-        assert!(used <= 414.5, "columns use {used} px");
+            + columns.album
+            + columns.title;
+        assert!(used <= 760.5, "columns use {used} px");
+        assert!(columns.title >= 40.0);
     }
 
     #[test]
@@ -3695,6 +6184,7 @@ mod tests {
         let mut app = FreecampApp::new(
             PathBuf::from("/tmp/freecamp-ui-test.toml"),
             freecamp_core::config::Settings::default(),
+            None,
         );
         app.albums.push(AlbumRow {
             id: 1,
@@ -3712,7 +6202,25 @@ mod tests {
                 is_available: true,
                 has_own_cover: false,
                 art_id: None,
+                title_link: None,
                 selected: false,
+                dl_state: RowDlState::Idle,
+                dl_received: 0,
+                dl_total: 0,
+                is_placeholder: false,
+                description: None,
+                description_state: freecamp_core::model::DescriptionState::NotFetched,
+                licence_kind: freecamp_core::model::LicenceKind::Unknown,
+                license_name: None,
+                sample_rate_hz: None,
+                bit_depth: None,
+                sample_rate_source: freecamp_core::model::QualitySource::Unknown,
+                bit_depth_source: freecamp_core::model::QualitySource::Unknown,
+                artist: None,
+                can_stream: true,
+                official_download: None,
+                unreleased: false,
+                copyright_notice: None,
             }],
             expanded: true,
             ..Default::default()
@@ -3732,5 +6240,949 @@ mod tests {
             app.main_workspace_ui(&ctx, Color32::from_rgb(46, 160, 90));
             let _ = ctx.end_pass();
         }
+    }
+    #[test]
+    fn sidebar_layout_edits_stage_into_draft_only() {
+        let mut app = FreecampApp::new(
+            PathBuf::from("/tmp/freecamp-draft-test.toml"),
+            freecamp_core::config::Settings::default(),
+            None,
+        );
+        let active_before = app.settings.tags.field_order.clone();
+        app.metadata.push(MetadataField {
+            name: "CustomField".into(),
+            value: String::new(),
+            multiline: false,
+        });
+        app.stage_metadata_layout();
+        // Active settings untouched until Apply; draft carries the change.
+        assert_eq!(app.settings.tags.field_order, active_before);
+        let draft = app.settings_draft.as_ref().expect("draft staged");
+        assert!(draft.tags.field_order.iter().any(|f| f == "CustomField"));
+        // Footer-style edits also land in the draft, not active settings.
+        app.edit_settings().pattern = "%album%".to_string();
+        assert_ne!(app.settings.pattern, "%album%");
+        assert_eq!(app.settings_draft.as_ref().unwrap().pattern, "%album%");
+    }
+    fn test_album(
+        title: &str,
+        artist: &str,
+        url: &str,
+        source: &str,
+        date: &str,
+        tracks: Vec<TrackRow>,
+    ) -> AlbumRow {
+        AlbumRow {
+            id: 0,
+            title: title.into(),
+            artist: artist.into(),
+            url: url.into(),
+            source: source.into(),
+            release_date: date.into(),
+            tracks,
+            ..Default::default()
+        }
+    }
+
+    fn test_track(number: u32, title: &str) -> TrackRow {
+        TrackRow {
+            number,
+            title: title.into(),
+            duration_secs: 60.0,
+            is_free: false,
+            has_free_download: false,
+            is_available: true,
+            has_own_cover: false,
+            art_id: None,
+            title_link: None,
+            selected: false,
+            dl_state: RowDlState::Idle,
+            dl_received: 0,
+            dl_total: 0,
+            is_placeholder: false,
+            description: None,
+            description_state: freecamp_core::model::DescriptionState::NotFetched,
+            licence_kind: freecamp_core::model::LicenceKind::Unknown,
+            license_name: None,
+            sample_rate_hz: None,
+            artist: None,
+            can_stream: true,
+            official_download: None,
+            unreleased: false,
+            copyright_notice: None,
+            bit_depth: None,
+            sample_rate_source: freecamp_core::model::QualitySource::Unknown,
+            bit_depth_source: freecamp_core::model::QualitySource::Unknown,
+        }
+    }
+
+    fn test_app() -> FreecampApp {
+        FreecampApp::new(
+            PathBuf::from("/tmp/freecamp-stage2-test.toml"),
+            freecamp_core::config::Settings::default(),
+            None,
+        )
+    }
+
+    #[test]
+    fn domain_extraction_cases() {
+        assert_eq!(
+            source_domain("https://Author.Bandcamp.com/music", "https://x/album/y"),
+            "author.bandcamp.com"
+        );
+        assert_eq!(
+            source_domain("", "https://label.bandcamp.com:8443/album/z?x=1"),
+            "label.bandcamp.com"
+        );
+        assert_eq!(source_domain("not-a-url", ""), "not-a-url");
+    }
+
+    #[test]
+    fn grouping_by_domain_insertion_order_within_group_sort() {
+        let mut app = test_app();
+        // Interleaved discovery: b, a, b. Default sort = Date desc.
+        app.albums.push(test_album(
+            "B-old",
+            "B",
+            "https://b.example.com/album/old",
+            "https://b.example.com/music",
+            "2020-01-01",
+            vec![],
+        ));
+        app.albums.push(test_album(
+            "A-mid",
+            "A",
+            "https://a.example.com/album/mid",
+            "https://a.example.com/album/mid",
+            "2021-01-01",
+            vec![],
+        ));
+        app.albums.push(test_album(
+            "B-new",
+            "B",
+            "https://b.example.com/album/new",
+            "https://b.example.com/music",
+            "2024-01-01",
+            vec![],
+        ));
+        let groups = app.filtered_groups();
+        assert_eq!(groups.len(), 2, "grouped by domain, not source URL");
+        assert_eq!(
+            groups[0].0, "b.example.com",
+            "first-seen group first (append order)"
+        );
+        assert_eq!(groups[1].0, "a.example.com");
+        // Within b group: newest first despite discovery order.
+        let titles: Vec<&str> = groups[0]
+            .1
+            .iter()
+            .map(|&i| app.albums[i].title.as_str())
+            .collect();
+        assert_eq!(titles, vec!["B-new", "B-old"]);
+    }
+
+    #[test]
+    fn free_limit_admission_counts_standalone_and_warns_once() {
+        let mut app = test_app();
+        app.settings.free.list_limit = 2;
+        app.albums.push(test_album(
+            "A",
+            "A",
+            "https://a.example.com/album/a",
+            "https://a.example.com/music",
+            "2024-01-01",
+            vec![],
+        ));
+        app.standalone_tracks.push((
+            test_track(1, "Solo"),
+            "https://a.example.com/track/solo".into(),
+            false,
+        ));
+        // Standalone counts as one release: already at the limit.
+        assert!(!app.admit_new_release());
+        assert!(!app.admit_new_release());
+        let warnings = app
+            .log
+            .iter()
+            .filter(|(_, m)| m.contains("Free List limit"))
+            .count();
+        assert_eq!(warnings, 1, "warned exactly once");
+        // Removal frees a slot.
+        app.execute_confirm(ConfirmAction::RemoveAlbum {
+            url: "https://a.example.com/album/a".into(),
+        });
+        assert!(app.admit_new_release());
+    }
+
+    #[test]
+    fn removal_preserves_ledger_and_files() {
+        let mut app = test_app();
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("song.flac");
+        std::fs::write(&file, b"fLaCdata").unwrap();
+        let url = "https://a.example.com/album/gone";
+        app.albums.push(test_album(
+            "Gone",
+            "A",
+            url,
+            "https://a.example.com/music",
+            "2024-01-01",
+            vec![test_track(1, "One")],
+        ));
+        let ledger = app.ledger.clone().expect("ledger open");
+        let id = ledger
+            .upsert_job(&freecamp_core::ledger::JobSeed {
+                kind: "album".into(),
+                source_key: url.into(),
+                source_url: url.into(),
+                format_label: "FLAC".into(),
+                dest_final: file.clone(),
+                dest_part: freecamp_core::download::part_path(&file),
+                etag: None,
+                last_modified: None,
+                total_size: Some(8),
+                state: freecamp_core::ledger::JobState::Downloading,
+            })
+            .unwrap();
+        ledger
+            .mark_completed(id, Some("deadbeef"), Some(8))
+            .unwrap();
+        app.execute_confirm(ConfirmAction::RemoveAlbum { url: url.into() });
+        assert!(app.albums.is_empty(), "album removed from catalogue");
+        assert!(file.exists(), "downloaded file untouched");
+        let row = ledger
+            .find_job(url, "FLAC", &file)
+            .unwrap()
+            .expect("ledger row kept");
+        assert_eq!(row.state, freecamp_core::ledger::JobState::Completed);
+    }
+
+    #[test]
+    fn virtualization_window_is_bounded() {
+        let mut app = test_app();
+        for n in 0..100 {
+            let mut a = test_album(
+                &format!("Album {n:03}"),
+                "Artist",
+                &format!("https://x.example.com/album/{n}"),
+                "https://x.example.com/music",
+                "2024-01-01",
+                vec![test_track(1, "One"), test_track(2, "Two")],
+            );
+            a.expanded = true;
+            app.albums.push(a);
+        }
+        app.list_version += 1;
+        app.ensure_row_cache();
+        // 1 group + 100 albums + 200 tracks + gaps: >300 rows.
+        assert!(
+            app.row_cache.len() > 300,
+            "cache rows: {}",
+            app.row_cache.len()
+        );
+        let total_h = *app.row_prefix.last().unwrap();
+        let (s0, e0) = visible_range_in(&app.row_prefix, 0.0, 600.0);
+        assert_eq!(s0, 0);
+        let (s1, e1) = visible_range_in(&app.row_prefix, total_h / 2.0, 600.0);
+        assert!(s1 > 0 && e1 <= app.row_cache.len());
+        // Window covers viewport (~22 rows) + 30-row buffers, far less than all.
+        assert!(e1 - s1 <= 90, "window bounded: {} rows", e1 - s1);
+        assert!(e0 - s0 <= 90);
+    }
+
+    #[test]
+    fn identity_progress_and_artwork_exclusion() {
+        let mut app = test_app();
+        let url = "https://a.example.com/album/idtest";
+        app.albums.push(test_album(
+            "ID",
+            "A",
+            url,
+            "https://a.example.com/music",
+            "2024-01-01",
+            vec![test_track(1, "One"), test_track(2, "Two")],
+        ));
+        // Artwork completion never increments the track counter.
+        app.apply_file_done(url, "#1", true);
+        app.apply_file_done(url, "", false);
+        assert_eq!(app.dl_files_done, 0);
+        // Bytes by stable identity land on track #2 only.
+        app.apply_bytes(url, "#2", 500, 1000);
+        assert_eq!(app.albums[0].tracks[1].dl_received, 500);
+        assert_eq!(app.albums[0].tracks[1].dl_total, 1000);
+        assert_eq!(app.albums[0].tracks[1].dl_state, RowDlState::Downloading);
+        assert_eq!(app.albums[0].tracks[0].dl_state, RowDlState::Idle);
+        // Track completion by identity counts exactly once.
+        app.apply_file_done(url, "#2", false);
+        assert_eq!(app.dl_files_done, 1);
+        assert_eq!(app.albums[0].tracks[1].dl_state, RowDlState::Completed);
+        assert_eq!(app.albums[0].tracks[1].dl_received, 1000);
+        assert_ne!(app.albums[0].dl_state, RowDlState::Completed);
+    }
+    #[test]
+    fn release_done_matches_by_identity_not_title() {
+        let mut app = test_app();
+        // Two releases with the SAME title, different identities.
+        app.albums.push(test_album(
+            "Same Title",
+            "A",
+            "https://a.example.com/album/one",
+            "https://a.example.com/music",
+            "2024-01-01",
+            vec![test_track(1, "One")],
+        ));
+        app.albums.push(test_album(
+            "Same Title",
+            "A",
+            "https://a.example.com/album/two",
+            "https://a.example.com/music",
+            "2024-01-01",
+            vec![test_track(1, "One")],
+        ));
+        assert!(app.apply_release_done("https://a.example.com/album/two"));
+        assert_eq!(app.albums[0].dl_state, RowDlState::Idle, "first untouched");
+        assert_eq!(
+            app.albums[1].dl_state,
+            RowDlState::Completed,
+            "second completed by identity"
+        );
+        assert!(!app.apply_release_done("https://a.example.com/album/missing"));
+        assert!(!app.apply_release_done(""));
+    }
+
+    #[test]
+    fn confirm_close_and_escape_semantics_via_resolve() {
+        let mut app = test_app();
+        let url = "https://a.example.com/album/confirmtest";
+        app.albums.push(test_album(
+            "CT",
+            "A",
+            url,
+            "https://a.example.com/music",
+            "2024-01-01",
+            vec![],
+        ));
+        // No (close/Esc path) with Remember: stores No, removes nothing.
+        app.pending_confirm = Some(PendingConfirm {
+            slug: "free.remove-release".into(),
+            title: "Remove release".into(),
+            message: "sure?".into(),
+            action: ConfirmAction::RemoveAlbum { url: url.into() },
+        });
+        app.resolve_confirm(false, true);
+        assert_eq!(app.albums.len(), 1, "No must not execute");
+        assert!(app.pending_confirm.is_none());
+        let ledger = app.ledger.clone().expect("ledger");
+        assert_eq!(
+            ledger.get_confirm("free.remove-release").unwrap(),
+            Some(false)
+        );
+        // Remembered No: request_confirm stays silent (no dialog, no action).
+        app.request_remove_album(url);
+        assert!(
+            app.pending_confirm.is_none(),
+            "remembered No shows no dialog"
+        );
+        assert_eq!(app.albums.len(), 1);
+        // Yes with Remember: stores Yes and executes exactly once.
+        app.pending_confirm = Some(PendingConfirm {
+            slug: "free.remove-release".into(),
+            title: "Remove release".into(),
+            message: "sure?".into(),
+            action: ConfirmAction::RemoveAlbum { url: url.into() },
+        });
+        app.resolve_confirm(true, true);
+        assert_eq!(app.albums.len(), 0, "Yes executes");
+        assert_eq!(
+            ledger.get_confirm("free.remove-release").unwrap(),
+            Some(true)
+        );
+        // Remembered Yes: request executes immediately without a dialog.
+        app.albums.push(test_album(
+            "CT2",
+            "A",
+            url,
+            "https://a.example.com/music",
+            "2024-01-01",
+            vec![],
+        ));
+        app.request_remove_album(url);
+        assert!(
+            app.pending_confirm.is_none(),
+            "remembered Yes shows no dialog"
+        );
+        assert_eq!(app.albums.len(), 0, "remembered Yes executes immediately");
+    }
+
+    #[test]
+    fn collection_window_is_bounded_for_large_dataset() {
+        let (s0, e0) = visible_range_uniform(5000, 24.0, 0.0, 600.0);
+        assert_eq!(s0, 0);
+        assert!(e0 - s0 <= 90, "top window bounded: {e0}-{s0}");
+        let mid = 2500.0 * 24.0;
+        let (s1, e1) = visible_range_uniform(5000, 24.0, mid, 600.0);
+        assert!(s1 > 0 && e1 <= 5000);
+        assert!(e1 - s1 <= 90, "mid window bounded: {e1}-{s1}");
+        // Window always covers the viewport rows at that offset.
+        assert!(s1 <= 2500 && e1 >= 2525);
+        let (s2, e2) = visible_range_uniform(5000, 24.0, 4999.0 * 24.0, 600.0);
+        assert_eq!(e2, 5000);
+        assert!(s2 < 5000);
+        assert_eq!(visible_range_uniform(0, 24.0, 0.0, 600.0), (0, 0));
+    }
+
+    #[test]
+    fn title_column_widths_sum_to_available() {
+        let c = compute_columns(1200.0, 110.0, 180.0, 320.0);
+        assert!(c.title > 50.0, "title column has usable width: {}", c.title);
+        assert!(c.album > 50.0);
+        let total = c.year + c.artist + c.album + c.title;
+        let available = 1200.0
+            - CHECK_W
+            - DURATION_W
+            - SAMPLE_RATE_W
+            - BIT_DEPTH_W
+            - FORMAT_W
+            - ICONS_W
+            - COL_GAP * 7.0;
+        assert!(
+            (total - available).abs() < 1.0,
+            "columns sum {total} vs {available}"
+        );
+    }
+    #[test]
+    fn tri_state_ignores_placeholders() {
+        let mut app = test_app();
+        let mut album = test_album(
+            "T",
+            "A",
+            "https://a.example.com/album/tri",
+            "https://a.example.com/music",
+            "2024-01-01",
+            vec![
+                test_track(1, "One"),
+                test_track(2, "Hidden track"),
+                test_track(3, "Three"),
+            ],
+        );
+        album.tracks[0].selected = true;
+        album.tracks[1].is_placeholder = true;
+        album.tracks[1].is_available = false;
+        app.albums.push(album);
+        assert!(album_checked_state(&app.albums[0]) == TriState::Partial);
+        app.set_track_checked(0, 2, true);
+        assert!(album_checked_state(&app.albums[0]) == TriState::Checked);
+        app.set_track_checked(0, 1, true);
+        assert!(!app.albums[0].tracks[1].selected);
+    }
+
+    #[test]
+    fn click_and_shift_cannot_select_placeholders() {
+        let mut app = test_app();
+        let mut album = test_album(
+            "T",
+            "A",
+            "https://a.example.com/album/click",
+            "https://a.example.com/music",
+            "2024-01-01",
+            vec![
+                test_track(1, "One"),
+                test_track(2, "Hidden track"),
+                test_track(3, "Three"),
+            ],
+        );
+        album.tracks[1].is_placeholder = true;
+        album.tracks[1].is_available = false;
+        app.albums.push(album);
+        let visible = vec![
+            RowRef {
+                album: 0,
+                track: Some(0),
+            },
+            RowRef {
+                album: 0,
+                track: Some(1),
+            },
+            RowRef {
+                album: 0,
+                track: Some(2),
+            },
+        ];
+        app.apply_row_click(visible[1], &visible, egui::Modifiers::default());
+        assert!(app.focused_rows.is_empty());
+        app.settings.range_selection = freecamp_core::config::RangeSelection::Add;
+        app.apply_row_click(visible[0], &visible, egui::Modifiers::default());
+        let shift = egui::Modifiers {
+            shift: true,
+            ..Default::default()
+        };
+        app.apply_row_click(visible[2], &visible, shift);
+        assert_eq!(app.focused_rows.len(), 2);
+        assert!(app.focused_rows.iter().all(|r| r.track != Some(1)));
+    }
+
+    #[test]
+    fn placeholder_progress_events_are_ignored() {
+        let mut app = test_app();
+        let url = "https://a.example.com/album/phprog";
+        let mut album = test_album(
+            "T",
+            "A",
+            url,
+            "https://a.example.com/music",
+            "2024-01-01",
+            vec![test_track(1, "One"), test_track(2, "Hidden track")],
+        );
+        album.tracks[1].is_placeholder = true;
+        album.tracks[1].is_available = false;
+        app.albums.push(album);
+        app.apply_bytes(url, "#2", 500, 1000);
+        assert_eq!(app.albums[0].tracks[1].dl_received, 0);
+        assert_eq!(app.albums[0].tracks[1].dl_state, RowDlState::Idle);
+        app.apply_file_done(url, "#2", false);
+        assert_eq!(app.dl_files_done, 0, "placeholder completion never counts");
+        assert_eq!(app.albums[0].tracks[1].dl_state, RowDlState::Idle);
+    }
+    #[test]
+    fn track_quality_applies_by_identity_and_skips_placeholders() {
+        let mut app = test_app();
+        let url = "https://a.example.com/album/q";
+        let mut album = test_album(
+            "T",
+            "A",
+            url,
+            "https://a.example.com/music",
+            "2024-01-01",
+            vec![test_track(1, "One"), test_track(2, "Hidden track")],
+        );
+        album.tracks[1].is_placeholder = true;
+        album.tracks[1].is_available = false;
+        app.albums.push(album);
+        app.apply_track_quality(
+            url,
+            "#1",
+            Some(48000),
+            Some(24),
+            freecamp_core::model::QualitySource::DownloadedFile,
+            freecamp_core::model::QualitySource::DownloadedFile,
+        );
+        assert_eq!(app.albums[0].tracks[0].sample_rate_hz, Some(48000));
+        assert_eq!(app.albums[0].tracks[0].bit_depth, Some(24));
+        assert_eq!(
+            app.albums[0].tracks[0].sample_rate_source,
+            freecamp_core::model::QualitySource::DownloadedFile
+        );
+        assert_eq!(
+            app.albums[0].tracks[0].bit_depth_source,
+            freecamp_core::model::QualitySource::DownloadedFile
+        );
+        // Placeholder identity: untouched.
+        app.apply_track_quality(
+            url,
+            "#2",
+            Some(192000),
+            Some(24),
+            freecamp_core::model::QualitySource::DownloadedFile,
+            freecamp_core::model::QualitySource::DownloadedFile,
+        );
+        assert_eq!(app.albums[0].tracks[1].sample_rate_hz, None);
+    }
+    fn status_track(mutate: impl Fn(&mut TrackRow)) -> TrackRow {
+        let mut t = test_track(1, "One");
+        mutate(&mut t);
+        t
+    }
+
+    #[test]
+    fn licence_icon_mapping_all_kinds() {
+        use freecamp_core::model::LicenceKind as LK;
+        assert_eq!(licence_icon(LK::Copyright), Some(Icon::CircleLetterC));
+        assert_eq!(
+            licence_icon(LK::CreativeCommons),
+            Some(Icon::CreativeCommons)
+        );
+        assert_eq!(
+            licence_icon(LK::SeeIndividualTracks),
+            Some(Icon::CircleEllipsis)
+        );
+        assert_eq!(licence_icon(LK::Various), Some(Icon::CircleEllipsis));
+        assert_eq!(
+            licence_icon(LK::Unknown),
+            None,
+            "unknown is never shown as Copyright"
+        );
+    }
+
+    #[test]
+    fn streaming_and_acquisition_are_independent() {
+        // Stream-only: streaming available, acquisition NOT free.
+        let t = status_track(|t| {
+            t.can_stream = true;
+            t.official_download = Some(false);
+        });
+        assert_eq!(track_streaming_state(&t), StreamingState::Available);
+        assert_eq!(track_acquisition_state(&t), Some(AcquisitionState::Paid));
+        // Official paid, no stream: streaming off, acquisition paid.
+        let t2 = status_track(|t| {
+            t.can_stream = false;
+            t.official_download = Some(true);
+        });
+        assert_eq!(track_streaming_state(&t2), StreamingState::Off);
+        assert_eq!(track_acquisition_state(&t2), Some(AcquisitionState::Paid));
+        // Free track: acquisition free regardless of stream.
+        let t3 = status_track(|t| {
+            t.has_free_download = true;
+            t.can_stream = false;
+        });
+        assert_eq!(track_acquisition_state(&t3), Some(AcquisitionState::Free));
+        assert_eq!(track_streaming_state(&t3), StreamingState::Off);
+    }
+
+    #[test]
+    fn partial_acquisition_states() {
+        use freecamp_core::model::AcquisitionKind as AK;
+        // Album unavailable as whole, one free track exists.
+        let mut a = test_album(
+            "T",
+            "A",
+            "https://a.example.com/album/x",
+            "https://a.example.com/music",
+            "2024-01-01",
+            vec![status_track(|t| t.has_free_download = true)],
+        );
+        a.acquisition = AK::None;
+        assert_eq!(
+            album_acquisition_state(&a),
+            Some(AcquisitionState::PartialUnavailable)
+        );
+        // Free album, one track with no audio at all -> partially free.
+        let mut b = test_album(
+            "T",
+            "A",
+            "https://a.example.com/album/y",
+            "https://a.example.com/music",
+            "2024-01-01",
+            vec![
+                status_track(|t| t.can_stream = true),
+                status_track(|t| {
+                    t.number = 2;
+                    t.can_stream = false;
+                }),
+            ],
+        );
+        b.acquisition = AK::Free;
+        assert_eq!(
+            album_acquisition_state(&b),
+            Some(AcquisitionState::PartialFree)
+        );
+        // Free album, everything streamable -> Free.
+        b.tracks[1].can_stream = true;
+        assert_eq!(album_acquisition_state(&b), Some(AcquisitionState::Free));
+        // Fixed-price album with a streamable track -> Paid (never Free).
+        b.acquisition = AK::FixedPrice;
+        assert_eq!(album_acquisition_state(&b), Some(AcquisitionState::Paid));
+    }
+
+    #[test]
+    fn info_indicator_only_when_description_actually_exists() {
+        use freecamp_core::model::DescriptionState as DS;
+        // Derivation used by the row renderer: show info iff fetched text.
+        let shown = |state: DS, desc: Option<&str>| {
+            state == DS::FetchedHasDescription && desc.map(|d| !d.is_empty()).unwrap_or(false)
+        };
+        assert!(shown(DS::FetchedHasDescription, Some("liner notes")));
+        assert!(!shown(DS::NotFetched, None));
+        assert!(!shown(DS::FetchFailed, None));
+        assert!(!shown(DS::FetchedNoDescription, None));
+        assert!(!shown(DS::FetchedHasDescription, None));
+    }
+
+    #[test]
+    fn artwork_indicators_require_real_evidence() {
+        let mut a = test_album(
+            "T",
+            "A",
+            "https://a.example.com/album/art",
+            "https://a.example.com/music",
+            "2024-01-01",
+            vec![
+                status_track(|t| t.has_own_cover = true),
+                status_track(|t| t.number = 2),
+            ],
+        );
+        // image-plus is album-level from package artwork evidence.
+        assert!(!a.has_package_artwork);
+        a.has_package_artwork = true;
+        assert!(a.has_package_artwork);
+        // Distinct track artwork flag drives sparkles; absence shows nothing.
+        assert!(a.tracks[0].has_own_cover);
+        assert!(!a.tracks[1].has_own_cover);
+    }
+
+    #[test]
+    fn quality_cells_provenance_and_aggregation() {
+        use freecamp_core::model::QualitySource as QS;
+        // Track-level: preview provenance is labelled as preview.
+        let t = status_track(|t| {
+            t.sample_rate_hz = Some(44100);
+            t.sample_rate_source = QS::PreviewStream;
+            t.bit_depth = Some(16);
+            t.bit_depth_source = QS::DownloadedFile;
+        });
+        let ((sr_text, sr_tip), (bd_text, bd_tip)) = track_quality_cells(&t);
+        assert_eq!(sr_text, "44.1 kHz");
+        assert!(sr_tip.contains("preview stream"), "tip: {sr_tip}");
+        assert_eq!(bd_text, "16-bit");
+        assert!(bd_tip.contains("downloaded file"), "tip: {bd_tip}");
+        // Album: incomplete evidence -> blank (not the known value);
+        // differing known -> Mixed; differing sources -> called out.
+        let mut a = test_album(
+            "T",
+            "A",
+            "https://a.example.com/album/q",
+            "https://a.example.com/music",
+            "2024-01-01",
+            vec![
+                status_track(|t| {
+                    t.sample_rate_hz = Some(48000);
+                    t.sample_rate_source = QS::DownloadedFile;
+                    t.bit_depth = Some(24);
+                    t.bit_depth_source = QS::DownloadedFile;
+                }),
+                status_track(|t| {
+                    t.number = 2;
+                    t.sample_rate_hz = Some(48000);
+                    t.sample_rate_source = QS::PreviewStream;
+                    // bit depth unknown on track 2
+                }),
+            ],
+        );
+        let ((sr_text, sr_tip), (bd_text, bd_tip)) = album_quality_cells(&a);
+        assert_eq!(sr_text, "48 kHz");
+        assert!(
+            sr_tip.contains("downloaded file") && sr_tip.contains("preview stream"),
+            "mixed provenance called out: {sr_tip}"
+        );
+        assert_eq!(bd_text, "", "incomplete bit-depth evidence stays blank");
+        assert!(bd_tip.contains("unknown"));
+        // Differing sample rates -> Mixed.
+        a.tracks[1].sample_rate_hz = Some(44100);
+        let ((sr_text, _), _) = album_quality_cells(&a);
+        assert_eq!(sr_text, "Mixed");
+    }
+
+    #[test]
+    fn download_format_display_rules() {
+        use freecamp_core::model::AcquisitionKind as AK;
+        let configured = configured_format_label("FLAC");
+        // Free album -> configured official format.
+        let mut a = test_album(
+            "T",
+            "A",
+            "https://a.example.com/album/f",
+            "https://a.example.com/music",
+            "2024-01-01",
+            vec![status_track(|t| t.has_free_download = true)],
+        );
+        a.acquisition = AK::Free;
+        assert_eq!(album_format_label(&a, &configured), "FLAC");
+        // Paid album with streams -> preview MP3-128.
+        a.acquisition = AK::FixedPrice;
+        a.tracks[0].has_free_download = false;
+        a.tracks[0].can_stream = true;
+        assert_eq!(album_format_label(&a, &configured), "MP3-128");
+        // No acquisition path -> blank.
+        a.acquisition = AK::None;
+        a.tracks[0].has_free_download = false;
+        a.tracks[0].can_stream = false;
+        a.tracks[0].is_available = false;
+        assert_eq!(album_format_label(&a, &configured), "");
+        // Track-level: free -> configured; stream-only -> MP3-128; else blank.
+        let free_t = status_track(|t| t.has_free_download = true);
+        assert_eq!(
+            track_format_label(
+                &free_t,
+                &configured,
+                freecamp_core::model::AcquisitionKind::FixedPrice
+            ),
+            "FLAC"
+        );
+        let prev_t = status_track(|t| t.can_stream = true);
+        assert_eq!(
+            track_format_label(
+                &prev_t,
+                &configured,
+                freecamp_core::model::AcquisitionKind::FixedPrice
+            ),
+            "MP3-128"
+        );
+        let dead_t = status_track(|t| {
+            t.can_stream = false;
+            t.is_available = false;
+        });
+        assert_eq!(
+            track_format_label(
+                &dead_t,
+                &configured,
+                freecamp_core::model::AcquisitionKind::FixedPrice
+            ),
+            ""
+        );
+    }
+
+    #[test]
+    fn placeholder_rows_have_no_status_or_format() {
+        let p = status_track(|t| {
+            t.is_placeholder = true;
+            t.is_available = false;
+            t.can_stream = true; // even bogus evidence must be ignored
+            t.official_download = Some(true);
+            t.has_free_download = true;
+        });
+        assert_eq!(track_acquisition_state(&p), None);
+        assert_eq!(
+            track_format_label(&p, "FLAC", freecamp_core::model::AcquisitionKind::Free),
+            ""
+        );
+        assert_eq!(track_streaming_state(&p), StreamingState::Off);
+    }
+    #[test]
+    fn download_format_fixture_semantics() {
+        use freecamp_core::model::AcquisitionKind as AK;
+        let configured = "FLAC";
+        // S14: no album digital offer, every track individually free.
+        // Album cell must be blank (no whole-album path implied).
+        let a14 = test_album(
+            "S14",
+            "VA",
+            "https://x/album/s14",
+            "https://x/music",
+            "2010-01-01",
+            vec![status_track(|t| {
+                t.has_free_download = true;
+                t.can_stream = true;
+                t.official_download = Some(true);
+            })],
+        );
+        let mut a14 = a14;
+        a14.acquisition = AK::None;
+        assert_eq!(album_format_label(&a14, configured), "");
+        assert_eq!(
+            track_format_label(&a14.tracks[0], configured, a14.acquisition),
+            "FLAC"
+        );
+        // S4+: free (PWYW-0) album, individually paid tracks. Album path is
+        // the official free album download (configured format); track rows
+        // arrive via that album path but keep Paid acquisition state.
+        let mut a4p = test_album(
+            "Alter",
+            "Lustmord",
+            "https://lustmord.bandcamp.com/album/alter",
+            "https://lustmord.bandcamp.com/music",
+            "2021-01-01",
+            vec![status_track(|t| {
+                t.can_stream = true;
+                t.official_download = Some(true);
+            })],
+        );
+        a4p.acquisition = AK::PayWhatYouWant { min: Some(0.0) };
+        assert_eq!(album_format_label(&a4p, configured), "FLAC");
+        assert_eq!(
+            track_format_label(&a4p.tracks[0], configured, a4p.acquisition),
+            "FLAC"
+        );
+        assert_eq!(
+            track_acquisition_state(&a4p.tracks[0]),
+            Some(AcquisitionState::Paid),
+            "per-track paid state stays independent of the album format"
+        );
+        // S4++: PWYW-min-13 album; only tracks 12/13 free.
+        let mut a4pp = test_album(
+            "Slow Walk",
+            "MB",
+            "https://x/album/s4pp",
+            "https://x/music",
+            "2013-01-01",
+            vec![
+                status_track(|t| {
+                    t.number = 12;
+                    t.has_free_download = true;
+                    t.can_stream = true;
+                    t.official_download = Some(true);
+                }),
+                status_track(|t| {
+                    t.number = 1;
+                    t.can_stream = true;
+                    t.official_download = Some(true);
+                }),
+            ],
+        );
+        a4pp.acquisition = AK::PayWhatYouWant { min: Some(13.0) };
+        assert_eq!(album_format_label(&a4pp, configured), "MP3-128");
+        assert_eq!(
+            track_format_label(&a4pp.tracks[0], configured, a4pp.acquisition),
+            "FLAC"
+        );
+        assert_eq!(
+            track_format_label(&a4pp.tracks[1], configured, a4pp.acquisition),
+            "MP3-128"
+        );
+        // S6: fixed-price album; streamed tracks preview, unstreamed blank.
+        let mut a6 = test_album(
+            "Sky",
+            "TiRa",
+            "https://x/album/s6",
+            "https://x/music",
+            "2015-01-01",
+            vec![
+                status_track(|t| {
+                    t.can_stream = true;
+                    t.official_download = Some(false);
+                }),
+                status_track(|t| {
+                    t.number = 2;
+                    t.duration_secs = 511.0;
+                    t.can_stream = false;
+                    t.official_download = Some(false);
+                }),
+            ],
+        );
+        a6.acquisition = AK::FixedPrice;
+        assert_eq!(album_format_label(&a6, configured), "MP3-128");
+        assert_eq!(
+            track_format_label(&a6.tracks[0], configured, a6.acquisition),
+            "MP3-128"
+        );
+        assert_eq!(
+            track_format_label(&a6.tracks[1], configured, a6.acquisition),
+            "",
+            "duration present but no stream/official path -> blank"
+        );
+        // S1: PWYW-0 album; streamed tracks arrive via the album download.
+        let mut a1 = test_album(
+            "Free CC",
+            "K",
+            "https://x/album/s1",
+            "https://x/music",
+            "2014-01-01",
+            vec![
+                status_track(|t| t.can_stream = true),
+                status_track(|t| {
+                    t.number = 14;
+                    t.can_stream = false;
+                    t.duration_secs = 0.0;
+                }),
+            ],
+        );
+        a1.acquisition = AK::PayWhatYouWant { min: Some(0.0) };
+        assert_eq!(album_format_label(&a1, configured), "FLAC");
+        assert_eq!(
+            track_format_label(&a1.tracks[0], configured, a1.acquisition),
+            "FLAC"
+        );
+        assert_eq!(
+            track_format_label(&a1.tracks[1], configured, a1.acquisition),
+            ""
+        );
     }
 }

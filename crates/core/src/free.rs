@@ -263,13 +263,14 @@ pub fn page_to_release(page_html: &str) -> Result<Release> {
                 is_free: page.is_free,
                 has_free_download: page.is_free || page.free_download_page.is_some(),
                 title_link: None,
-                is_available: page.has_audio,
+                is_available: false, // fallback only; no track evidence
                 album_title: None,
                 artist: Some(page.artist.clone()),
                 extra: page
                     .release_date
                     .map(|d| [("release_date".to_string(), d)].into())
                     .unwrap_or_default(),
+                ..Default::default()
             });
         Ok(Release::Track(t))
     } else {
@@ -286,6 +287,20 @@ pub fn page_to_release(page_html: &str) -> Result<Release> {
             is_free: page.is_free,
             tracks: page.to_tracks(),
             url: page.url.clone(),
+            price: page.price,
+            price_currency: page.price_currency.clone(),
+            min_price: page.min_price,
+            minimum_price: page.minimum_price,
+            minimum_price_nonzero: page.minimum_price_nonzero,
+            acquisition: page.acquisition,
+            buy_marker: page.buy_marker.clone(),
+            is_preorder: page.is_preorder,
+            subscriber_only: page.subscriber_only,
+            copyright_notice: page.copyright_notice.clone(),
+            licence_kind: page.licence_kind,
+            license_delegates_to_tracks: page.license_delegates_to_tracks,
+            packages: page.packages.clone(),
+            hidden_track_hint: page.hidden_track_hint.clone(),
         }))
     }
 }
