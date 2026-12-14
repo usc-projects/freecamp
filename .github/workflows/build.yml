@@ -59,6 +59,15 @@ jobs:
         env:
           CARGO_NET_RETRY: "10"
 
+      - name: Require master for release actions
+        if: ${{ inputs.action != 'check' }}
+        shell: pwsh
+        run: |
+          if ($env:GITHUB_REF -ne 'refs/heads/master') {
+            Write-Error "Release actions must be dispatched from master. Use action=check for branch validation."
+            exit 1
+          }
+
   prepare-release:
     needs: check
     if: ${{ needs.check.result == 'success' && inputs.action != 'check' }}
@@ -116,6 +125,13 @@ jobs:
 
           lines = Path("CHANGELOG.md").read_text(encoding="utf-8").splitlines()
           heading = f"## [{version}]"
+          first_version_heading = next(
+              (line for line in lines if line.startswith("## [")), None
+          )
+          if first_version_heading != heading:
+              raise SystemExit(
+                  f"::error::First version section must be {heading}; found {first_version_heading!r}."
+              )
           try:
               start = lines.index(heading) + 1
           except ValueError:
