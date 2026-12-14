@@ -274,6 +274,8 @@ jobs:
 
   build-native:
     needs: [check, prepare-release]
+    permissions:
+      contents: write
     if: ${{ needs.check.result == 'success' && needs.prepare-release.result == 'success' && (inputs.action == 'all' || inputs.action == matrix.action) }}
     name: Build ${{ matrix.platform }} ${{ matrix.arch }}
     runs-on: ${{ matrix.runner }}
