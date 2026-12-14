@@ -6,7 +6,7 @@ alike.
 ## Getting started
 
 ```sh
-git clone https://github.com/freecamp/freecamp
+git clone https://github.com/usc-projects/freecamp.git
 cd freecamp
 cargo build
 cargo test
@@ -14,20 +14,22 @@ cargo test
 
 ## Principles
 
-- **Original code only.** We study other Bandcamp clients to understand the
-  (unofficial) protocol, but Freecamp is written from scratch in Rust. Do not
+- **Original code only.** Study other Bandcamp clients to understand the
+  unofficial protocol, but Freecamp is written from scratch in Rust. Do not
   copy code or imply derivation from other projects.
 - **Pure Rust.** Keep the core free of heavyweight non-Rust dependencies.
-- **Decoupled UI.** Long-running work goes on worker tasks; never block the UI.
-- **Portable by default.**
-- **English in public.** GitHub/GitLab pages and the README are English-only.
-  Conceptual docs under `docs/` are Russian; keep them current.
+- **Decoupled UI.** Long-running work runs on worker tasks; never block the GUI.
+- **Portable by default.** Respect the user's selected configuration location.
+- **English in public.** GitHub/GitLab pages and the README are English.
+  Conceptual documentation under `docs/` is Russian; keep it current.
 
 ## Making a change
 
-1. Open an issue describing the change (or pick an existing one).
-2. Branch, implement, add tests.
-3. Run the checks locally (PowerShell on Windows is the primary development and test environment):
+1. Open an issue describing the change, or identify the existing task.
+2. Create a branch, implement the smallest coherent change and add or update
+   focused tests.
+3. Run the local checks (PowerShell on Windows is the primary development and
+   test environment):
 
    ```powershell
    cargo fmt --all --check
@@ -36,26 +38,52 @@ cargo test
    cargo build --release --workspace --locked
    ```
 
-4. GitHub Actions are manual to conserve the monthly minutes budget:
-   - **Windows x64 validation** runs formatting, Clippy, tests and a Windows x64
-     release build, then uploads `freecamp-windows-x64.zip`.
-   - **Full release build** runs the checks once, then builds Linux x64,
-     Windows x64/ARM64 and macOS x64/ARM64 packages.
-   - Neither workflow runs automatically on pushes or pull requests. Start
-     them from the repository's **Actions** tab when needed.
-5. Update `CHANGELOG.md` and the `VERSION` file for user-visible changes
-   (see versioning in `docs/concept`).
+4. Update `CHANGELOG.md` for user-visible changes. Follow the categories and
+   release-section rules in `AGENTS.md`; do not add an `Unreleased` section.
+5. Apply the four-component version algorithm in
+   `docs/concept/versioning.md` only for application-code changes under
+   `crates/`. Documentation-only and CI/workflow-only changes do not bump the
+   application version. When a version changes, synchronize `VERSION`,
+   `Cargo.toml` and the README badge.
 6. Open a pull request.
 
 ## Versioning
 
-Freecamp versions as `MAJOR.MINOR.REVISION.BUILD`:
+Freecamp uses `MAJOR.MINOR.REVISION.BUILD`:
 
-- `REVISION` — ordinary changes, 0–99, carries into `MINOR`.
-- `MINOR` — significant features; resets `REVISION` to 0; 0–99, carries into
-  `MAJOR`.
-- `MAJOR` — only when `MINOR` would overflow past 99.
-- `BUILD` — ever-increasing build counter.
+- `REVISION` — ordinary application-code changes, 0–99, carries into
+  `MINOR`.
+- `MINOR` — significant user-visible features; resets `REVISION` to 0;
+  0–99, carries into `MAJOR`.
+- `MAJOR` — advances only when `MINOR` would overflow past 99.
+- `BUILD` — ever-increasing counter; it never resets.
+
+The canonical algorithm and examples are in
+[`docs/concept/versioning.md`](docs/concept/versioning.md).
+
+## GitHub Actions
+
+GitHub Actions are manual to conserve the monthly minutes budget. Use the
+single [Release Builder](.github/workflows/build.yml) workflow from the
+repository's **Actions** tab:
+
+- `check` validates the source without creating a release;
+- `all` prepares the versioned GitHub Release and builds all supported
+  platform packages;
+- a `release-*` choice builds only the selected platform after checks.
+
+The release matrix builds Linux x64, Windows x64/ARM64 and macOS x64/ARM64.
+Each package contains both the CLI and GUI executables. Published packages are
+attached to the corresponding GitHub Release. The separate GitLab mirror is
+configured in `.gitlab-ci.yml`.
+
+## Changelog
+
+`CHANGELOG.md` is user-facing release history, not a development diary.
+Use only `Added`, `Changed`, `Fixed`, `Removed` and `Security` categories.
+Do not list test counts, internal refactoring or build-system maintenance.
+The current version section must match `VERSION`. See
+[`AGENTS.md`](AGENTS.md) for the complete rules.
 
 ## License
 
