@@ -272,42 +272,13 @@ jobs:
           RELEASE_TAG: ${{ needs.prepare-release.outputs.tag }}
         run: gh release upload "$RELEASE_TAG" dist/freecamp-linux-x64.tar.gz --clobber --repo "$GITHUB_REPOSITORY"
 
-  build-native:
+  build-windows-x64:
     needs: [check, prepare-release]
+    if: ${{ needs.check.result == 'success' && needs.prepare-release.result == 'success' && (inputs.action == 'all' || inputs.action == 'release-windows-x64') }}
+    name: Build and publish Windows x64
+    runs-on: windows-2025
     permissions:
       contents: write
-    if: ${{ needs.check.result == 'success' && needs.prepare-release.result == 'success' && (inputs.action == 'all' || inputs.action == matrix.action) }}
-    name: Build ${{ matrix.platform }} ${{ matrix.arch }}
-    runs-on: ${{ matrix.runner }}
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - action: release-windows-x64
-            runner: windows-2025
-            platform: Windows
-            arch: x64
-            rust_target: x86_64-pc-windows-msvc
-            file_name: freecamp-windows-x64.zip
-          - action: release-windows-arm64
-            runner: windows-11-arm
-            platform: Windows
-            arch: ARM64
-            rust_target: aarch64-pc-windows-msvc
-            file_name: freecamp-windows-arm64.zip
-          - action: release-macos-x64
-            runner: macos-15-intel
-            platform: macOS
-            arch: x64
-            rust_target: x86_64-apple-darwin
-            file_name: freecamp-macos-x64.tar.gz
-          - action: release-macos-arm64
-            runner: macos-15
-            platform: macOS
-            arch: ARM64
-            rust_target: aarch64-apple-darwin
-            file_name: freecamp-macos-arm64.tar.gz
-
     steps:
       - uses: actions/checkout@v7
 
@@ -323,69 +294,189 @@ jobs:
             ~/.cargo/registry
             ~/.cargo/git
             target
-          key: ${{ matrix.runner }}-cargo-${{ hashFiles('**/Cargo.lock') }}
+          key: windows-x64-cargo-${{ hashFiles('**/Cargo.lock') }}
           restore-keys: |
-            ${{ matrix.runner }}-cargo-
+            windows-x64-cargo-
 
       - name: Verify native Rust target
         shell: bash
-        run: |
-          rustc -vV
-          rustc -vV | grep -Fx "host: ${{ matrix.rust_target }}"
-
-      - name: Verify LLVM Clang for Windows ARM64
-        if: ${{ matrix.action == 'release-windows-arm64' }}
-        shell: pwsh
-        run: |
-          Get-Command clang -ErrorAction Stop
-          clang --version
-
-      - name: Build Windows ARM64 binaries
-        if: ${{ matrix.action == 'release-windows-arm64' }}
-        run: cargo build --release --workspace --locked
-        env:
-          CARGO_NET_RETRY: "10"
-          CC: clang
+        run: rustc -vV | grep -Fx "host: x86_64-pc-windows-msvc"
 
       - name: Build release binaries
-        if: ${{ matrix.action != 'release-windows-arm64' }}
         run: cargo build --release --workspace --locked
         env:
           CARGO_NET_RETRY: "10"
 
       - name: Package Windows binaries
-        if: ${{ matrix.platform == 'Windows' }}
         shell: pwsh
         run: |
           New-Item -ItemType Directory -Force dist | Out-Null
           Copy-Item target/release/freecamp.exe dist/
           Copy-Item target/release/freecamp-gui.exe dist/
-          Compress-Archive -Path dist/freecamp.exe,dist/freecamp-gui.exe -DestinationPath "${{ matrix.file_name }}" -Force
+          Compress-Archive -Path dist/freecamp.exe,dist/freecamp-gui.exe -DestinationPath "freecamp-windows-x64.zip" -Force
+
+      - name: Publish package to GitHub Release
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_TAG: ${{ needs.prepare-release.outputs.tag }}
+        run: gh release upload "$env:RELEASE_TAG" "freecamp-windows-x64.zip" --clobber --repo "$env:GITHUB_REPOSITORY"
+
+  build-windows-arm64:
+    needs: [check, prepare-release]
+    if: ${{ needs.check.result == 'success' && needs.prepare-release.result == 'success' && (inputs.action == 'all' || inputs.action == 'release-windows-arm64') }}
+    name: Build and publish Windows ARM64
+    runs-on: windows-11-arm
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@v1
+        with:
+          toolchain: stable
+
+      - name: Cache Cargo
+        uses: actions/cache@v6
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            target
+          key: windows-arm64-cargo-${{ hashFiles('**/Cargo.lock') }}
+          restore-keys: |
+            windows-arm64-cargo-
+
+      - name: Verify native Rust target
+        shell: bash
+        run: rustc -vV | grep -Fx "host: aarch64-pc-windows-msvc"
+
+      - name: Verify LLVM Clang
+        shell: pwsh
+        run: |
+          Get-Command clang -ErrorAction Stop
+          clang --version
+
+      - name: Build release binaries
+        run: cargo build --release --workspace --locked
+        env:
+          CARGO_NET_RETRY: "10"
+          CC: clang
+
+      - name: Package Windows binaries
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force dist | Out-Null
+          Copy-Item target/release/freecamp.exe dist/
+          Copy-Item target/release/freecamp-gui.exe dist/
+          Compress-Archive -Path dist/freecamp.exe,dist/freecamp-gui.exe -DestinationPath "freecamp-windows-arm64.zip" -Force
+
+      - name: Publish package to GitHub Release
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_TAG: ${{ needs.prepare-release.outputs.tag }}
+        run: gh release upload "$env:RELEASE_TAG" "freecamp-windows-arm64.zip" --clobber --repo "$env:GITHUB_REPOSITORY"
+
+  build-macos-x64:
+    needs: [check, prepare-release]
+    if: ${{ needs.check.result == 'success' && needs.prepare-release.result == 'success' && (inputs.action == 'all' || inputs.action == 'release-macos-x64') }}
+    name: Build and publish macOS x64
+    runs-on: macos-15-intel
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@v1
+        with:
+          toolchain: stable
+
+      - name: Cache Cargo
+        uses: actions/cache@v6
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            target
+          key: macos-x64-cargo-${{ hashFiles('**/Cargo.lock') }}
+          restore-keys: |
+            macos-x64-cargo-
+
+      - name: Verify native Rust target
+        shell: bash
+        run: rustc -vV | grep -Fx "host: x86_64-apple-darwin"
+
+      - name: Build release binaries
+        run: cargo build --release --workspace --locked
+        env:
+          CARGO_NET_RETRY: "10"
 
       - name: Package macOS binaries
-        if: ${{ matrix.platform == 'macOS' }}
         shell: bash
         run: |
           mkdir -p dist
           cp target/release/freecamp dist/
           cp target/release/freecamp-gui dist/
-          tar -czf "${{ matrix.file_name }}" -C dist .
-          tar -tzf "${{ matrix.file_name }}"
+          tar -czf freecamp-macos-x64.tar.gz -C dist .
+          tar -tzf freecamp-macos-x64.tar.gz
 
-      - name: Publish Windows package
-        if: ${{ matrix.platform == 'Windows' }}
-        shell: pwsh
-        env:
-          GH_TOKEN: ${{ github.token }}
-          RELEASE_TAG: ${{ needs.prepare-release.outputs.tag }}
-          PACKAGE_NAME: ${{ matrix.file_name }}
-        run: gh release upload "$env:RELEASE_TAG" "$env:PACKAGE_NAME" --clobber --repo "$env:GITHUB_REPOSITORY"
-
-      - name: Publish macOS package
-        if: ${{ matrix.platform == 'macOS' }}
+      - name: Publish package to GitHub Release
         shell: bash
         env:
           GH_TOKEN: ${{ github.token }}
           RELEASE_TAG: ${{ needs.prepare-release.outputs.tag }}
-          PACKAGE_NAME: ${{ matrix.file_name }}
-        run: gh release upload "$RELEASE_TAG" "$PACKAGE_NAME" --clobber --repo "$GITHUB_REPOSITORY"
+        run: gh release upload "$RELEASE_TAG" "freecamp-macos-x64.tar.gz" --clobber --repo "$GITHUB_REPOSITORY"
+
+  build-macos-arm64:
+    needs: [check, prepare-release]
+    if: ${{ needs.check.result == 'success' && needs.prepare-release.result == 'success' && (inputs.action == 'all' || inputs.action == 'release-macos-arm64') }}
+    name: Build and publish macOS ARM64
+    runs-on: macos-15
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@v1
+        with:
+          toolchain: stable
+
+      - name: Cache Cargo
+        uses: actions/cache@v6
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            target
+          key: macos-arm64-cargo-${{ hashFiles('**/Cargo.lock') }}
+          restore-keys: |
+            macos-arm64-cargo-
+
+      - name: Verify native Rust target
+        shell: bash
+        run: rustc -vV | grep -Fx "host: aarch64-apple-darwin"
+
+      - name: Build release binaries
+        run: cargo build --release --workspace --locked
+        env:
+          CARGO_NET_RETRY: "10"
+
+      - name: Package macOS binaries
+        shell: bash
+        run: |
+          mkdir -p dist
+          cp target/release/freecamp dist/
+          cp target/release/freecamp-gui dist/
+          tar -czf freecamp-macos-arm64.tar.gz -C dist .
+          tar -tzf freecamp-macos-arm64.tar.gz
+
+      - name: Publish package to GitHub Release
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_TAG: ${{ needs.prepare-release.outputs.tag }}
+        run: gh release upload "$RELEASE_TAG" "freecamp-macos-arm64.tar.gz" --clobber --repo "$GITHUB_REPOSITORY"
