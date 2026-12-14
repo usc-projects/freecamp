@@ -1,0 +1,498 @@
+name: Release Builder
+
+on:
+  workflow_dispatch:
+    inputs:
+      action:
+        description: "Run checks, the full release, or one platform"
+        type: choice
+        required: true
+        default: all
+        options:
+          - all
+          - check
+          - release-linux-x64
+          - release-windows-x64
+          - release-windows-arm64
+          - release-macos-x64
+          - release-macos-arm64
+
+permissions:
+  contents: read
+
+jobs:
+  check:
+    if: ${{ inputs.action == 'check' || inputs.action == 'all' || startsWith(inputs.action, 'release-') }}
+    name: Check source (Windows x64)
+    runs-on: windows-2025
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@v1
+        with:
+          toolchain: stable
+          components: clippy, rustfmt
+
+      - name: Cache Cargo
+        uses: actions/cache@v6
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            target
+          key: windows-x64-cargo-${{ hashFiles('**/Cargo.lock') }}
+          restore-keys: |
+            windows-x64-cargo-
+
+      - name: Check formatting
+        run: cargo fmt --all --check
+
+      - name: Run Clippy
+        run: cargo clippy --all-targets -- -D warnings
+
+      - name: Run workspace tests
+        run: cargo test --workspace --locked
+
+      - name: Build release binaries
+        run: cargo build --release --workspace --locked
+        env:
+          CARGO_NET_RETRY: "10"
+
+      - name: Require master for release actions
+        if: ${{ inputs.action != 'check' }}
+        shell: pwsh
+        run: |
+          if ($env:GITHUB_REF -ne 'refs/heads/master') {
+            Write-Error "Release actions must be dispatched from master. Use action=check for branch validation."
+            exit 1
+          }
+
+  prepare-release:
+    needs: check
+    if: ${{ needs.check.result == 'success' && inputs.action != 'check' }}
+    name: Prepare GitHub Release
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    outputs:
+      tag: ${{ steps.metadata.outputs.tag }}
+      release_notes: ${{ steps.metadata.outputs.release_notes }}
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Set up Python
+        uses: actions/setup-python@v6
+        with:
+          python-version: "3.x"
+
+      - name: Validate version and extract changelog
+        id: metadata
+        shell: bash
+        run: |
+          python - <<'PY'
+          import os
+          import re
+          import tomllib
+          import uuid
+          from pathlib import Path
+
+          version = Path("VERSION").read_text(encoding="utf-8").strip()
+          if not re.fullmatch(r"\d+\.\d+\.\d+\.\d+", version):
+              raise SystemExit(
+                  f"::error::VERSION must use MAJOR.MINOR.REVISION.BUILD; got '{version}'."
+              )
+
+          parts = version.split(".")
+          cargo = tomllib.loads(Path("Cargo.toml").read_text(encoding="utf-8"))
+          cargo_version = cargo["workspace"]["package"]["version"]
+          expected_cargo = ".".join(parts[:3])
+          if cargo_version != expected_cargo:
+              raise SystemExit(
+                  f"::error::Cargo.toml version is {cargo_version}; expected {expected_cargo}."
+              )
+
+          readme = Path("README.md").read_text(encoding="utf-8")
+          badge = re.search(
+              r"!\[Version\]\(https://img\.shields\.io/badge/version-([0-9.]+)-green\.svg\)",
+              readme,
+          )
+          if not badge or badge.group(1) != version:
+              actual = badge.group(1) if badge else "missing"
+              raise SystemExit(
+                  f"::error::README version badge is {actual}; expected {version}."
+              )
+
+          lines = Path("CHANGELOG.md").read_text(encoding="utf-8").splitlines()
+          heading = f"## [{version}]"
+          first_version_heading = next(
+              (line for line in lines if line.startswith("## [")), None
+          )
+          if first_version_heading != heading:
+              raise SystemExit(
+                  f"::error::First version section must be {heading}; found {first_version_heading!r}."
+              )
+          try:
+              start = lines.index(heading) + 1
+          except ValueError:
+              raise SystemExit(
+                  f"::error::CHANGELOG.md has no section matching VERSION {version}."
+              )
+
+          if "## [Unreleased]" in lines:
+              raise SystemExit("::error::CHANGELOG.md must not contain an Unreleased section.")
+
+          end = next(
+              (i for i in range(start, len(lines)) if lines[i].startswith("## [")),
+              len(lines),
+          )
+          notes = "\n".join(lines[start:end]).strip()
+          if not notes or not re.search(r"^[-*]\s+\S", notes, re.MULTILINE):
+              raise SystemExit(
+                  f"::error::CHANGELOG.md section {heading} is empty or has no entries."
+              )
+
+          allowed = {"Added", "Changed", "Fixed", "Removed", "Security"}
+          categories = re.findall(r"^### (.+)$", notes, re.MULTILINE)
+          invalid = [category for category in categories if category not in allowed]
+          if invalid:
+              raise SystemExit(
+                  "::error::Unsupported CHANGELOG categories: " + ", ".join(invalid)
+              )
+
+          delimiter = "CHANGELOG_" + uuid.uuid4().hex
+          with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as output:
+              output.write(f"tag=v{version}\n")
+              output.write(f"release_notes<<{delimiter}\n{notes}\n{delimiter}\n")
+          print(f"Validated release metadata for v{version}.")
+          PY
+
+      - name: Create or update GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_TAG: ${{ steps.metadata.outputs.tag }}
+          RELEASE_NOTES: ${{ steps.metadata.outputs.release_notes }}
+        shell: bash
+        run: |
+          if gh release view "$RELEASE_TAG" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            echo "Release $RELEASE_TAG already exists; updating its notes."
+          else
+            gh release create "$RELEASE_TAG" --target "$GITHUB_SHA" \
+              --title "$RELEASE_TAG" --notes "$RELEASE_NOTES" \
+              --repo "$GITHUB_REPOSITORY"
+          fi
+          gh release edit "$RELEASE_TAG" --notes "$RELEASE_NOTES" \
+            --repo "$GITHUB_REPOSITORY"
+
+  build-linux-x64:
+    needs: [check, prepare-release]
+    if: ${{ needs.check.result == 'success' && needs.prepare-release.result == 'success' && (inputs.action == 'all' || inputs.action == 'release-linux-x64') }}
+    name: Build Linux x64 (glibc 2.35)
+    runs-on: ubuntu-24.04
+    container:
+      image: ubuntu:22.04
+    steps:
+      - name: Install Linux build prerequisites
+        shell: bash
+        run: |
+          apt-get update
+          DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
+            ca-certificates curl git build-essential pkg-config binutils \
+            libx11-dev libx11-xcb-dev libxcb1-dev libxcb-render0-dev \
+            libxcb-render-util0-dev libxcb-shape0-dev libxcb-xfixes0-dev \
+            libxcb-xkb-dev libxcb-randr0-dev libxcb-xinerama0-dev \
+            libxcb-icccm4-dev libxcb-keysyms1-dev libxcb-image0-dev \
+            libxcb-shm0-dev libxcb-util-dev libxcb-cursor-dev \
+            libxkbcommon-dev libxkbcommon-x11-dev libwayland-dev \
+            libxrandr-dev libxi-dev libxcursor-dev libxinerama-dev \
+            libgl1-mesa-dev libegl1-mesa-dev libdbus-1-dev
+
+      - uses: actions/checkout@v7
+
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@v1
+        with:
+          toolchain: stable
+
+      - name: Cache Cargo registry
+        uses: actions/cache@v6
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+          key: linux-jammy-cargo-registry-${{ hashFiles('**/Cargo.lock') }}
+          restore-keys: |
+            linux-jammy-cargo-registry-
+
+      - name: Cache Cargo target
+        uses: Swatinem/rust-cache@v2
+
+      - name: Verify Linux target and glibc baseline
+        shell: bash
+        run: |
+          rustc -vV | grep -Fx "host: x86_64-unknown-linux-gnu"
+          getconf GNU_LIBC_VERSION | grep -Fx "glibc 2.35"
+
+      - name: Build release binaries
+        run: cargo build --release --workspace --locked
+        env:
+          CARGO_NET_RETRY: "10"
+          RUSTFLAGS: "-C link-arg=-Wl,--no-keep-memory"
+
+      - name: Verify maximum required glibc
+        shell: bash
+        run: |
+          for binary in target/release/freecamp target/release/freecamp-gui; do
+            required="$(readelf --version-info "$binary" | grep -oE 'GLIBC_[0-9]+(\.[0-9]+)+' | sed 's/GLIBC_//' | sort -Vu | tail -n 1)"
+            echo "$binary requires at most GLIBC_$required"
+            dpkg --compare-versions "$required" le "2.35"
+          done
+
+      - name: Package Linux binaries
+        shell: bash
+        run: |
+          mkdir -p dist
+          cp target/release/freecamp dist/
+          cp target/release/freecamp-gui dist/
+          tar -czf freecamp-linux-x64.tar.gz -C dist .
+          tar -tzf freecamp-linux-x64.tar.gz
+
+      # The Jammy container does not include the host runner's gh CLI.
+      # Transfer the package to a host-runner job for GitHub Release upload.
+      - name: Upload Linux package for publishing
+        uses: actions/upload-artifact@v7
+        with:
+          name: freecamp-linux-x64.tar.gz
+          path: freecamp-linux-x64.tar.gz
+          archive: false
+          if-no-files-found: error
+          retention-days: 1
+
+  publish-linux-x64:
+    needs: [check, prepare-release, build-linux-x64]
+    if: ${{ needs.check.result == 'success' && needs.prepare-release.result == 'success' && needs.build-linux-x64.result == 'success' && (inputs.action == 'all' || inputs.action == 'release-linux-x64') }}
+    name: Publish Linux x64 package
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - name: Download Linux package
+        uses: actions/download-artifact@v8
+        with:
+          name: freecamp-linux-x64.tar.gz
+          path: dist
+
+      - name: Publish package to GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_TAG: ${{ needs.prepare-release.outputs.tag }}
+        run: gh release upload "$RELEASE_TAG" dist/freecamp-linux-x64.tar.gz --clobber --repo "$GITHUB_REPOSITORY"
+
+  build-windows-x64:
+    needs: [check, prepare-release]
+    if: ${{ needs.check.result == 'success' && needs.prepare-release.result == 'success' && (inputs.action == 'all' || inputs.action == 'release-windows-x64') }}
+    name: Build and publish Windows x64
+    runs-on: windows-2025
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@v1
+        with:
+          toolchain: stable
+
+      - name: Cache Cargo
+        uses: actions/cache@v6
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            target
+          key: windows-x64-cargo-${{ hashFiles('**/Cargo.lock') }}
+          restore-keys: |
+            windows-x64-cargo-
+
+      - name: Verify native Rust target
+        shell: bash
+        run: rustc -vV | grep -Fx "host: x86_64-pc-windows-msvc"
+
+      - name: Build release binaries
+        run: cargo build --release --workspace --locked
+        env:
+          CARGO_NET_RETRY: "10"
+
+      - name: Package Windows binaries
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force dist | Out-Null
+          Copy-Item target/release/freecamp.exe dist/
+          Copy-Item target/release/freecamp-gui.exe dist/
+          Compress-Archive -Path dist/freecamp.exe,dist/freecamp-gui.exe -DestinationPath "freecamp-windows-x64.zip" -Force
+
+      - name: Publish package to GitHub Release
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_TAG: ${{ needs.prepare-release.outputs.tag }}
+        run: gh release upload "$env:RELEASE_TAG" "freecamp-windows-x64.zip" --clobber --repo "$env:GITHUB_REPOSITORY"
+
+  build-windows-arm64:
+    needs: [check, prepare-release]
+    if: ${{ needs.check.result == 'success' && needs.prepare-release.result == 'success' && (inputs.action == 'all' || inputs.action == 'release-windows-arm64') }}
+    name: Build and publish Windows ARM64
+    runs-on: windows-11-arm
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@v1
+        with:
+          toolchain: stable
+
+      - name: Cache Cargo
+        uses: actions/cache@v6
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            target
+          key: windows-arm64-cargo-${{ hashFiles('**/Cargo.lock') }}
+          restore-keys: |
+            windows-arm64-cargo-
+
+      - name: Verify native Rust target
+        shell: bash
+        run: rustc -vV | grep -Fx "host: aarch64-pc-windows-msvc"
+
+      - name: Verify LLVM Clang
+        shell: pwsh
+        run: |
+          Get-Command clang -ErrorAction Stop
+          clang --version
+
+      - name: Build release binaries
+        run: cargo build --release --workspace --locked
+        env:
+          CARGO_NET_RETRY: "10"
+          CC: clang
+
+      - name: Package Windows binaries
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force dist | Out-Null
+          Copy-Item target/release/freecamp.exe dist/
+          Copy-Item target/release/freecamp-gui.exe dist/
+          Compress-Archive -Path dist/freecamp.exe,dist/freecamp-gui.exe -DestinationPath "freecamp-windows-arm64.zip" -Force
+
+      - name: Publish package to GitHub Release
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_TAG: ${{ needs.prepare-release.outputs.tag }}
+        run: gh release upload "$env:RELEASE_TAG" "freecamp-windows-arm64.zip" --clobber --repo "$env:GITHUB_REPOSITORY"
+
+  build-macos-x64:
+    needs: [check, prepare-release]
+    if: ${{ needs.check.result == 'success' && needs.prepare-release.result == 'success' && (inputs.action == 'all' || inputs.action == 'release-macos-x64') }}
+    name: Build and publish macOS x64
+    runs-on: macos-15-intel
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@v1
+        with:
+          toolchain: stable
+
+      - name: Cache Cargo
+        uses: actions/cache@v6
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            target
+          key: macos-x64-cargo-${{ hashFiles('**/Cargo.lock') }}
+          restore-keys: |
+            macos-x64-cargo-
+
+      - name: Verify native Rust target
+        shell: bash
+        run: rustc -vV | grep -Fx "host: x86_64-apple-darwin"
+
+      - name: Build release binaries
+        run: cargo build --release --workspace --locked
+        env:
+          CARGO_NET_RETRY: "10"
+
+      - name: Package macOS binaries
+        shell: bash
+        run: |
+          mkdir -p dist
+          cp target/release/freecamp dist/
+          cp target/release/freecamp-gui dist/
+          tar -czf freecamp-macos-x64.tar.gz -C dist .
+          tar -tzf freecamp-macos-x64.tar.gz
+
+      - name: Publish package to GitHub Release
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_TAG: ${{ needs.prepare-release.outputs.tag }}
+        run: gh release upload "$RELEASE_TAG" "freecamp-macos-x64.tar.gz" --clobber --repo "$GITHUB_REPOSITORY"
+
+  build-macos-arm64:
+    needs: [check, prepare-release]
+    if: ${{ needs.check.result == 'success' && needs.prepare-release.result == 'success' && (inputs.action == 'all' || inputs.action == 'release-macos-arm64') }}
+    name: Build and publish macOS ARM64
+    runs-on: macos-15
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@v1
+        with:
+          toolchain: stable
+
+      - name: Cache Cargo
+        uses: actions/cache@v6
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            target
+          key: macos-arm64-cargo-${{ hashFiles('**/Cargo.lock') }}
+          restore-keys: |
+            macos-arm64-cargo-
+
+      - name: Verify native Rust target
+        shell: bash
+        run: rustc -vV | grep -Fx "host: aarch64-apple-darwin"
+
+      - name: Build release binaries
+        run: cargo build --release --workspace --locked
+        env:
+          CARGO_NET_RETRY: "10"
+
+      - name: Package macOS binaries
+        shell: bash
+        run: |
+          mkdir -p dist
+          cp target/release/freecamp dist/
+          cp target/release/freecamp-gui dist/
+          tar -czf freecamp-macos-arm64.tar.gz -C dist .
+          tar -tzf freecamp-macos-arm64.tar.gz
+
+      - name: Publish package to GitHub Release
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_TAG: ${{ needs.prepare-release.outputs.tag }}
+        run: gh release upload "$RELEASE_TAG" "freecamp-macos-arm64.tar.gz" --clobber --repo "$GITHUB_REPOSITORY"

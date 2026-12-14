@@ -56,13 +56,14 @@ a scriptable CLI for agents and automation.
 
 ## Status
 
-Freecamp is under active construction. The foundation and core (protocol,
-download engine, tagging, patterns) land first, then the GUI, then the CLI
-surface, then localisation and release automation. See [`CHANGELOG.md`](CHANGELOG.md).
+Freecamp is under active development. Versioned packages for Linux, Windows
+and macOS are published through the manual GitHub Actions Release Builder.
+See [`CHANGELOG.md`](CHANGELOG.md) for user-visible changes and
+[GitHub Releases](https://github.com/usc-projects/freecamp/releases) for packages.
 
 ## Installation
 
-Prebuilt packages are generated on demand for these native targets:
+Prebuilt packages are published on demand to [GitHub Releases](https://github.com/usc-projects/freecamp/releases) for these native targets:
 <pre>
 | Platform | CPU architecture    | Package                       |
 | Linux    | x86_64              | `freecamp-linux-x64.tar.gz`   |
@@ -80,7 +81,7 @@ These are glibc-based binaries. Alpine Linux and other musl-based systems are no
 From source (requires a recent Rust toolchain):
 
 ```sh
-git clone https://github.com/<your-account>/freecamp.git
+git clone https://github.com/usc-projects/freecamp.git
 cd freecamp
 cargo build --release --workspace
 # binaries: target/release/freecamp (CLI), target/release/freecamp-gui (GUI)
