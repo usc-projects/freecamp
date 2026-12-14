@@ -263,7 +263,7 @@ jobs:
       - name: Download Linux package
         uses: actions/download-artifact@v8
         with:
-          name: freecamp-linux-x64-release-package
+          name: freecamp-linux-x64.tar.gz
           path: dist
 
       - name: Publish package to GitHub Release
