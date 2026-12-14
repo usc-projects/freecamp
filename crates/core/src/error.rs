@@ -72,6 +72,19 @@ pub enum Error {
     #[error("verification failed: {0}")]
     VerifyFailed(String),
 
+    /// Atomic replacement failed in a recoverable intermediate state:
+    /// the original survives only at `backup`, the replacement at
+    /// `replacement`, and the destination may be absent. Nothing was
+    /// cleaned up; a later `recover_replacement` can restore it.
+    #[error("recoverable replacement failure: target={target} backup={backup} replacement={replacement}: {source}")]
+    RecoverableReplacement {
+        target: PathBuf,
+        backup: PathBuf,
+        replacement: PathBuf,
+        #[source]
+        source: std::io::Error,
+    },
+
     /// A metadata field cannot be represented in the target file format.
     #[error("unsupported field {field} for format {format}")]
     UnsupportedField { field: String, format: String },

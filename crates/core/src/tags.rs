@@ -18,7 +18,7 @@
 
 use std::collections::BTreeMap;
 use std::fs::OpenOptions;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use lofty::{
@@ -335,6 +335,12 @@ fn read_primary_tag(tagged: &lofty::TaggedFile) -> Option<&Tag> {
 /// byte-identical on any failure before replacement.
 pub fn write_tags_atomic(path: &Path, data: &TagData) -> Result<AtomicWriteOutcome> {
     validate_no_sentinel(data)?;
+    // Resolve any leftover replacement transaction for this target
+    // first (crash in the 1177 gap): restores the original when the
+    // destination is missing, or cleans up a resolved state. A
+    // recoverable error here fails this write safely with all files
+    // preserved.
+    recover_replacement(path)?;
     if data.is_empty_changes() {
         return Ok(AtomicWriteOutcome { changed: false });
     }
@@ -417,8 +423,13 @@ pub fn write_tags_atomic(path: &Path, data: &TagData) -> Result<AtomicWriteOutco
         sync_dir(parent);
         Ok(())
     })();
-    if result.is_err() {
-        cleanup(&tmp);
+    if let Err(e) = &result {
+        // Never delete the replacement temp after a recoverable
+        // replacement failure: it is part of the preserved state a
+        // later recovery may need to inspect.
+        if !matches!(e, Error::RecoverableReplacement { .. }) {
+            cleanup(&tmp);
+        }
     }
     result.map(|()| AtomicWriteOutcome { changed: true })
 }
@@ -434,22 +445,304 @@ fn replace_file(tmp: &Path, path: &Path) -> Result<()> {
     }
 }
 
-/// Windows replacement via `ReplaceFileW` (Stage 4B.1).
-///
-/// Unlike a two-rename backup swap, the target path is never absent:
-/// the system replaces the file in one operation sequence and merges
-/// the replaced file's attributes onto the replacement. On failure the
-/// original file is left intact. We additionally:
-/// * pass a **unique, not-yet-existing** backup path (never silently
-///   overwrite an unrelated backup) and delete it after success;
-/// * use `REPLACEFILE_WRITE_THROUGH` so the replacement is flushed;
-/// * capture `GetLastError` immediately and surface it as an io error.
-///
-/// Guarantees (documented, not overstated): normal errors preserve the
-/// original; process termination mid-call leaves either the old or the
-/// new file at `path` (plus possibly the backup copy for manual
-/// recovery) — never a missing path; power-loss durability depends on
-/// NTFS journaling together with the prior fsync of the temp file.
+// ---------------------------------------------------------------------------
+// Windows replacement safety (Stage 4B.2)
+// ---------------------------------------------------------------------------
+//
+// `ReplaceFileW` is called with flags = 0 (Microsoft documents
+// REPLACEFILE_WRITE_THROUGH as unsupported; it is not used and no
+// durability claim rests on it). The temp file is fsynced before the
+// call (`sync_all` in `write_tags_atomic`); that covers the temp
+// contents, not the rename/commit itself. Successful replacement and
+// power-loss persistence are different guarantees and are not conflated
+// here: we rely only on ReplaceFileW's documented failure semantics
+// plus our own recovery marker.
+//
+// Error states (documented by Microsoft):
+// * ERROR_UNABLE_TO_REMOVE_REPLACED (1175): original and replacement
+//   keep their names; no backup may have been created.
+// * ERROR_UNABLE_TO_MOVE_REPLACEMENT (1176): with a backup name given,
+//   original and replacement keep their names.
+// * ERROR_UNABLE_TO_MOVE_REPLACEMENT_2 (1177): replacement stays under
+//   its temp name, the original is under the backup name, and the
+//   destination path may be absent. The backup must never be deleted
+//   until the original is restored and verified.
+//
+// Recovery marker: before the call we atomically write
+// `.{stem}.freecamp-replace.json` beside the target recording target,
+// replacement, backup paths and SHA-256 of original+replacement. The
+// marker is removed only once the state is safely resolved (success,
+// verified failure-cleanup, or successful restore). Process death
+// anywhere in the sequence leaves the marker behind;
+// `recover_replacement` (invoked at the start of every
+// `write_tags_atomic` for that target) resolves it idempotently
+// without ever overwriting an existing destination.
+
+/// Recovery marker document for an in-flight Windows replacement.
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+pub struct ReplacementMarker {
+    pub target: PathBuf,
+    pub replacement: PathBuf,
+    pub backup: PathBuf,
+    pub original_sha256: String,
+    pub replacement_sha256: String,
+}
+
+/// Marker path for a replacement target (sibling of the target file).
+pub fn replacement_marker_path(target: &Path) -> PathBuf {
+    let stem = target
+        .file_name()
+        .map(|n| n.to_string_lossy().to_string())
+        .unwrap_or_else(|| "audio".to_string());
+    let parent = target.parent().unwrap_or_else(|| Path::new("."));
+    parent.join(format!(".{stem}.freecamp-replace.json"))
+}
+
+fn sha256_file(path: &Path) -> Result<String> {
+    use sha2::{Digest, Sha256};
+    use std::io::Read as _;
+    let mut f = std::fs::File::open(path).map_err(|e| Error::io(path, e))?;
+    let mut h = Sha256::new();
+    let mut buf = [0u8; 64 * 1024];
+    loop {
+        let n = f.read(&mut buf).map_err(|e| Error::io(path, e))?;
+        if n == 0 {
+            break;
+        }
+        h.update(&buf[..n]);
+    }
+    Ok(format!("{:x}", h.finalize()))
+}
+
+fn recoverable_err(
+    target: &Path,
+    backup: &Path,
+    replacement: &Path,
+    source: std::io::Error,
+) -> Error {
+    Error::RecoverableReplacement {
+        target: target.to_path_buf(),
+        backup: backup.to_path_buf(),
+        replacement: replacement.to_path_buf(),
+        source,
+    }
+}
+
+/// Restore `backup` (the preserved original) to `target` without ever
+/// overwriting an existing destination, then verify by hash.
+fn restore_backup_no_overwrite(marker: &ReplacementMarker) -> Result<()> {
+    let target = &marker.target;
+    if target.exists() {
+        return Err(recoverable_err(
+            target,
+            &marker.backup,
+            &marker.replacement,
+            std::io::Error::new(
+                std::io::ErrorKind::AlreadyExists,
+                "destination appeared during replacement recovery; refusing to overwrite",
+            ),
+        ));
+    }
+    std::fs::rename(&marker.backup, target)
+        .map_err(|e| recoverable_err(target, &marker.backup, &marker.replacement, e))?;
+    // Verify the restored file is exactly the recorded original.
+    match sha256_file(target) {
+        Ok(h) if h == marker.original_sha256 => Ok(()),
+        Ok(_) => Err(recoverable_err(
+            target,
+            &marker.backup,
+            &marker.replacement,
+            std::io::Error::new(
+                std::io::ErrorKind::InvalidData,
+                "restored file hash mismatch after replacement recovery",
+            ),
+        )),
+        Err(e) => Err(recoverable_err(
+            target,
+            &marker.backup,
+            &marker.replacement,
+            std::io::Error::new(
+                std::io::ErrorKind::InvalidData,
+                format!("restored file unverifiable: {e}"),
+            ),
+        )),
+    }
+}
+
+/// What a recovery pass did.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RecoveryOutcome {
+    /// No marker existed.
+    Nothing,
+    /// Destination already held the new content; backup/temp/marker cleaned.
+    CleanedSuccess,
+    /// Destination held the original; temp/backup/marker cleaned.
+    CleanedFailureState,
+    /// Destination was missing; original restored from backup.
+    RestoredOriginal,
+}
+
+/// Resolve a leftover replacement marker for `target`, if any.
+/// Idempotent; never overwrites an existing destination and never
+/// deletes the only preserved original copy.
+pub fn recover_replacement(target: &Path) -> Result<RecoveryOutcome> {
+    let marker_path = replacement_marker_path(target);
+    if !marker_path.exists() {
+        return Ok(RecoveryOutcome::Nothing);
+    }
+    let text = std::fs::read_to_string(&marker_path)
+        .map_err(|e| recoverable_err(target, Path::new(""), Path::new(""), e))?;
+    let marker: ReplacementMarker = serde_json::from_str(&text).map_err(|e| {
+        recoverable_err(
+            target,
+            Path::new(""),
+            Path::new(""),
+            std::io::Error::new(
+                std::io::ErrorKind::InvalidData,
+                format!("corrupt replacement marker: {e}"),
+            ),
+        )
+    })?;
+    let cleanup = |m: &ReplacementMarker| {
+        let _ = std::fs::remove_file(&m.replacement);
+        let _ = std::fs::remove_file(&m.backup);
+        let _ = std::fs::remove_file(replacement_marker_path(&m.target));
+    };
+    if target.exists() {
+        let dest_hash = sha256_file(target)?;
+        if dest_hash == marker.original_sha256 {
+            // Failure state (1175/1176/generic): destination is the
+            // original; backup (if any) is a redundant copy.
+            cleanup(&marker);
+            return Ok(RecoveryOutcome::CleanedFailureState);
+        }
+        if dest_hash == marker.replacement_sha256 {
+            // Success state interrupted before cleanup.
+            cleanup(&marker);
+            return Ok(RecoveryOutcome::CleanedSuccess);
+        }
+        // Unknown third-party content at destination: touch nothing.
+        return Err(recoverable_err(
+            target,
+            &marker.backup,
+            &marker.replacement,
+            std::io::Error::new(
+                std::io::ErrorKind::InvalidData,
+                "destination content matches neither original nor replacement; preserving all files",
+            ),
+        ));
+    }
+    // Destination missing: restore the preserved original if valid.
+    if marker.backup.exists() {
+        match sha256_file(&marker.backup) {
+            Ok(h) if h == marker.original_sha256 => {
+                restore_backup_no_overwrite(&marker)?;
+                let _ = std::fs::remove_file(&marker.replacement);
+                let _ = std::fs::remove_file(&marker_path);
+                return Ok(RecoveryOutcome::RestoredOriginal);
+            }
+            _ => {
+                return Err(recoverable_err(
+                    target,
+                    &marker.backup,
+                    &marker.replacement,
+                    std::io::Error::new(
+                        std::io::ErrorKind::InvalidData,
+                        "backup missing or hash mismatch during replacement recovery",
+                    ),
+                ));
+            }
+        }
+    }
+    Err(recoverable_err(
+        target,
+        &marker.backup,
+        &marker.replacement,
+        std::io::Error::new(
+            std::io::ErrorKind::NotFound,
+            "destination and backup both missing during replacement recovery",
+        ),
+    ))
+}
+
+/// Handle a failed `ReplaceFileW` call by documented error code.
+/// On `Ok(())` the state is resolved (original intact at destination,
+/// possibly after a 1177 restore) but the replacement itself failed —
+/// the caller still gets an `Err` for the tagging operation; the
+/// `RecoverableReplacement` error is returned only when files must be
+/// preserved for a later recovery attempt.
+#[cfg(windows)]
+fn handle_replace_failure(
+    marker: &ReplacementMarker,
+    code: u32,
+    os_err: std::io::Error,
+) -> Result<()> {
+    const ERROR_UNABLE_TO_REMOVE_REPLACED: u32 = 1175;
+    const ERROR_UNABLE_TO_MOVE_REPLACEMENT: u32 = 1176;
+    const ERROR_UNABLE_TO_MOVE_REPLACEMENT_2: u32 = 1177;
+    let target = &marker.target;
+    match code {
+        // Original + replacement retain their names; preserve original.
+        // Backup may not exist — never assume it does.
+        ERROR_UNABLE_TO_REMOVE_REPLACED | ERROR_UNABLE_TO_MOVE_REPLACEMENT => {
+            if target.exists()
+                && sha256_file(target).ok().as_deref() == Some(marker.original_sha256.as_str())
+            {
+                // Resolved failure state: temp cleanup is the caller's
+                // job (it only deletes the replacement temp); drop any
+                // redundant backup copy and the marker.
+                if marker.backup.exists() {
+                    if sha256_file(&marker.backup).ok().as_deref()
+                        == Some(marker.original_sha256.as_str())
+                    {
+                        let _ = std::fs::remove_file(&marker.backup);
+                    }
+                }
+                let _ = std::fs::remove_file(replacement_marker_path(target));
+            }
+            Err(Error::io(target, os_err))
+        }
+        // Original is under the backup name; destination may be absent.
+        ERROR_UNABLE_TO_MOVE_REPLACEMENT_2 => {
+            restore_backup_no_overwrite(marker)?;
+            let _ = std::fs::remove_file(replacement_marker_path(target));
+            Err(Error::io(target, os_err))
+        }
+        _ => {
+            // Generic: inspect state instead of assuming.
+            if target.exists() {
+                match sha256_file(target) {
+                    Ok(h) if h == marker.original_sha256 || h == marker.replacement_sha256 => {
+                        let _ = std::fs::remove_file(replacement_marker_path(target));
+                        Err(Error::io(target, os_err))
+                    }
+                    _ => Err(recoverable_err(
+                        target,
+                        &marker.backup,
+                        &marker.replacement,
+                        os_err,
+                    )),
+                }
+            } else if marker.backup.exists()
+                && sha256_file(&marker.backup).ok().as_deref()
+                    == Some(marker.original_sha256.as_str())
+            {
+                // Same shape as 1177: restore first, then report.
+                restore_backup_no_overwrite(marker)?;
+                let _ = std::fs::remove_file(replacement_marker_path(target));
+                Err(Error::io(target, os_err))
+            } else {
+                Err(recoverable_err(
+                    target,
+                    &marker.backup,
+                    &marker.replacement,
+                    os_err,
+                ))
+            }
+        }
+    }
+}
+
 #[cfg(windows)]
 fn replace_file_windows(tmp: &Path, path: &Path) -> Result<()> {
     use std::os::windows::ffi::OsStrExt;
@@ -467,7 +760,6 @@ fn replace_file_windows(tmp: &Path, path: &Path) -> Result<()> {
         ) -> Bool;
         fn GetLastError() -> u32;
     }
-    const REPLACEFILE_WRITE_THROUGH: u32 = 0x0000_0001;
 
     fn wide(p: &Path) -> Vec<u16> {
         p.as_os_str()
@@ -476,7 +768,8 @@ fn replace_file_windows(tmp: &Path, path: &Path) -> Result<()> {
             .collect()
     }
 
-    // Unique backup name that does not yet exist.
+    // Unique backup name that does not yet exist (never overwrite an
+    // unrelated backup).
     let parent = path.parent().unwrap_or_else(|| Path::new("."));
     let stem = path
         .file_name()
@@ -500,27 +793,53 @@ fn replace_file_windows(tmp: &Path, path: &Path) -> Result<()> {
         )
     })?;
 
+    // Recovery marker BEFORE the call: if the process dies mid-call,
+    // the next write (or explicit recovery) can resolve the state.
+    let marker = ReplacementMarker {
+        target: path.to_path_buf(),
+        replacement: tmp.to_path_buf(),
+        backup: backup.clone(),
+        original_sha256: sha256_file(path)?,
+        replacement_sha256: sha256_file(tmp)?,
+    };
+    let marker_text = serde_json::to_string_pretty(&marker).map_err(|e| {
+        Error::io(
+            path,
+            std::io::Error::new(std::io::ErrorKind::InvalidData, e),
+        )
+    })?;
+    crate::config::atomic_write(&replacement_marker_path(path), marker_text.as_bytes())
+        .map_err(|e| Error::io(path, e))?;
+
     let replaced_w = wide(path);
     let replacement_w = wide(tmp);
     let backup_w = wide(&backup);
+    // Flags = 0: REPLACEFILE_WRITE_THROUGH is documented as unsupported
+    // and is not relied upon for durability. The temp file was synced
+    // by the caller before this call (contents durable); commit
+    // persistence against power loss rests on the filesystem, not on
+    // any flag here.
     let ok = unsafe {
         ReplaceFileW(
             replaced_w.as_ptr(),
             replacement_w.as_ptr(),
             backup_w.as_ptr(),
-            REPLACEFILE_WRITE_THROUGH,
+            0,
             std::ptr::null(),
             std::ptr::null(),
         )
     };
     if ok == 0 {
-        let err = std::io::Error::from_raw_os_error(unsafe { GetLastError() } as i32);
-        // Clean up any backup the failed call may have created; the
-        // original file is intact by ReplaceFileW's contract.
-        let _ = std::fs::remove_file(&backup);
-        return Err(Error::io(path, err));
+        // Capture the error code immediately, before any other API call.
+        let code = unsafe { GetLastError() };
+        let os_err = std::io::Error::from_raw_os_error(code as i32);
+        return handle_replace_failure(&marker, code, os_err);
     }
+    // Success: destination now holds the replacement. The backup copy
+    // of the original is redundant — delete best-effort; a cleanup
+    // failure must not invalidate the successful replacement.
     let _ = std::fs::remove_file(&backup);
+    let _ = std::fs::remove_file(replacement_marker_path(path));
     Ok(())
 }
 
@@ -1133,7 +1452,11 @@ mod tests {
             .unwrap()
             .flatten()
             .map(|e| e.file_name().to_string_lossy().to_string())
-            .filter(|n| n.contains("freecamp-bak") || n.contains("freecamp-tmp"))
+            .filter(|n| {
+                n.contains("freecamp-bak")
+                    || n.contains("freecamp-tmp")
+                    || n.contains("freecamp-replace")
+            })
             .collect();
         assert!(leftovers.is_empty(), "backup/temp cleaned: {leftovers:?}");
     }
@@ -1151,5 +1474,157 @@ mod tests {
             b"precious",
             "original intact"
         );
+    }
+    // ---- Stage 4B.2 recovery state tests (platform-independent) ----
+
+    fn setup_marker(
+        dir: &Path,
+        target_bytes: Option<&[u8]>,
+        backup_bytes: Option<&[u8]>,
+        replacement_bytes: &[u8],
+        original_bytes: &[u8],
+    ) -> (PathBuf, PathBuf, PathBuf) {
+        let target = dir.join("song.wav");
+        if let Some(b) = target_bytes {
+            std::fs::write(&target, b).unwrap();
+        }
+        let backup = dir.join(".song.wav.freecamp-bak-1");
+        if let Some(b) = backup_bytes {
+            std::fs::write(&backup, b).unwrap();
+        }
+        let replacement = dir.join(".song.freecamp-tmp-1.wav");
+        std::fs::write(&replacement, replacement_bytes).unwrap();
+        let marker = ReplacementMarker {
+            target: target.clone(),
+            replacement: replacement.clone(),
+            backup: backup.clone(),
+            original_sha256: sha256_file_str(original_bytes),
+            replacement_sha256: sha256_file_str(replacement_bytes),
+        };
+        std::fs::write(
+            replacement_marker_path(&target),
+            serde_json::to_string_pretty(&marker).unwrap(),
+        )
+        .unwrap();
+        (target, backup, replacement)
+    }
+
+    fn sha256_file_str(bytes: &[u8]) -> String {
+        use sha2::{Digest, Sha256};
+        format!("{:x}", Sha256::digest(bytes))
+    }
+
+    #[test]
+    fn recovery_1177_missing_target_restores_original_idempotently() {
+        let dir = tempfile::tempdir().unwrap();
+        let (target, backup, replacement) = setup_marker(
+            dir.path(),
+            None,
+            Some(b"original-bytes"),
+            b"replacement-bytes",
+            b"original-bytes",
+        );
+        let outcome = recover_replacement(&target).expect("restore succeeds");
+        assert_eq!(outcome, RecoveryOutcome::RestoredOriginal);
+        assert_eq!(std::fs::read(&target).unwrap(), b"original-bytes");
+        assert!(
+            !backup.exists() && !replacement.exists(),
+            "sidecars cleaned"
+        );
+        assert!(!replacement_marker_path(&target).exists());
+        // Idempotent: second pass is a no-op.
+        assert_eq!(
+            recover_replacement(&target).unwrap(),
+            RecoveryOutcome::Nothing
+        );
+        assert_eq!(std::fs::read(&target).unwrap(), b"original-bytes");
+    }
+
+    #[test]
+    fn recovery_1177_restore_failure_preserves_everything() {
+        let dir = tempfile::tempdir().unwrap();
+        // Backup content does NOT match the recorded original hash.
+        let (target, backup, replacement) = setup_marker(
+            dir.path(),
+            None,
+            Some(b"corrupt-backup"),
+            b"replacement-bytes",
+            b"original-bytes",
+        );
+        let err = recover_replacement(&target).expect_err("must fail recoverably");
+        assert!(
+            matches!(err, Error::RecoverableReplacement { .. }),
+            "structured recoverable error: {err}"
+        );
+        assert!(!target.exists());
+        assert_eq!(std::fs::read(&backup).unwrap(), b"corrupt-backup");
+        assert_eq!(std::fs::read(&replacement).unwrap(), b"replacement-bytes");
+        assert!(
+            replacement_marker_path(&target).exists(),
+            "marker preserved"
+        );
+    }
+
+    #[test]
+    fn recovery_success_and_failure_states_clean_up() {
+        // Success state: destination holds replacement content.
+        let dir = tempfile::tempdir().unwrap();
+        let (target, backup, replacement) = setup_marker(
+            dir.path(),
+            Some(b"replacement-bytes"),
+            Some(b"original-bytes"),
+            b"replacement-bytes",
+            b"original-bytes",
+        );
+        assert_eq!(
+            recover_replacement(&target).unwrap(),
+            RecoveryOutcome::CleanedSuccess
+        );
+        assert_eq!(std::fs::read(&target).unwrap(), b"replacement-bytes");
+        assert!(!backup.exists() && !replacement.exists());
+        assert!(!replacement_marker_path(&target).exists());
+
+        // Failure states 1175/1176 shape: destination is the original.
+        let dir2 = tempfile::tempdir().unwrap();
+        let (target2, backup2, replacement2) = setup_marker(
+            dir2.path(),
+            Some(b"original-bytes"),
+            Some(b"original-bytes"),
+            b"replacement-bytes",
+            b"original-bytes",
+        );
+        assert_eq!(
+            recover_replacement(&target2).unwrap(),
+            RecoveryOutcome::CleanedFailureState
+        );
+        assert_eq!(std::fs::read(&target2).unwrap(), b"original-bytes");
+        assert!(!backup2.exists() && !replacement2.exists());
+        assert!(!replacement_marker_path(&target2).exists());
+    }
+
+    #[test]
+    fn recovery_collision_never_overwrites_unrelated_destination() {
+        let dir = tempfile::tempdir().unwrap();
+        let (target, backup, replacement) = setup_marker(
+            dir.path(),
+            Some(b"unrelated-third-party"),
+            Some(b"original-bytes"),
+            b"replacement-bytes",
+            b"original-bytes",
+        );
+        let err = recover_replacement(&target).expect_err("collision must fail recoverably");
+        assert!(matches!(err, Error::RecoverableReplacement { .. }));
+        assert_eq!(std::fs::read(&target).unwrap(), b"unrelated-third-party");
+        assert_eq!(std::fs::read(&backup).unwrap(), b"original-bytes");
+        assert!(replacement.exists());
+        assert!(replacement_marker_path(&target).exists());
+    }
+
+    #[test]
+    fn recovery_no_marker_is_noop() {
+        let dir = tempfile::tempdir().unwrap();
+        let p = write_file(dir.path(), "lonely.wav", b"x");
+        assert_eq!(recover_replacement(&p).unwrap(), RecoveryOutcome::Nothing);
+        assert_eq!(std::fs::read(&p).unwrap(), b"x");
     }
 }
