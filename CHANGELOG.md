@@ -23,6 +23,10 @@ Version format: `MAJOR.MINOR.REVISION.BUILD` (see `VERSION` and
   Russian translation.
 - Added measured audio properties for completed files, including sample rate
   and bit depth where the audio format provides it.
+- Added safe atomic tag writing: metadata edits (including per-track
+  overrides saved before download) are applied through a verified
+  temporary-file rewrite that leaves the original file untouched on any
+  failure, and files without overrides or cover changes are not rewritten.
 - Added catalogue indicators for streaming, download availability, licences,
   descriptions and artwork, with per-track and per-album quality information.
 

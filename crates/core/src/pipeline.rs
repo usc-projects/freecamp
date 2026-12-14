@@ -39,7 +39,7 @@ use crate::ledger::{JobSeed, JobState, Ledger};
 use crate::mail;
 use crate::model::{Album, Release, Track};
 use crate::pattern::{self, Context};
-use crate::tags::{self, TagData};
+use crate::tags::TagData;
 
 /// Stable identity for progress events: release (canonical page URL),
 /// track (`#<number>` within the release, empty = release-level), and
@@ -848,10 +848,9 @@ impl Pipeline {
                     // Tag each unpacked file with ITS track (not track #1).
                     for (f, ti) in pair_files_to_tracks(&result.files, &album.tracks) {
                         if self.opts.settings.tags.modify_tags && is_audio_file(f) {
-                            let data = self.tag_data(ti, album).await;
-                            if let Err(e) = tags::write_tags(f, &data) {
-                                self.log(LogLevel::Warn, format!("tag {}: {e}", f.display()));
-                            }
+                            let mut data = self.tag_data(ti, album).await;
+                            let overridden = self.apply_overrides(&mut data, ti, album);
+                            self.write_track_tags(f, &data, overridden);
                         }
                         self.reporter.report(Progress::Done {
                             key: ProgressKey::for_track(&album.url, ti.number),
@@ -1178,11 +1177,10 @@ impl Pipeline {
             match self.download_free_to(&page_url, &dest).await {
                 Ok(result) => {
                     for (f, ti) in pair_files_to_tracks(&result.files, &album.tracks) {
-                        let data = self.tag_data(ti, album).await;
+                        let mut data = self.tag_data(ti, album).await;
+                        let overridden = self.apply_overrides(&mut data, ti, album);
                         if self.opts.settings.tags.modify_tags && is_audio_file(f) {
-                            if let Err(e) = tags::write_tags(f, &data) {
-                                self.log(LogLevel::Warn, format!("tag {}: {e}", f.display()));
-                            }
+                            self.write_track_tags(f, &data, overridden);
                         }
                         self.probe_and_report(
                             f,
@@ -1362,10 +1360,9 @@ impl Pipeline {
         );
 
         if self.opts.settings.tags.modify_tags {
-            let data = self.tag_data(track, album).await;
-            if let Err(e) = tags::write_tags(&dest, &data) {
-                self.log(LogLevel::Warn, format!("tag {}: {e}", dest.display()));
-            }
+            let mut data = self.tag_data(track, album).await;
+            let overridden = self.apply_overrides(&mut data, track, album);
+            self.write_track_tags(&dest, &data, overridden);
         }
         if self.opts.settings.artwork.save_track_covers {
             if let Some(art) = &track.artwork {
@@ -1581,6 +1578,59 @@ impl Pipeline {
         }
     }
 
+    /// Ledger override key for a track (must match the GUI's computation).
+    fn track_override_key(track: &Track) -> String {
+        track
+            .title_link
+            .clone()
+            .unwrap_or_else(|| format!("#{}", track.number))
+    }
+
+    /// Apply ledger metadata overrides (album-scope first, then
+    /// track-scope) onto `data`. Returns true when any override applied.
+    /// The display sentinel is never applied; empty user values become
+    /// explicit clears.
+    fn apply_overrides(&self, data: &mut TagData, track: &Track, album: &Album) -> bool {
+        let Some(ledger) = self.ledger() else {
+            return false;
+        };
+        let Ok(rows) = ledger.overrides_for_release(&album.url) else {
+            return false;
+        };
+        if rows.is_empty() {
+            return false;
+        }
+        let track_key = Self::track_override_key(track);
+        let mut applied = false;
+        for scope_key in ["", track_key.as_str()] {
+            for row in rows.iter().filter(|r| r.track_key == scope_key) {
+                if apply_override_field(data, &row.field, &row.user_value) {
+                    applied = true;
+                }
+            }
+        }
+        applied
+    }
+
+    /// Write tags for one completed file, honouring the skip rule:
+    /// no overrides and no required picture operation => file untouched.
+    fn write_track_tags(&self, path: &Path, data: &TagData, overridden: bool) {
+        if !self.opts.settings.tags.modify_tags {
+            return;
+        }
+        let pic_needed = match &data.picture {
+            crate::tags::PictureIntent::PreserveExisting => false,
+            crate::tags::PictureIntent::AddIfMissing(..) => !crate::tags::has_front_cover(path),
+            _ => true,
+        };
+        if !overridden && !pic_needed {
+            return;
+        }
+        if let Err(e) = crate::tags::write_tags_atomic(path, data) {
+            self.log(LogLevel::Warn, format!("tag {}: {e}", path.display()));
+        }
+    }
+
     async fn tag_data(&self, track: &Track, album: &Album) -> TagData {
         let ctx = self.build_context(track, album);
         let artist = ctx.fields.get("artist").cloned().unwrap_or_default();
@@ -1650,7 +1700,10 @@ impl Pipeline {
                 .clone()
                 .or_else(|| album.description.clone()),
             custom,
-            cover,
+            picture: cover
+                .map(|(b, m)| crate::tags::PictureIntent::AddIfMissing(b, m))
+                .unwrap_or_default(),
+            ..Default::default()
         }
     }
 }
@@ -1866,6 +1919,84 @@ fn existing_artwork_file(base: &Path) -> Option<PathBuf> {
 /// Pair unpacked free-album files with their tracks. Matching order:
 /// leading track number in the filename, then title containment, then
 /// positional order when counts line up, then first-track fallback.
+/// Map one ledger override (display field name + user value) onto
+/// `TagData`. Returns true when applied. Sentinel values are rejected;
+/// empty values become explicit clears; unknown fields become custom.
+fn apply_override_field(data: &mut TagData, field: &str, value: &str) -> bool {
+    if value.trim() == crate::tags::MULTIPLE_VALUES_SENTINEL {
+        return false;
+    }
+    let f = field.to_lowercase();
+    if value.is_empty() {
+        data.clear.push(field.to_string());
+        return true;
+    }
+    fn parse_num(v: &str) -> Option<u32> {
+        v.trim().parse().ok()
+    }
+    fn parse_pair(v: &str) -> (Option<u32>, Option<u32>) {
+        match v.split_once('/') {
+            Some((a, b)) => (parse_num(a), parse_num(b)),
+            None => (parse_num(v), None),
+        }
+    }
+    match f.as_str() {
+        "artist" => data.artist = Some(value.to_string()),
+        "album artist" | "albumartist" => data.album_artist = Some(value.to_string()),
+        "album" => data.album = Some(value.to_string()),
+        "title" => data.title = Some(value.to_string()),
+        "subtitle" => data.subtitle = Some(value.to_string()),
+        "date" => data.date = Some(value.to_string()),
+        "subdate" => data.subdate = Some(value.to_string()),
+        "genre" => data.genre = Some(value.to_string()),
+        "composer" => data.composer = Some(value.to_string()),
+        "performer" => data.performer = Some(value.to_string()),
+        "collection" => data.collection = Some(value.to_string()),
+        "label" => data.label = Some(value.to_string()),
+        "catalog" | "catalogue" => data.catalog = Some(value.to_string()),
+        "comment" => data.comment = Some(value.to_string()),
+        "year" => {
+            let digits: String = value.chars().take(4).collect();
+            match digits.parse::<u32>() {
+                Ok(y) => data.year = Some(y),
+                Err(_) => return false,
+            }
+        }
+        "track" | "tracknumber" => {
+            let (n, total) = parse_pair(value);
+            if n.is_none() {
+                return false;
+            }
+            data.track = n;
+            if total.is_some() {
+                data.track_total = total;
+            }
+        }
+        "tracks" | "tracktotal" => match parse_num(value) {
+            Some(n) => data.track_total = Some(n),
+            None => return false,
+        },
+        "disc" | "discnumber" => {
+            let (n, total) = parse_pair(value);
+            if n.is_none() {
+                return false;
+            }
+            data.disc = n;
+            if total.is_some() {
+                data.disc_total = total;
+            }
+        }
+        "discs" | "disctotal" => match parse_num(value) {
+            Some(n) => data.disc_total = Some(n),
+            None => return false,
+        },
+        _ => {
+            data.custom.insert(field.to_string(), value.to_string());
+        }
+    }
+    true
+}
+
 fn pair_files_to_tracks<'a>(
     files: &'a [PathBuf],
     tracks: &'a [Track],
@@ -2235,5 +2366,171 @@ mod tests {
         // by the explicit guard. No network, written == 0.
         let written = p.process_album(&album).await.expect("process_album");
         assert_eq!(written, 0);
+    }
+    #[test]
+    fn overrides_apply_album_scope_then_track_scope() {
+        let ledger = Arc::new(crate::ledger::Ledger::open_memory().unwrap());
+        let opts = RunOptions {
+            ledger: Some(ledger.clone()),
+            ..Default::default()
+        };
+        let p = Pipeline::new(reqwest::Client::new(), opts, Arc::new(NullReporter));
+        let album = Album {
+            title: "Alb".into(),
+            artist: "Art".into(),
+            url: "https://x/album/o".into(),
+            ..Default::default()
+        };
+        let t1 = Track {
+            number: 1,
+            title: "One".into(),
+            title_link: Some("/track/one".into()),
+            ..Default::default()
+        };
+        let t2 = Track {
+            number: 2,
+            title: "Two".into(),
+            title_link: Some("/track/two".into()),
+            ..Default::default()
+        };
+        ledger
+            .set_override("https://x/album/o", "", "genre", "", "Electronic")
+            .unwrap();
+        ledger
+            .set_override(
+                "https://x/album/o",
+                "/track/one",
+                "title",
+                "One",
+                "One (Remaster)",
+            )
+            .unwrap();
+        ledger
+            .set_override("https://x/album/o", "/track/one", "track", "1", "9/12")
+            .unwrap();
+        ledger
+            .set_override(
+                "https://x/album/o",
+                "/track/two",
+                "myfield",
+                "",
+                "customval",
+            )
+            .unwrap();
+
+        let mut d1 = TagData::default();
+        assert!(p.apply_overrides(&mut d1, &t1, &album));
+        assert_eq!(
+            d1.genre.as_deref(),
+            Some("Electronic"),
+            "album-scope applies"
+        );
+        assert_eq!(
+            d1.title.as_deref(),
+            Some("One (Remaster)"),
+            "track-scope applies"
+        );
+        assert_eq!(d1.track, Some(9));
+        assert_eq!(d1.track_total, Some(12));
+        assert!(
+            !d1.custom.contains_key("myfield"),
+            "other track's override must not leak"
+        );
+
+        let mut d2 = TagData::default();
+        assert!(p.apply_overrides(&mut d2, &t2, &album));
+        assert_eq!(d2.genre.as_deref(), Some("Electronic"));
+        assert_eq!(d2.title, None, "track 1 title override must not leak");
+        assert_eq!(
+            d2.custom.get("myfield").map(|s| s.as_str()),
+            Some("customval")
+        );
+    }
+
+    #[test]
+    fn overrides_sentinel_skipped_and_empty_becomes_clear() {
+        let ledger = Arc::new(crate::ledger::Ledger::open_memory().unwrap());
+        let opts = RunOptions {
+            ledger: Some(ledger.clone()),
+            ..Default::default()
+        };
+        let p = Pipeline::new(reqwest::Client::new(), opts, Arc::new(NullReporter));
+        let album = Album {
+            url: "https://x/album/o2".into(),
+            ..Default::default()
+        };
+        let t = Track {
+            number: 1,
+            title_link: Some("/track/one".into()),
+            ..Default::default()
+        };
+        ledger
+            .set_override(
+                "https://x/album/o2",
+                "/track/one",
+                "artist",
+                "X",
+                "<multiple values>",
+            )
+            .unwrap();
+        ledger
+            .set_override("https://x/album/o2", "/track/one", "genre", "Rock", "")
+            .unwrap();
+        let mut d = TagData::default();
+        let applied = p.apply_overrides(&mut d, &t, &album);
+        assert_eq!(d.artist, None, "sentinel never applied");
+        assert!(
+            d.clear.iter().any(|c| c == "genre"),
+            "empty user value = explicit clear"
+        );
+        assert!(applied, "the clear counts as an applied override");
+    }
+
+    #[test]
+    fn no_overrides_means_no_rewrite_decision() {
+        let p = test_pipeline("%artist%/%album%/%tracknumber% - %title%");
+        let album = Album {
+            url: "https://x/album/none".into(),
+            ..Default::default()
+        };
+        let t = Track::default();
+        let mut d = TagData::default();
+        assert!(
+            !p.apply_overrides(&mut d, &t, &album),
+            "no ledger rows -> false"
+        );
+        assert!(d.is_empty_changes());
+    }
+    #[tokio::test]
+    async fn tag_data_never_writes_derived_track_total() {
+        // Tracks total is a display derivation (Stage 4B.1): the pipeline
+        // must not stamp it into files when no explicit tag/override says so.
+        let p = test_pipeline("%artist% - %title%");
+        let album = Album {
+            title: "A".into(),
+            artist: "B".into(),
+            url: "https://x/album/t".into(),
+            tracks: vec![
+                Track {
+                    number: 1,
+                    title: "One".into(),
+                    ..Default::default()
+                },
+                Track {
+                    number: 2,
+                    title: "Two".into(),
+                    ..Default::default()
+                },
+            ],
+            ..Default::default()
+        };
+        let data = p.tag_data(&album.tracks[0], &album).await;
+        assert_eq!(data.track, Some(1));
+        assert_eq!(
+            data.track_total, None,
+            "derived total is never auto-written"
+        );
+        assert_eq!(data.disc, None);
+        assert_eq!(data.disc_total, None);
     }
 }

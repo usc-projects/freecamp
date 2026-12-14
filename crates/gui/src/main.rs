@@ -1881,6 +1881,15 @@ impl FreecampApp {
                 .filter(|y| y.chars().all(|c| c.is_ascii_digit()))
                 .unwrap_or("")
                 .to_string(),
+            // Tracks: derived total of real tracks (placeholders excluded).
+            // metadata_value() applies user overrides before this source,
+            // and explicit file-tag totals are never written from it.
+            "tracks" | "totaltracks" => a
+                .tracks
+                .iter()
+                .filter(|t| !t.is_placeholder)
+                .count()
+                .to_string(),
             _ => String::new(),
         }
     }
@@ -1909,6 +1918,15 @@ impl FreecampApp {
     /// (original Bandcamp value recorded for later conflict detection).
     /// Editing back to the source value removes the override.
     fn persist_metadata_override(&mut self, field_name: &str, new_value: &str) {
+        // Sentinel protection (Stage 4B §9): the display-only
+        // "<multiple values>" text must never be persisted as a value.
+        if new_value.trim() == "<multiple values>" {
+            self.push_log(
+                LogLevel::Warn,
+                "refusing to save display sentinel as a metadata value".to_string(),
+            );
+            return;
+        }
         let Some(ledger) = self.ledger.clone() else {
             self.push_log(
                 LogLevel::Warn,
@@ -7184,5 +7202,43 @@ mod tests {
             track_format_label(&a1.tracks[1], configured, a1.acquisition),
             ""
         );
+    }
+    #[test]
+    fn tracks_field_derives_real_count_with_override_precedence() {
+        let mut app = test_app();
+        let url = "https://a.example.com/album/tracks-3b1-isolated";
+        let mut album = test_album(
+            "T",
+            "A",
+            url,
+            "https://a.example.com/music",
+            "2024-01-01",
+            vec![
+                test_track(1, "One"),
+                test_track(2, "Hidden track"),
+                test_track(12, "Twelve"),
+            ],
+        );
+        album.tracks[1].is_placeholder = true;
+        album.tracks[1].is_available = false;
+        app.albums.push(album);
+        app.focused_rows = vec![RowRef {
+            album: 0,
+            track: Some(0),
+        }];
+        // Shared on-disk test ledger: establish a clean slate first.
+        let ledger = app.ledger.clone().expect("ledger");
+        for key in ["", "#1", "/track/one"] {
+            let _ = ledger.delete_override(url, key, "tracks");
+        }
+        // Derived: 2 real tracks (placeholder excluded, explicit #12 kept).
+        assert_eq!(app.metadata_value("Tracks"), "2");
+        // Explicit user override wins over the derivation.
+        // track_key_for uses title_link (None here) -> "#1":
+        ledger.set_override(url, "#1", "tracks", "2", "99").unwrap();
+        assert_eq!(app.metadata_value("Tracks"), "99");
+        // Disc/Discs remain empty without explicit evidence.
+        assert_eq!(app.metadata_value("Disc"), "");
+        assert_eq!(app.metadata_value("Discs"), "");
     }
 }

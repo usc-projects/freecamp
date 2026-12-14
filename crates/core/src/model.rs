@@ -509,6 +509,13 @@ impl QualitySummary {
 }
 
 impl Album {
+    /// Number of real tracks (numbering-gap placeholders excluded).
+    /// This is the derived `Tracks` total (Stage 4B.1): used for display
+    /// only — never written into files automatically.
+    pub fn real_track_count(&self) -> usize {
+        self.tracks.iter().filter(|t| !t.is_placeholder).count()
+    }
+
     /// Aggregate per-track file properties, independently per property
     /// (Stage 3D.1 semantics):
     /// * all real tracks known and agreeing -> that value;
@@ -682,5 +689,33 @@ mod tests {
         assert!(!s.sample_rate_mixed);
         assert_eq!(s.bit_depth, Some(16));
         assert!(!s.bit_depth_mixed);
+    }
+    #[test]
+    fn real_track_count_excludes_placeholders_and_hints() {
+        // Sequential album.
+        let a = Album {
+            tracks: vec![track_q(1, None, None, false), track_q(2, None, None, false)],
+            ..Default::default()
+        };
+        assert_eq!(a.real_track_count(), 2);
+        // Numbering gaps: placeholders excluded.
+        let b = Album {
+            tracks: vec![
+                track_q(1, None, None, false),
+                track_q(2, None, None, true),
+                track_q(3, None, None, false),
+            ],
+            ..Default::default()
+        };
+        assert_eq!(b.real_track_count(), 2);
+        // Hidden bonus hint without a real track: count unchanged.
+        let c = Album {
+            tracks: vec![track_q(1, None, None, false)],
+            hidden_track_hint: Some("hidden BONUS TRACK in download".into()),
+            ..Default::default()
+        };
+        assert_eq!(c.real_track_count(), 1);
+        // Empty album.
+        assert_eq!(Album::default().real_track_count(), 0);
     }
 }

@@ -72,6 +72,10 @@ pub enum Error {
     #[error("verification failed: {0}")]
     VerifyFailed(String),
 
+    /// A metadata field cannot be represented in the target file format.
+    #[error("unsupported field {field} for format {format}")]
+    UnsupportedField { field: String, format: String },
+
     /// A supplied argument or setting is invalid.
     #[error("invalid argument: {0}")]
     Invalid(String),

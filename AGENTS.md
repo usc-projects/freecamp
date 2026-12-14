@@ -32,8 +32,10 @@ foobar2000-compatible title formatting.
 ## Versioning
 
 Freecamp uses `MAJOR.MINOR.REVISION.BUILD`. The canonical algorithm is
-documented in `docs/concept/versioning.md` and implemented by the tested
-`bump_code_change()` and `bump_minor_feature()` functions in
+documented in the generalized knowledge-base standard
+`20-knowledge/development/tools/application-versioning.md` (summary and
+Freecamp instantiation in `docs/concept/versioning.md`) and implemented by
+the tested `bump_code_change()` and `bump_minor_feature()` functions in
 `crates/core/src/version.rs`. Do not duplicate or reinterpret that algorithm.
 
 - The version changes only when application code under `crates/` changes.
