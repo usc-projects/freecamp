@@ -262,11 +262,63 @@ enum SettingsTab {
     Config,
 }
 
+/// Canonical standard metadata fields (Stage 4C inventory).
+const STANDARD_FIELDS: [&str; 18] = [
+    "Artist",
+    "Title",
+    "Album",
+    "Subtitle",
+    "Collection",
+    "Date",
+    "Subdate",
+    "Genre",
+    "Composer",
+    "Performer",
+    "Album Artist",
+    "Track",
+    "Tracks",
+    "Disc",
+    "Discs",
+    "Label",
+    "Catalog",
+    "Comment",
+];
+
 #[derive(Clone)]
 struct MetadataField {
     name: String,
     value: String,
     multiline: bool,
+}
+
+/// Build sidebar fields from settings (Stage 4C S1): the user's stored
+/// field_order is preserved verbatim (order and custom fields first);
+/// any missing canonical standard fields append in canonical order.
+/// Multiline flags come from settings.tags.custom_fields when recorded.
+fn merged_metadata_fields(settings: &freecamp_core::config::Settings) -> Vec<MetadataField> {
+    let mut names: Vec<String> = settings.tags.field_order.clone();
+    for std in STANDARD_FIELDS {
+        if !names.iter().any(|n| n.eq_ignore_ascii_case(std)) {
+            names.push(std.to_string());
+        }
+    }
+    let multi_flags: std::collections::HashMap<String, bool> = settings
+        .tags
+        .custom_fields
+        .iter()
+        .map(|(n, v)| (n.to_lowercase(), v == "multiline"))
+        .collect();
+    names
+        .into_iter()
+        .map(|n| MetadataField {
+            multiline: multi_flags
+                .get(&n.to_lowercase())
+                .copied()
+                .unwrap_or_else(|| n.eq_ignore_ascii_case("comment")),
+            name: n,
+            value: String::new(),
+        })
+        .collect()
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -310,6 +362,9 @@ struct MetaActions {
     remove: Option<usize>,
     default: bool,
     start_edit: Option<usize>,
+    clear_value: Option<usize>,
+    keep_mine: Option<usize>,
+    revert: Option<usize>,
 }
 
 #[derive(Clone, Copy)]
@@ -347,6 +402,10 @@ struct FreecampApp {
     metadata_focus_sig: Vec<RowRef>,
     editing_metadata: Option<usize>,
     edit_buffer: String,
+    editing_from_sentinel: bool,
+    file_tag_cache: std::cell::RefCell<
+        std::collections::HashMap<(String, String), Option<freecamp_core::tags::TagData>>,
+    >,
     new_field_name: String,
     show_add_field: bool,
 
@@ -416,16 +475,7 @@ impl FreecampApp {
             settings.language.as_str()
         };
         let translator = freecamp_core::i18n::Translator::load(lang, &exe_dir);
-        let metadata = settings
-            .tags
-            .field_order
-            .iter()
-            .map(|n| MetadataField {
-                name: n.clone(),
-                value: String::new(),
-                multiline: n.eq_ignore_ascii_case("comment"),
-            })
-            .collect();
+        let metadata = merged_metadata_fields(&settings);
         let ready = translator.t("status.ready");
         let dark = theme_is_dark(settings.theme);
         let link_ratio = settings.window.link_ratio.clamp(0.10, 0.80);
@@ -497,6 +547,8 @@ impl FreecampApp {
             limit_warned: false,
             pending_confirm: None,
             viewing_info: None,
+            editing_from_sentinel: false,
+            file_tag_cache: std::cell::RefCell::new(std::collections::HashMap::new()),
             confirm_remember: false,
             settings_tab: SettingsTab::Appearance,
             show_about: false,
@@ -504,6 +556,24 @@ impl FreecampApp {
             position_checked: false,
         };
         let mut app = app;
+        // Pending Windows replacement recovery for ledger-known files
+        // (no directory scanning): resolve markers for completed jobs'
+        // destinations before the session representation is restored.
+        if let Some(ledger) = app.ledger.clone() {
+            if let Ok(jobs) = ledger.completed_jobs() {
+                for job in &jobs {
+                    if let Err(e) = freecamp_core::tags::recover_replacement(&job.dest_final) {
+                        app.push_log(
+                            LogLevel::Warn,
+                            format!(
+                                "pending replacement recovery for {}: {e}",
+                                job.dest_final.display()
+                            ),
+                        );
+                    }
+                }
+            }
+        }
         app.restore_snapshot();
         app
     }
@@ -746,17 +816,7 @@ impl FreecampApp {
     }
 
     fn rebuild_metadata_from_settings(&mut self) {
-        self.metadata = self
-            .settings
-            .tags
-            .field_order
-            .iter()
-            .map(|n| MetadataField {
-                name: n.clone(),
-                value: String::new(),
-                multiline: n.eq_ignore_ascii_case("comment"),
-            })
-            .collect();
+        self.metadata = merged_metadata_fields(&self.settings);
         self.metadata_focus_sig.clear();
     }
 
@@ -1862,7 +1922,20 @@ impl FreecampApp {
     fn source_value_for(&self, a: &AlbumRow, row: &RowRef, name: &str) -> String {
         let key = name.to_lowercase();
         match key.as_str() {
-            "artist" | "album artist" => a.artist.clone(),
+            "artist" => row
+                .track
+                .and_then(|t| a.tracks.get(t))
+                .and_then(|t| t.artist.clone())
+                .filter(|s| !s.is_empty())
+                .unwrap_or_else(|| a.artist.clone()),
+            "album artist" => a.artist.clone(),
+            // Comment is an independent audio-tag field (Stage 4C.1 S1):
+            // Bandcamp album/track descriptions have NO Bandcamp source
+            // value here and are never mapped into Comment. Descriptions
+            // remain available in the existing description viewer. The
+            // displayed Comment comes from an override or the resolved
+            // local file's actual tag (see file_value_for).
+            "comment" => String::new(),
             "album" => a.title.clone(),
             "title" => row
                 .track
@@ -1881,15 +1954,20 @@ impl FreecampApp {
                 .filter(|y| y.chars().all(|c| c.is_ascii_digit()))
                 .unwrap_or("")
                 .to_string(),
-            // Tracks: derived total of real tracks (placeholders excluded).
-            // metadata_value() applies user overrides before this source,
-            // and explicit file-tag totals are never written from it.
-            "tracks" | "totaltracks" => a
-                .tracks
-                .iter()
-                .filter(|t| !t.is_placeholder)
-                .count()
-                .to_string(),
+            // Tracks precedence: override (handled in metadata_value) >
+            // explicit downloaded-file tag total > derived real count.
+            // Derived values are display-only and never auto-written.
+            "tracks" | "totaltracks" => {
+                if let Some(total) = self.file_track_total(a, row) {
+                    total.to_string()
+                } else {
+                    a.tracks
+                        .iter()
+                        .filter(|t| !t.is_placeholder)
+                        .count()
+                        .to_string()
+                }
+            }
             _ => String::new(),
         }
     }
@@ -1905,13 +1983,316 @@ impl FreecampApp {
             .unwrap_or_default()
     }
 
-    fn override_value(&self, a: &AlbumRow, row: &RowRef, name: &str) -> Option<String> {
+    /// Full override record for a row+field: track-scope first, then
+    /// album-scope (`track_key=""`), mirroring pipeline precedence.
+    fn override_record_for(
+        &self,
+        a: &AlbumRow,
+        row: &RowRef,
+        name: &str,
+    ) -> Option<freecamp_core::ledger::OverrideRow> {
         let ledger = self.ledger.as_ref()?;
+        let field = name.to_lowercase();
         let track_key = Self::track_key_for(a, row);
+        if let Ok(Some(rec)) = ledger.get_override_record(&a.url, &track_key, &field) {
+            return Some(rec);
+        }
+        if track_key.is_empty() {
+            return None;
+        }
         ledger
-            .get_override(&a.url, &track_key, &name.to_lowercase())
+            .get_override_record(&a.url, "", &field)
             .ok()
             .flatten()
+    }
+
+    /// Conflict = recorded original differs from the current Bandcamp
+    /// source value for this row+field.
+    fn field_conflict(
+        &self,
+        a: &AlbumRow,
+        row: &RowRef,
+        name: &str,
+    ) -> Option<(String, String, String)> {
+        let rec = self.override_record_for(a, row, name)?;
+        let current = self.source_value_for(a, row, name);
+        if rec.original_value != current {
+            Some((rec.original_value, current, rec.user_value))
+        } else {
+            None
+        }
+    }
+
+    fn focused_conflict(&self, name: &str) -> Option<(String, String, String)> {
+        for row in &self.focused_rows {
+            if let Some(a) = self.albums.get(row.album) {
+                if let Some(c) = self.field_conflict(a, row, name) {
+                    return Some(c);
+                }
+            }
+        }
+        None
+    }
+
+    /// Keep mine (rebase original to current source) or Revert (delete
+    /// override) for every conflicting focused row, independently.
+    fn resolve_field_conflict(&mut self, name: &str, keep_mine: bool) {
+        let Some(ledger) = self.ledger.clone() else {
+            return;
+        };
+        for row in self.focused_rows.clone() {
+            let Some(a) = self.albums.get(row.album) else {
+                continue;
+            };
+            if self.is_placeholder_row(row) {
+                continue;
+            }
+            let Some(rec) = self.override_record_for(a, &row, name) else {
+                continue;
+            };
+            let current = self.source_value_for(a, &row, name);
+            if rec.original_value == current {
+                continue;
+            }
+            if keep_mine {
+                let _ = ledger.set_override(
+                    &a.url,
+                    &rec.track_key,
+                    &name.to_lowercase(),
+                    &current,
+                    &rec.user_value,
+                );
+            } else {
+                let _ = ledger.delete_override(&a.url, &rec.track_key, &name.to_lowercase());
+            }
+        }
+        self.metadata_focus_sig.clear();
+    }
+
+    /// Reliably identified downloaded file for a row, from ledger
+    /// completed jobs only (never guessed from titles/filenames):
+    /// per-track jobs whose destination still exists at recorded size.
+    /// Album-ZIP jobs (destination consumed by unpacking) never match.
+    fn resolved_downloaded_file(&self, a: &AlbumRow, row: &RowRef) -> Option<PathBuf> {
+        self.resolved_downloaded_job(a, row).map(|(_, p)| p)
+    }
+
+    /// Ledger job behind `resolved_downloaded_file` (id + path), so a
+    /// successful tag rewrite can refresh the recorded file size.
+    fn resolved_downloaded_job(&self, a: &AlbumRow, row: &RowRef) -> Option<(i64, PathBuf)> {
+        let ledger = self.ledger.as_ref()?;
+        let track = row.track.and_then(|t| a.tracks.get(t))?;
+        if track.is_placeholder {
+            return None;
+        }
+        // Per-track jobs key on the track page URL; standalone tracks
+        // key on the release URL itself. Album-ZIP jobs never match a
+        // per-track file (their destination was consumed by unpacking).
+        let track_url = track
+            .title_link
+            .as_deref()
+            .and_then(|link| absolutize_link(&a.url, link));
+        let wanted_key = track_url.unwrap_or_else(|| a.url.clone());
+        let mut best: Option<(i64, i64, PathBuf)> = None;
+        {
+            for job in ledger.find_completed_for_source(&wanted_key).ok()? {
+                if job.source_key != wanted_key {
+                    continue;
+                }
+                let dest = &job.dest_final;
+                if !dest.exists() {
+                    continue;
+                }
+                if let Some(total) = job.total_size {
+                    let len = std::fs::metadata(dest).map(|m| m.len()).unwrap_or(u64::MAX);
+                    if len != total {
+                        continue;
+                    }
+                }
+                match &best {
+                    None => best = Some((job.updated_at, job.id, dest.clone())),
+                    Some((u, _, _)) if job.updated_at > *u => {
+                        best = Some((job.updated_at, job.id, dest.clone()))
+                    }
+                    _ => {}
+                }
+            }
+        }
+        best.map(|(_, id, p)| (id, p))
+    }
+
+    /// Explicit total-tracks value from the row's downloaded file tags,
+    /// cached per (release, track). `None` = no file / no explicit total.
+    /// Tags of the reliably resolved downloaded file for a row, cached
+    /// per (release, track) for the session. The cache is invalidated
+    /// after every successful existing-file rewrite. `None` = no
+    /// resolved file or unreadable tags. External changes to a file
+    /// during the session are picked up on the next application start.
+    fn file_tags_for(&self, a: &AlbumRow, row: &RowRef) -> Option<freecamp_core::tags::TagData> {
+        let track_key = Self::track_key_for(a, row);
+        let cache_key = (a.url.clone(), track_key.clone());
+        if let Some(v) = self.file_tag_cache.borrow().get(&cache_key) {
+            return v.clone();
+        }
+        let v = self
+            .resolved_downloaded_file(a, row)
+            .and_then(|p| freecamp_core::tags::read_tags(&p).ok());
+        self.file_tag_cache
+            .borrow_mut()
+            .insert(cache_key, v.clone());
+        v
+    }
+
+    fn file_track_total(&self, a: &AlbumRow, row: &RowRef) -> Option<u32> {
+        self.file_tags_for(a, row).and_then(|d| d.track_total)
+    }
+
+    /// Non-empty local-file tag value for a field, if the row has a
+    /// reliably resolved downloaded file. Missing/empty tags fall
+    /// through to the Bandcamp source (see metadata_value precedence).
+    fn file_value_for(&self, a: &AlbumRow, row: &RowRef, name: &str) -> Option<String> {
+        let data = self.file_tags_for(a, row)?;
+        let s = |v: &Option<String>| v.clone().filter(|x| !x.is_empty());
+        match name.to_lowercase().as_str() {
+            "artist" => s(&data.artist),
+            "album artist" | "albumartist" => s(&data.album_artist),
+            "album" => s(&data.album),
+            "title" => s(&data.title),
+            "subtitle" => s(&data.subtitle),
+            "collection" => s(&data.collection),
+            "date" => s(&data.date).or_else(|| data.year.map(|y| y.to_string())),
+            "year" => data.year.map(|y| y.to_string()),
+            "subdate" => s(&data.subdate),
+            "genre" => s(&data.genre),
+            "composer" => s(&data.composer),
+            "performer" => s(&data.performer),
+            "label" => s(&data.label),
+            "catalog" | "catalogue" => s(&data.catalog),
+            "comment" => s(&data.comment),
+            "track" | "tracknumber" => data.track.map(|n| format_track_number(n, a.tracks.len())),
+            "tracks" | "totaltracks" => data.track_total.map(|n| n.to_string()),
+            "disc" | "discnumber" => data.disc.map(|n| n.to_string()),
+            "discs" | "disctotal" => data.disc_total.map(|n| n.to_string()),
+            _ => data
+                .custom
+                .iter()
+                .find(|(k, _)| k.eq_ignore_ascii_case(name))
+                .map(|(_, v)| v.clone())
+                .filter(|v| !v.is_empty()),
+        }
+    }
+
+    fn override_value(&self, a: &AlbumRow, row: &RowRef, name: &str) -> Option<String> {
+        let ledger = self.ledger.as_ref()?;
+        let field = name.to_lowercase();
+        let track_key = Self::track_key_for(a, row);
+        if let Ok(Some(v)) = ledger.get_override(&a.url, &track_key, &field) {
+            return Some(v);
+        }
+        if track_key.is_empty() {
+            return None;
+        }
+        ledger.get_override(&a.url, "", &field).ok().flatten()
+    }
+
+    /// Initial edit buffer for a field: the sentinel is display-only and
+    /// never becomes editable text (Stage 4C §2).
+    fn edit_buffer_for(&self, idx: usize) -> String {
+        let v = &self.metadata[idx].value;
+        if v == "<multiple values>" {
+            String::new()
+        } else {
+            v.clone()
+        }
+    }
+
+    /// Commit the current edit buffer (reached identically from Enter
+    /// and from lost-focus in the editor branch). Returns true when an
+    /// override was persisted. An empty buffer is NEVER a clear
+    /// instruction (Stage 4C.2): it performs no change whatever the
+    /// origin — sentinel multi-edit keeps every individual value, and
+    /// single/equal-value edits keep the current value. Only the
+    /// explicit Clear action (`clear_metadata_field`) may create an
+    /// empty-value override.
+    fn commit_metadata_edit(&mut self, idx: usize) -> bool {
+        let committed = sanitize_text(&self.edit_buffer);
+        let field_name = self.metadata[idx].name.clone();
+        if committed.trim().is_empty() {
+            self.editing_metadata = None;
+            self.edit_buffer.clear();
+            self.editing_from_sentinel = false;
+            return false;
+        }
+        self.persist_metadata_override(&field_name, &committed);
+        self.apply_override_to_existing_files(&field_name, &committed);
+        if idx < self.metadata.len() {
+            self.metadata[idx].value = committed;
+        }
+        self.editing_metadata = None;
+        self.edit_buffer.clear();
+        self.editing_from_sentinel = false;
+        true
+    }
+
+    /// Explicit Clear action (distinct from an empty edit buffer):
+    /// stores an empty override per focused row and clears the field
+    /// in existing files through the atomic writer.
+    fn clear_metadata_field(&mut self, field_name: &str) {
+        self.persist_metadata_override(field_name, "");
+        self.apply_override_to_existing_files(field_name, "");
+        self.metadata_focus_sig.clear();
+    }
+
+    /// Apply one just-persisted override value to reliably identified
+    /// existing downloaded files via the atomic writer. Overrides stay
+    /// saved even when a file write fails; download state is untouched.
+    fn apply_override_to_existing_files(&mut self, field_name: &str, new_value: &str) {
+        for row in self.focused_rows.clone() {
+            let Some(a) = self.albums.get(row.album) else {
+                continue;
+            };
+            if self.is_placeholder_row(row) {
+                continue;
+            }
+            let Some(path) = self.resolved_downloaded_file(a, &row) else {
+                continue;
+            };
+            // Pending-replacement gate (Stage 4C §7): resolve first; a
+            // recoverable state blocks editing this file (override stays
+            // saved for retry; nothing is guessed or forced).
+            match freecamp_core::tags::recover_replacement(&path) {
+                Ok(_) => {}
+                Err(e) => {
+                    self.push_log(
+                        LogLevel::Warn,
+                        format!("replacement recovery pending for {}: {e}", path.display()),
+                    );
+                    continue;
+                }
+            }
+            let Some((job_id, path)) = self.resolved_downloaded_job(a, &row) else {
+                continue;
+            };
+            let mut data = freecamp_core::tags::TagData::default();
+            if !freecamp_core::tags::apply_field_change(&mut data, field_name, new_value) {
+                continue;
+            }
+            match freecamp_core::tags::write_tags_atomic(&path, &data) {
+                Ok(_) => {
+                    // Refresh the recorded size so later edits keep
+                    // resolving this file, and drop cached file tags.
+                    if let Some(ledger) = self.ledger.clone() {
+                        if let Ok(meta) = std::fs::metadata(&path) {
+                            let _ = ledger.set_total_size(job_id, meta.len());
+                        }
+                    }
+                    self.file_tag_cache.borrow_mut().clear();
+                }
+                Err(e) => {
+                    self.push_log(LogLevel::Warn, format!("tag edit {}: {e}", path.display()));
+                }
+            }
+        }
     }
 
     /// Persist a confirmed metadata-value edit as field-level overrides
@@ -1941,7 +2322,14 @@ impl FreecampApp {
             };
             let original = self.source_value_for(a, &row, field_name);
             let track_key = Self::track_key_for(a, &row);
-            if new_value == original {
+            // Editing back to a non-empty source value removes the
+            // override. An empty value reaching this function comes
+            // only from the explicit Clear action (empty editor commits
+            // are no-ops in commit_metadata_edit) and is stored as an
+            // explicit-clear override even when the source is empty
+            // (e.g. Comment since Stage 4C.1), so the clear also
+            // applies at the next download.
+            if new_value == original && !new_value.is_empty() {
                 let _ = ledger.delete_override(&a.url, &track_key, &field);
             } else if let Err(e) =
                 ledger.set_override(&a.url, &track_key, &field, &original, new_value)
@@ -1960,8 +2348,15 @@ impl FreecampApp {
             let Some(a) = self.albums.get(row.album) else {
                 continue;
             };
+            // Display precedence (Stage 4C.1 S2): user override >
+            // actual tag of the reliably resolved local file >
+            // Bandcamp source value (which for Tracks may itself be the
+            // explicit file total or the derived real-track count).
+            // Conflict detection still compares overrides against the
+            // Bandcamp source only (unchanged semantics).
             let value = self
                 .override_value(a, row, name)
+                .or_else(|| self.file_value_for(a, row, name))
                 .unwrap_or_else(|| self.source_value_for(a, row, name));
             values.push(value);
         }
@@ -3248,9 +3643,9 @@ impl FreecampApp {
                         .striped(true)
                         .spacing([12.0, 4.0])
                         .show(ui, |ui| {
-                            let multi = self.focused_rows.len() > 1;
                             for i in 0..self.metadata.len() {
                                 let name = self.metadata[i].name.clone();
+                                let conflict = self.focused_conflict(&name);
                                 let label_response = ui
                                     .allocate_ui_with_layout(
                                         egui::vec2(112.0, 18.0),
@@ -3258,8 +3653,12 @@ impl FreecampApp {
                                         |ui| {
                                             ui.add(
                                                 egui::Label::new(
-                                                    RichText::new(&name)
-                                                        .small()
+                                                    RichText::new(if conflict.is_some() {
+                                                        format!("{name} ⚠")
+                                                    } else {
+                                                        name.clone()
+                                                    })
+                                                    .small()
                                                         .strong()
                                                         .color(ui.visuals().weak_text_color()),
                                                 )
@@ -3270,8 +3669,13 @@ impl FreecampApp {
                                     )
                                     .inner;
                                 label_response.context_menu(|ui| {
-                                    metadata_context_menu(ui, i, &mut meta);
+                                    metadata_context_menu(ui, i, &mut meta, conflict.is_some());
                                 });
+                                if let Some((was, now, yours)) = &conflict {
+                                    label_response.on_hover_text(format!(
+                                        "Bandcamp value changed:\nwas: {was}\nnow: {now}\nyours: {yours}"
+                                    ));
+                                }
                                 let multiline = self.metadata[i].multiline;
                                 if self.editing_metadata == Some(i) {
                                     let id = egui::Id::new(format!("metadata_edit_{i}"));
@@ -3301,28 +3705,32 @@ impl FreecampApp {
                                                 .frame(false),
                                         )
                                     };
+                                    if self.editing_from_sentinel {
+                                        ui.label(
+                                            RichText::new(
+                                                "Values differ — enter a value to apply to all selected, or leave empty to keep them",
+                                            )
+                                            .small()
+                                            .color(ui.visuals().weak_text_color()),
+                                        );
+                                    }
                                     if response.ctx.input(|inp| inp.key_pressed(Key::Escape)) {
                                         self.editing_metadata = None;
                                         self.edit_buffer.clear();
+                                        self.editing_from_sentinel = false;
                                     } else if response.ctx.input(|inp| {
                                         inp.key_pressed(Key::Enter) && !inp.modifiers.shift
                                     }) || response.lost_focus()
                                     {
-                                        let committed = sanitize_text(&buf);
-                                        let field_name = self.metadata[i].name.clone();
-                                        self.persist_metadata_override(&field_name, &committed);
-                                        self.metadata[i].value = committed;
-                                        self.editing_metadata = None;
-                                        self.edit_buffer.clear();
+                                        self.edit_buffer = buf;
+                                        self.commit_metadata_edit(i);
                                     } else {
                                         self.edit_buffer = buf;
                                     }
                                 } else {
-                                    let value = if multi {
-                                        "<multiple values>".to_string()
-                                    } else {
-                                        self.metadata[i].value.clone()
-                                    };
+                                    // metadata_value() already encodes
+                                    // equal / differing / empty correctly.
+                                    let value = self.metadata[i].value.clone();
                                     let mut job = egui::text::LayoutJob::simple(
                                         value,
                                         egui::FontId::proportional(13.0),
@@ -3340,7 +3748,7 @@ impl FreecampApp {
                                         meta.start_edit = Some(i);
                                     }
                                     response.context_menu(|ui| {
-                                        metadata_context_menu(ui, i, &mut meta);
+                                        metadata_context_menu(ui, i, &mut meta, conflict.is_some());
                                     });
                                 }
                                 ui.end_row();
@@ -3368,8 +3776,27 @@ impl FreecampApp {
         }
         if let Some(i) = meta.start_edit {
             if i < self.metadata.len() {
+                self.editing_from_sentinel = self.metadata[i].value == "<multiple values>";
                 self.editing_metadata = Some(i);
-                self.edit_buffer = self.metadata[i].value.clone();
+                self.edit_buffer = self.edit_buffer_for(i);
+            }
+        }
+        if let Some(i) = meta.clear_value {
+            if i < self.metadata.len() {
+                let name = self.metadata[i].name.clone();
+                self.clear_metadata_field(&name);
+            }
+        }
+        if let Some(i) = meta.keep_mine {
+            if i < self.metadata.len() {
+                let name = self.metadata[i].name.clone();
+                self.resolve_field_conflict(&name, true);
+            }
+        }
+        if let Some(i) = meta.revert {
+            if i < self.metadata.len() {
+                let name = self.metadata[i].name.clone();
+                self.resolve_field_conflict(&name, false);
             }
         }
     }
@@ -5655,7 +6082,12 @@ fn text_context_menu_with_default(
     });
 }
 
-fn metadata_context_menu(ui: &mut egui::Ui, index: usize, actions: &mut MetaActions) {
+fn metadata_context_menu(
+    ui: &mut egui::Ui,
+    index: usize,
+    actions: &mut MetaActions,
+    has_conflict: bool,
+) {
     if ui.button("Add field").clicked() {
         actions.add = true;
         ui.close_menu();
@@ -5667,6 +6099,20 @@ fn metadata_context_menu(ui: &mut egui::Ui, index: usize, actions: &mut MetaActi
     if ui.button("Default").clicked() {
         actions.default = true;
         ui.close_menu();
+    }
+    if ui.button("Clear value").clicked() {
+        actions.clear_value = Some(index);
+        ui.close_menu();
+    }
+    if has_conflict {
+        if ui.button("Keep my value").clicked() {
+            actions.keep_mine = Some(index);
+            ui.close_menu();
+        }
+        if ui.button("Revert to Bandcamp value").clicked() {
+            actions.revert = Some(index);
+            ui.close_menu();
+        }
     }
 }
 
@@ -7240,5 +7686,977 @@ mod tests {
         // Disc/Discs remain empty without explicit evidence.
         assert_eq!(app.metadata_value("Disc"), "");
         assert_eq!(app.metadata_value("Discs"), "");
+    }
+    fn field_idx(app: &FreecampApp, name: &str) -> usize {
+        app.metadata
+            .iter()
+            .position(|f| f.name.eq_ignore_ascii_case(name))
+            .expect("field present")
+    }
+
+    /// Seed a real WAV file carrying `tags` plus a completed ledger job
+    /// for `src_key`, so GUI file resolution finds it for the track
+    /// whose absolutized title_link equals `src_key`.
+    fn seed_downloaded_file(
+        app: &FreecampApp,
+        src_key: &str,
+        stem: &str,
+        tags: &freecamp_core::tags::TagData,
+    ) -> (tempfile::TempDir, PathBuf) {
+        let dir = tempfile::tempdir().unwrap();
+        let dest = dir.path().join(format!("{stem}.wav"));
+        let mut bytes = Vec::new();
+        bytes.extend_from_slice(b"RIFF");
+        bytes.extend_from_slice(&36u32.to_le_bytes());
+        bytes.extend_from_slice(b"WAVEfmt ");
+        bytes.extend_from_slice(&16u32.to_le_bytes());
+        bytes.extend_from_slice(&1u16.to_le_bytes());
+        bytes.extend_from_slice(&2u16.to_le_bytes());
+        bytes.extend_from_slice(&44100u32.to_le_bytes());
+        bytes.extend_from_slice(&176400u32.to_le_bytes());
+        bytes.extend_from_slice(&4u16.to_le_bytes());
+        bytes.extend_from_slice(&16u16.to_le_bytes());
+        bytes.extend_from_slice(b"data");
+        bytes.extend_from_slice(&8u32.to_le_bytes());
+        bytes.extend_from_slice(&[0u8; 8]);
+        std::fs::write(&dest, &bytes).unwrap();
+        freecamp_core::tags::write_tags(&dest, tags).unwrap();
+        let size = std::fs::metadata(&dest).unwrap().len();
+        let ledger = app.ledger.clone().expect("ledger");
+        let job_id = ledger
+            .upsert_job(&freecamp_core::ledger::JobSeed {
+                kind: "track".into(),
+                source_key: src_key.into(),
+                source_url: src_key.into(),
+                format_label: "FLAC".into(),
+                dest_final: dest.clone(),
+                dest_part: freecamp_core::download::part_path(&dest),
+                etag: None,
+                last_modified: None,
+                total_size: Some(size),
+                state: freecamp_core::ledger::JobState::Downloading,
+            })
+            .unwrap();
+        ledger.mark_completed(job_id, None, Some(size)).unwrap();
+        (dir, dest)
+    }
+
+    fn seed_album(app: &mut FreecampApp, url: &str, titles: &[&str]) -> usize {
+        let tracks: Vec<TrackRow> = titles
+            .iter()
+            .enumerate()
+            .map(|(i, t)| {
+                let mut tr = test_track((i + 1) as u32, t);
+                tr.title_link = Some(format!("/track/{}", t.to_lowercase()));
+                tr
+            })
+            .collect();
+        app.albums.push(test_album(
+            "Alb",
+            "The Artist",
+            url,
+            "https://a.example.com/music",
+            "2024-01-01",
+            tracks,
+        ));
+        let idx = app.albums.len() - 1;
+        for key in ["", "/track/one", "/track/two", "#1", "#2"] {
+            if let Some(l) = &app.ledger {
+                for f in ["title", "artist", "genre", "tracks"] {
+                    let _ = l.delete_override(url, key, f);
+                }
+            }
+        }
+        idx
+    }
+
+    #[test]
+    fn multidisplay_equal_differing_and_empty_values() {
+        let mut app = test_app();
+        let ai = seed_album(
+            &mut app,
+            "https://a.example.com/album/multi1",
+            &["Same", "Same"],
+        );
+        app.focused_rows = vec![
+            RowRef {
+                album: ai,
+                track: Some(0),
+            },
+            RowRef {
+                album: ai,
+                track: Some(1),
+            },
+        ];
+        app.refresh_metadata_values();
+        let ti = field_idx(&app, "Title");
+        assert_eq!(
+            app.metadata[ti].value, "Same",
+            "equal values show common value"
+        );
+        app.albums[ai].tracks[1].title = "Different".into();
+        app.metadata_focus_sig.clear();
+        app.refresh_metadata_values();
+        assert_eq!(app.metadata[ti].value, "<multiple values>");
+        // Edit buffer never contains the sentinel literally.
+        assert_eq!(app.edit_buffer_for(ti), "");
+        // All-empty source (Genre) displays empty, not sentinel.
+        let gi = field_idx(&app, "Genre");
+        assert_eq!(app.metadata[gi].value, "");
+        assert_eq!(app.metadata_value("Genre"), "");
+    }
+
+    #[test]
+    fn sentinel_empty_commit_is_noop_but_value_applies_per_track() {
+        let mut app = test_app();
+        let url = "https://a.example.com/album/multi2";
+        let ai = seed_album(&mut app, url, &["One", "Two"]);
+        app.focused_rows = vec![
+            RowRef {
+                album: ai,
+                track: Some(0),
+            },
+            RowRef {
+                album: ai,
+                track: Some(1),
+            },
+        ];
+        let ti = field_idx(&app, "Title");
+        app.metadata[ti].value = "<multiple values>".into();
+        app.editing_metadata = Some(ti);
+        app.editing_from_sentinel = true;
+        app.edit_buffer = String::new();
+        assert!(
+            !app.commit_metadata_edit(ti),
+            "empty sentinel commit is a no-op"
+        );
+        let ledger = app.ledger.clone().unwrap();
+        assert!(ledger
+            .overrides_for_release(url)
+            .unwrap()
+            .iter()
+            .all(|r| r.field != "title"));
+        // Non-empty commit applies independently with per-track originals.
+        app.metadata[ti].value = "<multiple values>".into();
+        app.editing_metadata = Some(ti);
+        app.editing_from_sentinel = true;
+        app.edit_buffer = "Unified".into();
+        assert!(app.commit_metadata_edit(ti));
+        let rows = ledger.overrides_for_release(url).unwrap();
+        let titles: Vec<_> = rows.iter().filter(|r| r.field == "title").collect();
+        assert_eq!(titles.len(), 2);
+        assert!(titles.iter().all(|r| r.user_value == "Unified"));
+        let originals: Vec<&str> = titles.iter().map(|r| r.original_value.as_str()).collect();
+        assert!(
+            originals.contains(&"One") && originals.contains(&"Two"),
+            "per-track originals: {originals:?}"
+        );
+    }
+
+    #[test]
+    fn explicit_clear_creates_empty_overrides() {
+        let mut app = test_app();
+        let url = "https://a.example.com/album/clear1";
+        let ai = seed_album(&mut app, url, &["One", "Two"]);
+        app.focused_rows = vec![
+            RowRef {
+                album: ai,
+                track: Some(0),
+            },
+            RowRef {
+                album: ai,
+                track: Some(1),
+            },
+        ];
+        app.clear_metadata_field("Title");
+        let ledger = app.ledger.clone().unwrap();
+        let rows = ledger.overrides_for_release(url).unwrap();
+        let titles: Vec<_> = rows.iter().filter(|r| r.field == "title").collect();
+        assert_eq!(titles.len(), 2);
+        assert!(titles.iter().all(|r| r.user_value.is_empty()));
+        assert_eq!(app.metadata_value("Title"), "", "cleared display");
+    }
+
+    #[test]
+    fn conflict_keep_mine_and_revert() {
+        let mut app = test_app();
+        let url = "https://a.example.com/album/conflict1";
+        let ai = seed_album(&mut app, url, &["One"]);
+        app.focused_rows = vec![RowRef {
+            album: ai,
+            track: Some(0),
+        }];
+        let ledger = app.ledger.clone().unwrap();
+        // Override recorded when Bandcamp artist was "Old Artist".
+        ledger
+            .set_override(url, "/track/one", "artist", "Old Artist", "My Artist")
+            .unwrap();
+        // Bandcamp has since changed the artist.
+        app.albums[ai].artist = "New Artist".into();
+        let row = RowRef {
+            album: ai,
+            track: Some(0),
+        };
+        let conflict = app
+            .field_conflict(&app.albums[ai].clone(), &row, "Artist")
+            .expect("conflict detected");
+        assert_eq!(conflict.0, "Old Artist");
+        assert_eq!(conflict.1, "New Artist");
+        assert_eq!(conflict.2, "My Artist");
+        // Display still shows the user's value (never silently replaced).
+        assert_eq!(app.metadata_value("Artist"), "My Artist");
+        // Keep mine: original rebased, user value retained, conflict gone.
+        app.resolve_field_conflict("Artist", true);
+        let rec = ledger
+            .get_override_record(url, "/track/one", "artist")
+            .unwrap()
+            .unwrap();
+        assert_eq!(rec.original_value, "New Artist");
+        assert_eq!(rec.user_value, "My Artist");
+        assert!(app
+            .field_conflict(&app.albums[ai].clone(), &row, "Artist")
+            .is_none());
+        // Re-seed a conflict, then Revert: override deleted, source shown.
+        ledger
+            .set_override(url, "/track/one", "artist", "Stale", "My Artist")
+            .unwrap();
+        app.resolve_field_conflict("Artist", false);
+        assert!(ledger
+            .get_override_record(url, "/track/one", "artist")
+            .unwrap()
+            .is_none());
+        app.metadata_focus_sig.clear();
+        assert_eq!(app.metadata_value("Artist"), "New Artist");
+    }
+
+    #[test]
+    fn album_scope_vs_track_scope_precedence() {
+        let mut app = test_app();
+        let url = "https://a.example.com/album/scope1";
+        let ai = seed_album(&mut app, url, &["One", "Two"]);
+        let ledger = app.ledger.clone().unwrap();
+        ledger
+            .set_override(url, "", "genre", "", "AlbumGenre")
+            .unwrap();
+        ledger
+            .set_override(url, "/track/one", "genre", "", "TrackGenre")
+            .unwrap();
+        app.focused_rows = vec![RowRef {
+            album: ai,
+            track: Some(0),
+        }];
+        assert_eq!(
+            app.metadata_value("Genre"),
+            "TrackGenre",
+            "track scope wins"
+        );
+        app.focused_rows = vec![RowRef {
+            album: ai,
+            track: Some(1),
+        }];
+        assert_eq!(
+            app.metadata_value("Genre"),
+            "AlbumGenre",
+            "album scope applies"
+        );
+    }
+
+    #[test]
+    fn existing_file_edit_uses_atomic_writer_and_failure_keeps_override() {
+        let mut app = test_app();
+        let url = "https://a.example.com/album/fileedit1";
+        let ai = seed_album(&mut app, url, &["One"]);
+        app.focused_rows = vec![RowRef {
+            album: ai,
+            track: Some(0),
+        }];
+        // Download a real WAV file and seed completed ledger job for it.
+        let dir = tempfile::tempdir().unwrap();
+        let dest = dir.path().join("one.wav");
+        {
+            let mut bytes = Vec::new();
+            bytes.extend_from_slice(b"RIFF");
+            bytes.extend_from_slice(&36u32.to_le_bytes());
+            bytes.extend_from_slice(b"WAVEfmt ");
+            bytes.extend_from_slice(&16u32.to_le_bytes());
+            bytes.extend_from_slice(&1u16.to_le_bytes());
+            bytes.extend_from_slice(&2u16.to_le_bytes());
+            bytes.extend_from_slice(&44100u32.to_le_bytes());
+            bytes.extend_from_slice(&176400u32.to_le_bytes());
+            bytes.extend_from_slice(&4u16.to_le_bytes());
+            bytes.extend_from_slice(&16u16.to_le_bytes());
+            bytes.extend_from_slice(b"data");
+            bytes.extend_from_slice(&8u32.to_le_bytes());
+            bytes.extend_from_slice(&[0u8; 8]);
+            std::fs::write(&dest, &bytes).unwrap();
+        }
+        let seed = freecamp_core::tags::TagData {
+            artist: Some("File Artist".into()),
+            genre: Some("Jazz".into()),
+            ..Default::default()
+        };
+        freecamp_core::tags::write_tags(&dest, &seed).unwrap();
+        let ledger = app.ledger.clone().unwrap();
+        let src_key = "https://a.example.com/track/one";
+        let job_id = ledger
+            .upsert_job(&freecamp_core::ledger::JobSeed {
+                kind: "track".into(),
+                source_key: src_key.into(),
+                source_url: src_key.into(),
+                format_label: "FLAC".into(),
+                dest_final: dest.clone(),
+                dest_part: freecamp_core::download::part_path(&dest),
+                etag: None,
+                last_modified: None,
+                total_size: Some(std::fs::metadata(&dest).unwrap().len()),
+                state: freecamp_core::ledger::JobState::Downloading,
+            })
+            .unwrap();
+        ledger
+            .mark_completed(job_id, None, Some(std::fs::metadata(&dest).unwrap().len()))
+            .unwrap();
+
+        // Edit Artist through the same commit path as the sidebar.
+        let ai_idx = field_idx(&app, "Artist");
+        app.editing_metadata = Some(ai_idx);
+        app.editing_from_sentinel = false;
+        app.edit_buffer = "Edited Artist".into();
+        assert!(app.commit_metadata_edit(ai_idx));
+        let after = freecamp_core::tags::read_tags(&dest).unwrap();
+        assert_eq!(after.artist.as_deref(), Some("Edited Artist"));
+        assert_eq!(
+            after.genre.as_deref(),
+            Some("Jazz"),
+            "unrelated field preserved"
+        );
+        // Override persisted independently.
+        assert_eq!(
+            ledger
+                .get_override(url, "/track/one", "artist")
+                .unwrap()
+                .as_deref(),
+            Some("Edited Artist")
+        );
+        // Second edit: the first rewrite changed the file size; the
+        // refreshed ledger size must let the file resolve again.
+        app.editing_metadata = Some(ai_idx);
+        app.editing_from_sentinel = false;
+        app.edit_buffer = "Second Edit With Longer Name".into();
+        assert!(app.commit_metadata_edit(ai_idx));
+        let after2 = freecamp_core::tags::read_tags(&dest).unwrap();
+        assert_eq!(
+            after2.artist.as_deref(),
+            Some("Second Edit With Longer Name"),
+            "repeat existing-file edit resolves after size change"
+        );
+        let job2 = ledger
+            .find_job(src_key, "FLAC", &dest)
+            .unwrap()
+            .expect("job intact");
+        assert_eq!(
+            job2.total_size,
+            Some(std::fs::metadata(&dest).unwrap().len()),
+            "recorded size refreshed after rewrite"
+        );
+        // Failure path: read-only directory -> atomic write fails, but
+        // the override stays saved and the file/job remain intact.
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(dir.path(), std::fs::Permissions::from_mode(0o555)).unwrap();
+            app.editing_metadata = Some(ai_idx);
+            app.edit_buffer = "Third Edit".into();
+            let committed = app.commit_metadata_edit(ai_idx);
+            std::fs::set_permissions(dir.path(), std::fs::Permissions::from_mode(0o755)).unwrap();
+            assert!(committed, "override commit itself succeeds");
+            assert_eq!(
+                ledger
+                    .get_override(url, "/track/one", "artist")
+                    .unwrap()
+                    .as_deref(),
+                Some("Third Edit"),
+                "override retained despite file-write failure"
+            );
+            let still = freecamp_core::tags::read_tags(&dest).unwrap();
+            assert_eq!(
+                still.artist.as_deref(),
+                Some("Second Edit With Longer Name"),
+                "file unchanged on failure"
+            );
+            let job = ledger
+                .find_job(src_key, "FLAC", &dest)
+                .unwrap()
+                .expect("job intact");
+            assert_eq!(job.state, freecamp_core::ledger::JobState::Completed);
+        }
+    }
+
+    #[test]
+    fn recovery_gate_blocks_editing_when_backup_corrupt() {
+        let mut app = test_app();
+        let url = "https://a.example.com/album/recgate1";
+        let ai = seed_album(&mut app, url, &["One"]);
+        app.focused_rows = vec![RowRef {
+            album: ai,
+            track: Some(0),
+        }];
+        let dir = tempfile::tempdir().unwrap();
+        let dest = dir.path().join("one.wav");
+        {
+            let mut bytes = Vec::new();
+            bytes.extend_from_slice(b"RIFF");
+            bytes.extend_from_slice(&36u32.to_le_bytes());
+            bytes.extend_from_slice(b"WAVEfmt ");
+            bytes.extend_from_slice(&16u32.to_le_bytes());
+            bytes.extend_from_slice(&1u16.to_le_bytes());
+            bytes.extend_from_slice(&2u16.to_le_bytes());
+            bytes.extend_from_slice(&44100u32.to_le_bytes());
+            bytes.extend_from_slice(&176400u32.to_le_bytes());
+            bytes.extend_from_slice(&4u16.to_le_bytes());
+            bytes.extend_from_slice(&16u16.to_le_bytes());
+            bytes.extend_from_slice(b"data");
+            bytes.extend_from_slice(&8u32.to_le_bytes());
+            bytes.extend_from_slice(&[0u8; 8]);
+            std::fs::write(&dest, &bytes).unwrap();
+        }
+        let seed = freecamp_core::tags::TagData {
+            artist: Some("File Artist".into()),
+            ..Default::default()
+        };
+        freecamp_core::tags::write_tags(&dest, &seed).unwrap();
+        let ledger = app.ledger.clone().unwrap();
+        let src_key = "https://a.example.com/track/one";
+        let job_id = ledger
+            .upsert_job(&freecamp_core::ledger::JobSeed {
+                kind: "track".into(),
+                source_key: src_key.into(),
+                source_url: src_key.into(),
+                format_label: "FLAC".into(),
+                dest_final: dest.clone(),
+                dest_part: freecamp_core::download::part_path(&dest),
+                etag: None,
+                last_modified: None,
+                total_size: Some(std::fs::metadata(&dest).unwrap().len()),
+                state: freecamp_core::ledger::JobState::Downloading,
+            })
+            .unwrap();
+        ledger
+            .mark_completed(job_id, None, Some(std::fs::metadata(&dest).unwrap().len()))
+            .unwrap();
+        // Simulate a pending 1177 replacement: dest missing, backup
+        // corrupt (hash mismatch), marker present.
+        let backup = dir.path().join(".one.wav.freecamp-bak-1");
+        std::fs::write(&backup, b"corrupt-not-original").unwrap();
+        let orig_hash = freecamp_core::tags::sha256_file(&dest).unwrap();
+        let marker = freecamp_core::tags::ReplacementMarker {
+            target: dest.clone(),
+            replacement: dir.path().join("one.wav.tmp"),
+            backup: backup.clone(),
+            original_sha256: orig_hash,
+            replacement_sha256: "0".repeat(64),
+        };
+        std::fs::write(
+            freecamp_core::tags::replacement_marker_path(&dest),
+            format!(
+                "{{\"target\":{:?},\"replacement\":{:?},\"backup\":{:?},\"original_sha256\":{:?},\"replacement_sha256\":{:?}}}",
+                marker.target.to_string_lossy(),
+                marker.replacement.to_string_lossy(),
+                marker.backup.to_string_lossy(),
+                marker.original_sha256,
+                marker.replacement_sha256,
+            ),
+        )
+        .unwrap();
+        std::fs::remove_file(&dest).unwrap();
+        // Commit an edit: override saved, but file write must be blocked.
+        let ai_idx = field_idx(&app, "Artist");
+        app.editing_metadata = Some(ai_idx);
+        app.edit_buffer = "Should Not Land".into();
+        assert!(app.commit_metadata_edit(ai_idx), "override commit succeeds");
+        assert_eq!(
+            ledger
+                .get_override(url, "/track/one", "artist")
+                .unwrap()
+                .as_deref(),
+            Some("Should Not Land"),
+            "override retained for retry"
+        );
+        assert!(!dest.exists(), "unsafe edit blocked; dest not recreated");
+        assert_eq!(std::fs::read(&backup).unwrap(), b"corrupt-not-original");
+        assert!(freecamp_core::tags::replacement_marker_path(&dest).exists());
+    }
+    #[test]
+    fn custom_field_multi_edit_and_unrelated_track_unchanged() {
+        let mut app = test_app();
+        let url = "https://a.example.com/album/customtc1";
+        let ai = seed_album(&mut app, url, &["One", "Two", "Three"]);
+        let ledger = app.ledger.clone().unwrap();
+        for key in ["/track/one", "/track/two", "/track/three"] {
+            let _ = ledger.delete_override(url, key, "mood");
+        }
+        app.metadata.push(MetadataField {
+            name: "Mood".into(),
+            value: "<multiple values>".into(),
+            multiline: false,
+        });
+        let idx = app.metadata.len() - 1;
+        app.focused_rows = vec![
+            RowRef {
+                album: ai,
+                track: Some(0),
+            },
+            RowRef {
+                album: ai,
+                track: Some(1),
+            },
+        ];
+        app.editing_metadata = Some(idx);
+        app.editing_from_sentinel = true;
+        app.edit_buffer = "Calm".into();
+        assert!(app.commit_metadata_edit(idx));
+        assert_eq!(
+            ledger
+                .get_override(url, "/track/one", "mood")
+                .unwrap()
+                .as_deref(),
+            Some("Calm")
+        );
+        assert_eq!(
+            ledger
+                .get_override(url, "/track/two", "mood")
+                .unwrap()
+                .as_deref(),
+            Some("Calm")
+        );
+        assert!(
+            ledger
+                .get_override(url, "/track/three", "mood")
+                .unwrap()
+                .is_none(),
+            "unselected track receives no custom override"
+        );
+    }
+
+    #[test]
+    fn unchanged_source_is_clean_override_no_conflict() {
+        let mut app = test_app();
+        let url = "https://a.example.com/album/cleanov1";
+        let ai = seed_album(&mut app, url, &["One"]);
+        let ledger = app.ledger.clone().unwrap();
+        let _ = ledger.delete_override(url, "/track/one", "artist");
+        ledger
+            .set_override(url, "/track/one", "artist", "The Artist", "Mine")
+            .unwrap();
+        let row = RowRef {
+            album: ai,
+            track: Some(0),
+        };
+        assert!(
+            app.field_conflict(&app.albums[ai].clone(), &row, "Artist")
+                .is_none(),
+            "source unchanged since recording -> clean override"
+        );
+        // metadata_value needs focused rows; focus the seeded track.
+        app.focused_rows = vec![row];
+        assert_eq!(app.metadata_value("Artist"), "Mine");
+    }
+
+    #[test]
+    fn disc_discs_unknown_and_track_uses_actual_number() {
+        let mut app = test_app();
+        let url = "https://a.example.com/album/discs1";
+        let ai = seed_album(&mut app, url, &["One", "Two"]);
+        app.focused_rows = vec![RowRef {
+            album: ai,
+            track: Some(1),
+        }];
+        assert_eq!(app.metadata_value("Disc"), "", "no disc evidence -> empty");
+        assert_eq!(
+            app.metadata_value("Discs"),
+            "",
+            "no disc-total evidence -> empty"
+        );
+        assert_eq!(app.metadata_value("Track"), "2", "actual track number");
+    }
+
+    #[test]
+    fn field_order_merge_preserves_custom_and_rebuild_keeps_standards() {
+        let mut settings = freecamp_core::config::Settings::default();
+        settings.tags.field_order = vec!["MyCustom".into(), "Year".into()];
+        let mut app = FreecampApp::new(
+            PathBuf::from("/tmp/freecamp-4c-merge-test.toml"),
+            settings,
+            None,
+        );
+        assert_eq!(
+            app.metadata[0].name, "MyCustom",
+            "user order preserved first"
+        );
+        assert_eq!(app.metadata[1].name, "Year", "legacy field preserved");
+        for std in STANDARD_FIELDS {
+            assert!(
+                app.metadata
+                    .iter()
+                    .any(|f| f.name.eq_ignore_ascii_case(std)),
+                "standard field appended: {std}"
+            );
+        }
+        // Rebuild after Settings Apply uses the same merge: standards
+        // re-appended, never dropped, even from a minimal stored order.
+        app.settings.tags.field_order = vec!["OnlyCustom".into()];
+        app.rebuild_metadata_from_settings();
+        assert!(app.metadata.iter().any(|f| f.name == "OnlyCustom"));
+        for std in STANDARD_FIELDS {
+            assert!(
+                app.metadata
+                    .iter()
+                    .any(|f| f.name.eq_ignore_ascii_case(std)),
+                "standard field survives rebuild: {std}"
+            );
+        }
+    }
+    #[test]
+    fn comment_field_not_populated_by_track_description() {
+        let mut app = test_app();
+        let url = "https://commentsep.example.com/album/x";
+        let ai = seed_album(&mut app, url, &["One"]);
+        let ledger = app.ledger.clone().unwrap();
+        let _ = ledger.delete_override(url, "/track/one", "comment");
+        let _ = ledger.delete_override(url, "", "comment");
+        app.albums[ai].tracks[0].description = Some("Fetched track notes".into());
+        app.albums[ai].tracks[0].description_state =
+            freecamp_core::model::DescriptionState::FetchedHasDescription;
+        app.focused_rows = vec![RowRef {
+            album: ai,
+            track: Some(0),
+        }];
+        assert_eq!(app.metadata_value("Comment"), "");
+        let row = RowRef {
+            album: ai,
+            track: Some(0),
+        };
+        assert_eq!(
+            app.source_value_for(&app.albums[ai].clone(), &row, "Comment"),
+            ""
+        );
+        // The description itself stays available for the description viewer.
+        assert_eq!(
+            app.albums[ai].tracks[0].description.as_deref(),
+            Some("Fetched track notes")
+        );
+    }
+
+    #[test]
+    fn local_file_tags_display_over_bandcamp_with_override_highest() {
+        let mut app = test_app();
+        let url = "https://filesrc.example.com/album/x";
+        let ai = seed_album(&mut app, url, &["One", "Two"]);
+        let ledger = app.ledger.clone().unwrap();
+        for f in ["artist", "title", "genre", "track", "tracks", "disc"] {
+            let _ = ledger.delete_override(url, "/track/one", f);
+            let _ = ledger.delete_override(url, "/track/two", f);
+            let _ = ledger.delete_override(url, "", f);
+        }
+        let tags = freecamp_core::tags::TagData {
+            artist: Some("File Artist".into()),
+            title: Some("File Title".into()),
+            genre: Some("Jazz".into()),
+            track: Some(7),
+            track_total: Some(9),
+            ..Default::default()
+        };
+        let (_dir, _dest) = seed_downloaded_file(
+            &app,
+            "https://filesrc.example.com/track/one",
+            "filesrc-one",
+            &tags,
+        );
+        app.focused_rows = vec![RowRef {
+            album: ai,
+            track: Some(0),
+        }];
+        assert_eq!(app.metadata_value("Artist"), "File Artist");
+        assert_eq!(app.metadata_value("Title"), "File Title");
+        assert_eq!(app.metadata_value("Genre"), "Jazz");
+        assert_eq!(app.metadata_value("Track"), "7");
+        assert_eq!(app.metadata_value("Tracks"), "9");
+        // WAV cannot carry Disc (Stage 4B structured UnsupportedField),
+        // so no file disc evidence exists here.
+        assert_eq!(app.metadata_value("Disc"), "");
+        // Override still outranks the local file tag.
+        ledger
+            .set_override(url, "/track/one", "artist", "The Artist", "Override Artist")
+            .unwrap();
+        assert_eq!(app.metadata_value("Artist"), "Override Artist");
+        // The sibling track has no resolved file: Bandcamp source shows.
+        app.focused_rows = vec![RowRef {
+            album: ai,
+            track: Some(1),
+        }];
+        assert_eq!(app.metadata_value("Artist"), "The Artist");
+        assert_eq!(app.metadata_value("Title"), "Two");
+        let _ = ledger.delete_override(url, "/track/one", "artist");
+    }
+
+    #[test]
+    fn local_file_comment_preserved_replaced_and_cleared() {
+        let mut app = test_app();
+        let url = "https://commentfile.example.com/album/x";
+        let ai = seed_album(&mut app, url, &["One"]);
+        let ledger = app.ledger.clone().unwrap();
+        let _ = ledger.delete_override(url, "/track/one", "comment");
+        let _ = ledger.delete_override(url, "", "comment");
+        let _ = ledger.delete_override(url, "/track/one", "artist");
+        let tags = freecamp_core::tags::TagData {
+            artist: Some("File Artist".into()),
+            comment: Some("Original Comment".into()),
+            ..Default::default()
+        };
+        let (_dir, dest) = seed_downloaded_file(
+            &app,
+            "https://commentfile.example.com/track/one",
+            "commentfile-one",
+            &tags,
+        );
+        app.focused_rows = vec![RowRef {
+            album: ai,
+            track: Some(0),
+        }];
+        // Displayed Comment is the file's actual tag.
+        assert_eq!(app.metadata_value("Comment"), "Original Comment");
+        // Editing another field leaves the file Comment untouched.
+        let artist_idx = field_idx(&app, "Artist");
+        app.editing_metadata = Some(artist_idx);
+        app.editing_from_sentinel = false;
+        app.edit_buffer = "Someone Else".into();
+        assert!(app.commit_metadata_edit(artist_idx));
+        let after = freecamp_core::tags::read_tags(&dest).unwrap();
+        assert_eq!(after.comment.as_deref(), Some("Original Comment"));
+        // Explicit Comment edit replaces it.
+        let comment_idx = field_idx(&app, "Comment");
+        app.editing_metadata = Some(comment_idx);
+        app.editing_from_sentinel = false;
+        app.edit_buffer = "Explicit Comment".into();
+        assert!(app.commit_metadata_edit(comment_idx));
+        let after = freecamp_core::tags::read_tags(&dest).unwrap();
+        assert_eq!(after.comment.as_deref(), Some("Explicit Comment"));
+        // Explicit Clear removes it from the file and stores an empty
+        // override (source is empty since 4C.1, so this also proves the
+        // clear is persisted rather than treated as revert-to-source).
+        app.clear_metadata_field("Comment");
+        let after = freecamp_core::tags::read_tags(&dest).unwrap();
+        assert_eq!(after.comment, None);
+        assert_eq!(
+            ledger
+                .get_override(url, "/track/one", "comment")
+                .unwrap()
+                .as_deref(),
+            Some("")
+        );
+        assert_eq!(app.metadata_value("Comment"), "");
+    }
+    #[test]
+    fn empty_commit_is_noop_single_whitespace_and_sentinel() {
+        // Enter and lost-focus both funnel into commit_metadata_edit
+        // (single editor branch); an empty buffer there must never
+        // persist or apply anything (Stage 4C.2 cases 1-3).
+        let mut app = test_app();
+        let url = "https://emptycommit.example.com/album/x";
+        let ai = seed_album(&mut app, url, &["One", "Two"]);
+        let ledger = app.ledger.clone().unwrap();
+        for key in ["/track/one", "/track/two"] {
+            let _ = ledger.delete_override(url, key, "title");
+        }
+        let ti = field_idx(&app, "Title");
+        // Single selection, empty buffer.
+        app.focused_rows = vec![RowRef {
+            album: ai,
+            track: Some(0),
+        }];
+        app.metadata[ti].value = "One".into();
+        app.editing_metadata = Some(ti);
+        app.editing_from_sentinel = false;
+        app.edit_buffer = String::new();
+        assert!(!app.commit_metadata_edit(ti), "empty commit is a no-op");
+        assert!(
+            ledger
+                .get_override(url, "/track/one", "title")
+                .unwrap()
+                .is_none(),
+            "no override created by empty buffer"
+        );
+        assert_eq!(app.metadata_value("Title"), "One");
+        assert_eq!(app.metadata[ti].value, "One", "display value untouched");
+        // Whitespace-only buffer is likewise no change.
+        app.editing_metadata = Some(ti);
+        app.edit_buffer = "   ".into();
+        assert!(!app.commit_metadata_edit(ti));
+        assert!(ledger
+            .get_override(url, "/track/one", "title")
+            .unwrap()
+            .is_none());
+        // Sentinel-origin multi-edit: individual values preserved.
+        app.focused_rows = vec![
+            RowRef {
+                album: ai,
+                track: Some(0),
+            },
+            RowRef {
+                album: ai,
+                track: Some(1),
+            },
+        ];
+        app.metadata[ti].value = "<multiple values>".into();
+        app.editing_metadata = Some(ti);
+        app.editing_from_sentinel = true;
+        app.edit_buffer = String::new();
+        assert!(!app.commit_metadata_edit(ti));
+        assert!(ledger
+            .get_override(url, "/track/one", "title")
+            .unwrap()
+            .is_none());
+        assert!(ledger
+            .get_override(url, "/track/two", "title")
+            .unwrap()
+            .is_none());
+        assert_eq!(app.albums[ai].tracks[0].title, "One");
+        assert_eq!(app.albums[ai].tracks[1].title, "Two");
+        assert_eq!(app.metadata_value("Title"), "<multiple values>");
+    }
+
+    #[test]
+    fn explicit_clear_stores_empty_override_when_source_empty() {
+        // Stage 4C.2 case 4: Clear stores an empty override even when
+        // the Bandcamp source is already empty (here Genre: no source,
+        // no file). Case 5's download application is proven by the
+        // core pipeline test overrides_sentinel_skipped_and_empty_
+        // becomes_clear (ledger empty override -> TagData clear).
+        let mut app = test_app();
+        let url = "https://clearsrc.example.com/album/x";
+        let ai = seed_album(&mut app, url, &["One"]);
+        let ledger = app.ledger.clone().unwrap();
+        for key in ["/track/one", ""] {
+            let _ = ledger.delete_override(url, key, "genre");
+        }
+        app.focused_rows = vec![RowRef {
+            album: ai,
+            track: Some(0),
+        }];
+        assert_eq!(app.metadata_value("Genre"), "");
+        app.clear_metadata_field("Genre");
+        assert_eq!(
+            ledger
+                .get_override(url, "/track/one", "genre")
+                .unwrap()
+                .as_deref(),
+            Some(""),
+            "explicit clear override persisted despite empty source"
+        );
+        let rec = ledger
+            .get_override_record(url, "/track/one", "genre")
+            .unwrap()
+            .expect("clear override record");
+        assert_eq!(rec.original_value, "");
+        assert_eq!(rec.user_value, "");
+        // A later empty editor commit neither deletes nor alters it.
+        let gi = field_idx(&app, "Genre");
+        app.editing_metadata = Some(gi);
+        app.editing_from_sentinel = false;
+        app.edit_buffer = String::new();
+        assert!(!app.commit_metadata_edit(gi));
+        assert_eq!(
+            ledger
+                .get_override(url, "/track/one", "genre")
+                .unwrap()
+                .as_deref(),
+            Some("")
+        );
+    }
+
+    #[test]
+    fn revert_removes_clear_override_restoring_file_precedence() {
+        // Stage 4C.2 case 6: a clear override that conflicts with a
+        // changed Bandcamp source is removed by Revert, after which
+        // the normal precedence (override > file tag > source) shows
+        // the file tag again.
+        let mut app = test_app();
+        let url = "https://revertclear.example.com/album/x";
+        let ai = seed_album(&mut app, url, &["One"]);
+        let ledger = app.ledger.clone().unwrap();
+        for key in ["/track/one", ""] {
+            let _ = ledger.delete_override(url, key, "title");
+        }
+        let tags = freecamp_core::tags::TagData {
+            title: Some("File Title".into()),
+            ..Default::default()
+        };
+        let (_dir, dest) = seed_downloaded_file(
+            &app,
+            "https://revertclear.example.com/track/one",
+            "revertclear-one",
+            &tags,
+        );
+        app.focused_rows = vec![RowRef {
+            album: ai,
+            track: Some(0),
+        }];
+        assert_eq!(app.metadata_value("Title"), "File Title");
+        app.clear_metadata_field("Title");
+        assert_eq!(
+            ledger
+                .get_override(url, "/track/one", "title")
+                .unwrap()
+                .as_deref(),
+            Some("")
+        );
+        assert_eq!(
+            freecamp_core::tags::read_tags(&dest).unwrap().title,
+            None,
+            "clear applied to the existing file"
+        );
+        assert_eq!(app.metadata_value("Title"), "", "empty override wins");
+        // External re-tag of the file, then a Bandcamp title change
+        // turns the clear into a conflict (original "One" vs now "Two").
+        freecamp_core::tags::write_tags(
+            &dest,
+            &freecamp_core::tags::TagData {
+                title: Some("File Title".into()),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        app.file_tag_cache.borrow_mut().clear();
+        // The external rewrite changed the size; refresh the recorded
+        // size (the strict resolver otherwise rightly refuses it).
+        let job = ledger
+            .find_job("https://revertclear.example.com/track/one", "FLAC", &dest)
+            .unwrap()
+            .expect("seeded job");
+        ledger
+            .set_total_size(job.id, std::fs::metadata(&dest).unwrap().len())
+            .unwrap();
+        app.albums[ai].tracks[0].title = "Two".into();
+        let row = RowRef {
+            album: ai,
+            track: Some(0),
+        };
+        let conflict = app
+            .field_conflict(&app.albums[ai].clone(), &row, "Title")
+            .expect("clear override conflicts after source change");
+        assert_eq!(conflict, ("One".into(), "Two".into(), "".into()));
+        app.resolve_field_conflict("Title", false);
+        assert!(
+            ledger
+                .get_override(url, "/track/one", "title")
+                .unwrap()
+                .is_none(),
+            "Revert removed the clear override"
+        );
+        app.metadata_focus_sig.clear();
+        assert_eq!(
+            app.metadata_value("Title"),
+            "File Title",
+            "file-tag precedence restored after Revert"
+        );
     }
 }

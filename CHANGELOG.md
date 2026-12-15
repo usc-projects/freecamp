@@ -29,6 +29,16 @@ Version format: `MAJOR.MINOR.REVISION.BUILD` (see `VERSION` and
   failure, and files without overrides or cover changes are not rewritten.
 - Added catalogue indicators for streaming, download availability, licences,
   descriptions and artwork, with per-track and per-album quality information.
+- Completed the metadata sidebar field set (Artist, Title, Album, Subtitle,
+  Collection, Date, Subdate, Genre, Composer, Performer, Album Artist, Track,
+  Tracks, Disc, Discs, Label, Catalog and Comment), merged with existing
+  custom field layouts without losing them.
+- Metadata edits now also update the reliably identified downloaded file in
+  place through verified atomic tag writing; edits for tracks that are not
+  downloaded yet are saved as overrides applied at the next download.
+- Added conflict detection for metadata overrides when Bandcamp values
+  change, with a warning indicator and Keep my value / Revert to Bandcamp
+  value actions.
 
 ### Changed
 
@@ -63,3 +73,15 @@ Version format: `MAJOR.MINOR.REVISION.BUILD` (see `VERSION` and
   HTTP range or HEAD requests.
 - Fixed Firefox trust setup for interactive CAPTCHA sessions so the temporary
   local certificate is recognized by the disposable browser profile.
+- Fixed multi-track metadata editing: equal values now show their common
+  value, all-empty fields stay empty, differing values keep their individual
+  values until edited, and the display placeholder can never be saved as a
+  metadata value. Clearing is now an explicit action only: confirming an
+  empty editor (Enter or focus loss) never clears a value and leaves
+  differing per-track values unchanged.
+- Bandcamp album and track descriptions are no longer written into
+  downloaded files' Comment tags or shown as Comment values; Comment is an
+  independent field written only from explicit user edits, and existing
+  file comments are preserved. The metadata sidebar now also shows the
+  actual tags of reliably identified downloaded files when no override
+  exists.

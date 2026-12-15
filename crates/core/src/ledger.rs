@@ -449,6 +449,44 @@ impl Ledger {
         Ok(out)
     }
 
+    /// All completed jobs for one source key (any format/destination).
+    pub fn find_completed_for_source(&self, source_key: &str) -> Result<Vec<JobRow>> {
+        let conn = self
+            .conn
+            .lock()
+            .map_err(|_| Error::other("ledger lock poisoned"))?;
+        let mut stmt = conn
+            .prepare(
+                "SELECT * FROM download_ledger WHERE source_key=?1 AND state='completed' ORDER BY updated_at DESC",
+            )
+            .map_err(db_err)?;
+        let rows = stmt
+            .query_map(params![source_key], Self::row_from)
+            .map_err(db_err)?;
+        let mut out = Vec::new();
+        for r in rows {
+            out.push(r.map_err(db_err)?);
+        }
+        Ok(out)
+    }
+
+    /// All completed jobs (used for startup replacement-recovery sweep).
+    pub fn completed_jobs(&self) -> Result<Vec<JobRow>> {
+        let conn = self
+            .conn
+            .lock()
+            .map_err(|_| Error::other("ledger lock poisoned"))?;
+        let mut stmt = conn
+            .prepare("SELECT * FROM download_ledger WHERE state='completed' ORDER BY updated_at")
+            .map_err(db_err)?;
+        let rows = stmt.query_map([], Self::row_from).map_err(db_err)?;
+        let mut out = Vec::new();
+        for r in rows {
+            out.push(r.map_err(db_err)?);
+        }
+        Ok(out)
+    }
+
     pub fn set_state(&self, id: i64, state: JobState) -> Result<()> {
         let conn = self
             .conn
@@ -494,6 +532,22 @@ impl Ledger {
     }
 
     /// Mark a job completed after content verification (hash recorded).
+    /// Update the recorded size of a completed job after an
+    /// existing-file tag rewrite (Stage 4C), so the file keeps
+    /// resolving reliably for later metadata edits.
+    pub fn set_total_size(&self, id: i64, total: u64) -> Result<()> {
+        let conn = self
+            .conn
+            .lock()
+            .map_err(|_| Error::other("ledger lock poisoned"))?;
+        conn.execute(
+            "UPDATE download_ledger SET total_size=?1, updated_at=?2 WHERE id=?3",
+            params![total as i64, now_secs(), id],
+        )
+        .map_err(db_err)?;
+        Ok(())
+    }
+
     pub fn mark_completed(&self, id: i64, sha256: Option<&str>, total: Option<u64>) -> Result<()> {
         let conn = self
             .conn
@@ -573,6 +627,39 @@ impl Ledger {
             .optional()
             .map_err(db_err)?;
         Ok(v)
+    }
+
+    /// Full override record including the recorded original value
+    /// (used for conflict detection in Stage 4C).
+    pub fn get_override_record(
+        &self,
+        release_key: &str,
+        track_key: &str,
+        field: &str,
+    ) -> Result<Option<OverrideRow>> {
+        let conn = self
+            .conn
+            .lock()
+            .map_err(|_| Error::other("ledger lock poisoned"))?;
+        let row = conn
+            .query_row(
+                "SELECT release_key, track_key, field, original_value, user_value, updated_at
+                 FROM metadata_overrides WHERE release_key=?1 AND track_key=?2 AND field=?3",
+                params![release_key, track_key, field],
+                |r| {
+                    Ok(OverrideRow {
+                        release_key: r.get(0)?,
+                        track_key: r.get(1)?,
+                        field: r.get(2)?,
+                        original_value: r.get(3)?,
+                        user_value: r.get(4)?,
+                        updated_at: r.get(5)?,
+                    })
+                },
+            )
+            .optional()
+            .map_err(db_err)?;
+        Ok(row)
     }
 
     pub fn delete_override(&self, release_key: &str, track_key: &str, field: &str) -> Result<()> {

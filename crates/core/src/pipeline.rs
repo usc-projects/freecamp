@@ -1695,10 +1695,12 @@ impl Pipeline {
             track: Some(track.number.max(1)),
             year,
             genre: None,
-            comment: track
-                .description
-                .clone()
-                .or_else(|| album.description.clone()),
+            // Comment is an independent audio-tag field (Stage 4C.1 S1):
+            // Bandcamp album/track descriptions are never mapped into it.
+            // `None` leaves any existing comment in the downloaded file
+            // untouched; only an explicit user Comment override (applied
+            // later via apply_overrides) writes or clears it.
+            comment: None,
             custom,
             picture: cover
                 .map(|(b, m)| crate::tags::PictureIntent::AddIfMissing(b, m))
@@ -1920,81 +1922,9 @@ fn existing_artwork_file(base: &Path) -> Option<PathBuf> {
 /// leading track number in the filename, then title containment, then
 /// positional order when counts line up, then first-track fallback.
 /// Map one ledger override (display field name + user value) onto
-/// `TagData`. Returns true when applied. Sentinel values are rejected;
-/// empty values become explicit clears; unknown fields become custom.
+/// `TagData` via the shared core mapper (Stage 4C).
 fn apply_override_field(data: &mut TagData, field: &str, value: &str) -> bool {
-    if value.trim() == crate::tags::MULTIPLE_VALUES_SENTINEL {
-        return false;
-    }
-    let f = field.to_lowercase();
-    if value.is_empty() {
-        data.clear.push(field.to_string());
-        return true;
-    }
-    fn parse_num(v: &str) -> Option<u32> {
-        v.trim().parse().ok()
-    }
-    fn parse_pair(v: &str) -> (Option<u32>, Option<u32>) {
-        match v.split_once('/') {
-            Some((a, b)) => (parse_num(a), parse_num(b)),
-            None => (parse_num(v), None),
-        }
-    }
-    match f.as_str() {
-        "artist" => data.artist = Some(value.to_string()),
-        "album artist" | "albumartist" => data.album_artist = Some(value.to_string()),
-        "album" => data.album = Some(value.to_string()),
-        "title" => data.title = Some(value.to_string()),
-        "subtitle" => data.subtitle = Some(value.to_string()),
-        "date" => data.date = Some(value.to_string()),
-        "subdate" => data.subdate = Some(value.to_string()),
-        "genre" => data.genre = Some(value.to_string()),
-        "composer" => data.composer = Some(value.to_string()),
-        "performer" => data.performer = Some(value.to_string()),
-        "collection" => data.collection = Some(value.to_string()),
-        "label" => data.label = Some(value.to_string()),
-        "catalog" | "catalogue" => data.catalog = Some(value.to_string()),
-        "comment" => data.comment = Some(value.to_string()),
-        "year" => {
-            let digits: String = value.chars().take(4).collect();
-            match digits.parse::<u32>() {
-                Ok(y) => data.year = Some(y),
-                Err(_) => return false,
-            }
-        }
-        "track" | "tracknumber" => {
-            let (n, total) = parse_pair(value);
-            if n.is_none() {
-                return false;
-            }
-            data.track = n;
-            if total.is_some() {
-                data.track_total = total;
-            }
-        }
-        "tracks" | "tracktotal" => match parse_num(value) {
-            Some(n) => data.track_total = Some(n),
-            None => return false,
-        },
-        "disc" | "discnumber" => {
-            let (n, total) = parse_pair(value);
-            if n.is_none() {
-                return false;
-            }
-            data.disc = n;
-            if total.is_some() {
-                data.disc_total = total;
-            }
-        }
-        "discs" | "disctotal" => match parse_num(value) {
-            Some(n) => data.disc_total = Some(n),
-            None => return false,
-        },
-        _ => {
-            data.custom.insert(field.to_string(), value.to_string());
-        }
-    }
-    true
+    crate::tags::apply_field_change(data, field, value)
 }
 
 fn pair_files_to_tracks<'a>(
@@ -2532,5 +2462,56 @@ mod tests {
         );
         assert_eq!(data.disc, None);
         assert_eq!(data.disc_total, None);
+    }
+
+    #[tokio::test]
+    async fn tag_data_comment_never_from_descriptions() {
+        // Neither album nor fetched track descriptions populate Comment
+        // (Stage 4C.1 S1); descriptions stay available on the records.
+        let p = test_pipeline("%artist% - %title%");
+        let album = Album {
+            title: "A".into(),
+            artist: "B".into(),
+            url: "https://x/album/t".into(),
+            description: Some("Album description".into()),
+            tracks: vec![
+                Track {
+                    number: 1,
+                    title: "Fetched".into(),
+                    description: Some("Track notes".into()),
+                    description_state: crate::model::DescriptionState::FetchedHasDescription,
+                    ..Default::default()
+                },
+                Track {
+                    number: 2,
+                    title: "Unfetched".into(),
+                    description: Some("Unfetched text".into()),
+                    ..Default::default()
+                },
+                Track {
+                    number: 3,
+                    title: "Plain".into(),
+                    ..Default::default()
+                },
+            ],
+            ..Default::default()
+        };
+        let fetched = p.tag_data(&album.tracks[0], &album).await;
+        assert_eq!(
+            fetched.comment, None,
+            "fetched track description never becomes Comment"
+        );
+        assert_eq!(
+            album.tracks[0].description.as_deref(),
+            Some("Track notes"),
+            "description itself is retained for the description viewer"
+        );
+        let unfetched = p.tag_data(&album.tracks[1], &album).await;
+        assert_eq!(unfetched.comment, None);
+        let plain = p.tag_data(&album.tracks[2], &album).await;
+        assert_eq!(
+            plain.comment, None,
+            "album description never becomes Comment"
+        );
     }
 }

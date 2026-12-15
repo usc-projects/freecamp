@@ -330,6 +330,86 @@ fn read_primary_tag(tagged: &lofty::TaggedFile) -> Option<&Tag> {
     None
 }
 
+/// Map one field change (display field name -> user value) onto a
+/// `TagData` change set (Stage 4C shared by pipeline download tagging
+/// and GUI existing-file edits). Sentinel values are rejected; empty
+/// values become explicit clears; unknown fields become custom.
+/// Returns true when a change was recorded.
+pub fn apply_field_change(data: &mut TagData, field: &str, value: &str) -> bool {
+    if value.trim() == MULTIPLE_VALUES_SENTINEL {
+        return false;
+    }
+    let f = field.to_lowercase();
+    if value.is_empty() {
+        data.clear.push(field.to_string());
+        return true;
+    }
+    fn parse_num(v: &str) -> Option<u32> {
+        v.trim().parse().ok()
+    }
+    fn parse_pair(v: &str) -> (Option<u32>, Option<u32>) {
+        match v.split_once('/') {
+            Some((a, b)) => (parse_num(a), parse_num(b)),
+            None => (parse_num(v), None),
+        }
+    }
+    match f.as_str() {
+        "artist" => data.artist = Some(value.to_string()),
+        "album artist" | "albumartist" => data.album_artist = Some(value.to_string()),
+        "album" => data.album = Some(value.to_string()),
+        "title" => data.title = Some(value.to_string()),
+        "subtitle" => data.subtitle = Some(value.to_string()),
+        "date" => data.date = Some(value.to_string()),
+        "subdate" => data.subdate = Some(value.to_string()),
+        "genre" => data.genre = Some(value.to_string()),
+        "composer" => data.composer = Some(value.to_string()),
+        "performer" => data.performer = Some(value.to_string()),
+        "collection" => data.collection = Some(value.to_string()),
+        "label" => data.label = Some(value.to_string()),
+        "catalog" | "catalogue" => data.catalog = Some(value.to_string()),
+        "comment" => data.comment = Some(value.to_string()),
+        "year" => {
+            let digits: String = value.chars().take(4).collect();
+            match digits.parse::<u32>() {
+                Ok(y) => data.year = Some(y),
+                Err(_) => return false,
+            }
+        }
+        "track" | "tracknumber" => {
+            let (n, total) = parse_pair(value);
+            if n.is_none() {
+                return false;
+            }
+            data.track = n;
+            if total.is_some() {
+                data.track_total = total;
+            }
+        }
+        "tracks" | "tracktotal" => match parse_num(value) {
+            Some(n) => data.track_total = Some(n),
+            None => return false,
+        },
+        "disc" | "discnumber" => {
+            let (n, total) = parse_pair(value);
+            if n.is_none() {
+                return false;
+            }
+            data.disc = n;
+            if total.is_some() {
+                data.disc_total = total;
+            }
+        }
+        "discs" | "disctotal" => match parse_num(value) {
+            Some(n) => data.disc_total = Some(n),
+            None => return false,
+        },
+        _ => {
+            data.custom.insert(field.to_string(), value.to_string());
+        }
+    }
+    true
+}
+
 /// Apply changes atomically: temp sibling → edit primary tag → verify by
 /// re-reading → fsync → atomic replace. The original stays
 /// byte-identical on any failure before replacement.
@@ -498,7 +578,7 @@ pub fn replacement_marker_path(target: &Path) -> PathBuf {
     parent.join(format!(".{stem}.freecamp-replace.json"))
 }
 
-fn sha256_file(path: &Path) -> Result<String> {
+pub fn sha256_file(path: &Path) -> Result<String> {
     use sha2::{Digest, Sha256};
     use std::io::Read as _;
     let mut f = std::fs::File::open(path).map_err(|e| Error::io(path, e))?;
