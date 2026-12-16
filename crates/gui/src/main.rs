@@ -206,7 +206,7 @@ struct RowRef {
 
 /// Which catalogue is shown in the centre pane. Free List state is
 /// preserved while Collection is viewed (separate fields, untouched here).
-#[derive(Clone, Copy, PartialEq, Eq, Default)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 enum CatalogueView {
     #[default]
     FreeList,
@@ -246,14 +246,14 @@ enum ConfirmAction {
     ClearFreeList,
 }
 
-#[derive(Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum SortCol {
     Date,
     Artist,
     Title,
 }
 
-#[derive(Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum SettingsTab {
     Appearance,
     Downloads,
@@ -328,13 +328,124 @@ enum TriState {
     Checked,
 }
 
+/// One persisted tracklist entry of a collection item (stable data
+/// restored from SQLite; never carries URLs).
+#[derive(Debug, Clone, PartialEq)]
+struct CollectionTrackRow {
+    track_id: u64,
+    number: i64,
+    title: String,
+    artist: String,
+    duration_secs: f64,
+    formats: Vec<String>,
+}
+
+/// Local display ordering for the Collection view. `Bandcamp` keeps
+/// the persisted ledger order (newest fetch epoch, then position).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+enum CollectionSort {
+    #[default]
+    Bandcamp,
+    TitleAsc,
+    TitleDesc,
+    ArtistAsc,
+}
+
 /// A purchased item in the user's collection.
+/// Stable identity: (account, item_id, item_type) — never title.
 struct CollectionRow {
+    account: String,
     item_id: u64,
     item_type: String,
+    tralbum_id: u64,
+    canonical_url: Option<String>,
     title: String,
+    artist: Option<String>,
     download_url: Option<String>,
+    /// Stable tracklist restored from SQLite (may be empty when the
+    /// source never exposed one).
+    tracks: Vec<CollectionTrackRow>,
     selected: bool,
+}
+
+/// Insert or update a collection row by stable identity
+/// (account + item_id + item_type). Updates preserve the existing
+/// row's position and selection; repeated fetch events never duplicate.
+fn upsert_collection_row(rows: &mut Vec<CollectionRow>, row: CollectionRow) {
+    if let Some(existing) = rows.iter_mut().find(|c| {
+        c.account == row.account && c.item_id == row.item_id && c.item_type == row.item_type
+    }) {
+        let selected = existing.selected;
+        *existing = row;
+        existing.selected = selected;
+    } else {
+        rows.push(row);
+    }
+}
+
+/// Indices of `rows` visible under a local filter + sort, computed
+/// over the FULL collection (never just the rendered window).
+/// Filter matches title/artist/item_type case-insensitively;
+/// `Bandcamp` order is the rows' persisted order. Sorting is stable
+/// and deterministic (ties keep persisted order), so the result is
+/// always a permutation of the matching set — no loss, no duplicates.
+fn collection_view_indices(
+    rows: &[CollectionRow],
+    filter: &str,
+    sort: CollectionSort,
+) -> Vec<usize> {
+    let q = filter.trim().to_lowercase();
+    let mut idx: Vec<usize> = rows
+        .iter()
+        .enumerate()
+        .filter(|(_, r)| {
+            q.is_empty()
+                || r.title.to_lowercase().contains(&q)
+                || r.artist
+                    .as_deref()
+                    .map(|a| a.to_lowercase().contains(&q))
+                    .unwrap_or(false)
+                || r.item_type.to_lowercase().contains(&q)
+        })
+        .map(|(i, _)| i)
+        .collect();
+    match sort {
+        CollectionSort::Bandcamp => {}
+        CollectionSort::TitleAsc => {
+            idx.sort_by(|&a, &b| {
+                rows[a]
+                    .title
+                    .to_lowercase()
+                    .cmp(&rows[b].title.to_lowercase())
+                    .then(a.cmp(&b))
+            });
+        }
+        CollectionSort::TitleDesc => {
+            idx.sort_by(|&a, &b| {
+                rows[b]
+                    .title
+                    .to_lowercase()
+                    .cmp(&rows[a].title.to_lowercase())
+                    .then(a.cmp(&b))
+            });
+        }
+        CollectionSort::ArtistAsc => {
+            idx.sort_by(|&a, &b| {
+                let ka = (
+                    rows[a].artist.as_deref().unwrap_or("").to_lowercase(),
+                    rows[a].title.to_lowercase(),
+                    a,
+                );
+                let kb = (
+                    rows[b].artist.as_deref().unwrap_or("").to_lowercase(),
+                    rows[b].title.to_lowercase(),
+                    b,
+                );
+                ka.cmp(&kb)
+            });
+        }
+    }
+    idx
 }
 
 #[derive(Default)]
@@ -397,6 +508,23 @@ struct FreecampApp {
     collapsed_groups: HashSet<String>,
     standalone_tracks: Vec<(TrackRow, String, bool)>,
     collection: Vec<CollectionRow>,
+    collection_filter: String,
+    collection_sort: CollectionSort,
+    /// True when any persisted account's last enumeration did not
+    /// complete (interrupted) — shown instead of presenting partial
+    /// membership as the full library.
+    collection_incomplete: bool,
+    /// Last rendered scroll offsets (persisted in snapshot v2).
+    scroll_free_x: f32,
+    scroll_free_y: f32,
+    scroll_collection_y: f32,
+    /// Scroll offsets restored from snapshot, applied (once) via
+    /// ScrollArea builders when the respective list first renders.
+    pending_scroll_free: Option<(f32, f32)>,
+    pending_scroll_collection: Option<f32>,
+    /// Collection selection restored from snapshot, applied after
+    /// the ledger-based restore in `restore_collection_from_ledger`.
+    pending_collection_selection: Vec<(String, u64, String)>,
     identity_input: String,
     metadata: Vec<MetadataField>,
     metadata_focus_sig: Vec<RowRef>,
@@ -503,6 +631,15 @@ impl FreecampApp {
             collapsed_groups: HashSet::new(),
             standalone_tracks: Vec::new(),
             collection: Vec::new(),
+            collection_filter: String::new(),
+            collection_sort: CollectionSort::default(),
+            collection_incomplete: false,
+            scroll_free_x: 0.0,
+            scroll_free_y: 0.0,
+            scroll_collection_y: 0.0,
+            pending_scroll_free: None,
+            pending_scroll_collection: None,
+            pending_collection_selection: Vec::new(),
             identity_input: freecamp_core::auth::load_identity(&exe_dir).unwrap_or_default(),
             metadata,
             metadata_focus_sig: Vec::new(),
@@ -575,6 +712,9 @@ impl FreecampApp {
             }
         }
         app.restore_snapshot();
+        // Persistent Collection: restore from SQLite at startup.
+        // Local-only (no Bandcamp request, no enumeration).
+        app.restore_collection_from_ledger();
         app
     }
 
@@ -610,17 +750,72 @@ impl FreecampApp {
         }
     }
 
-    fn restore_snapshot(&mut self) {
-        use freecamp_core::session;
-        let Some(snap) = session::load_snapshot(&self.config_path) else {
-            return;
-        };
-        if snap.free_list.is_empty() {
-            return;
+    fn rowref_for_key(&self, sel: &freecamp_core::session::SessionSelection) -> Option<RowRef> {
+        let ai = self.albums.iter().position(|a| a.url == sel.source_url)?;
+        match sel.track_number {
+            None => Some(RowRef {
+                album: ai,
+                track: None,
+            }),
+            Some(n) => {
+                let ti = self.albums[ai]
+                    .tracks
+                    .iter()
+                    .position(|t| t.number == n && !t.is_placeholder)?;
+                Some(RowRef {
+                    album: ai,
+                    track: Some(ti),
+                })
+            }
         }
+    }
+
+    fn focus_key(&self, row: RowRef) -> Option<freecamp_core::session::SessionSelection> {
+        let album = self.albums.get(row.album)?;
+        let track_number = match row.track {
+            None => None,
+            Some(ti) => Some(album.tracks.get(ti)?.number),
+        };
+        Some(freecamp_core::session::SessionSelection {
+            source_url: album.url.clone(),
+            track_number,
+        })
+    }
+
+    fn restore_snapshot(&mut self) {
+        use freecamp_core::session::{load_snapshot_detailed, SnapshotLoad};
+        let snap = match load_snapshot_detailed(&self.config_path) {
+            SnapshotLoad::Loaded(s) => s,
+            SnapshotLoad::Absent => return,
+            SnapshotLoad::Corrupt { preserved } => {
+                self.push_log(
+                    LogLevel::Warn,
+                    format!(
+                        "session snapshot corrupt ({}); starting with an empty Free List",
+                        match &preserved {
+                            Some(p) => format!("original preserved at {}", p.display()),
+                            None => "original left in place".to_string(),
+                        }
+                    ),
+                );
+                return;
+            }
+            SnapshotLoad::Unsupported { version } => {
+                self.push_log(
+                    LogLevel::Warn,
+                    format!(
+                        "session snapshot version {version} is not supported by this build; starting empty"
+                    ),
+                );
+                return;
+            }
+        };
+        let v2 = snap.version >= 2;
         let mut urls = Vec::new();
+        let mut skipped: usize = 0;
         for e in &snap.free_list {
             urls.push(e.source_url.clone());
+            let entry_needs_update = if v2 { e.needs_update } else { true };
             let tracks: Vec<TrackRow> = e
                 .tracks
                 .iter()
@@ -638,7 +833,8 @@ impl FreecampApp {
                     dl_state: RowDlState::Idle,
                     dl_received: 0,
                     dl_total: 0,
-                    is_placeholder: false,
+                    is_placeholder: t.is_placeholder,
+                    needs_update: e.kind == "track" && entry_needs_update,
                     description: None,
                     description_state: freecamp_core::model::DescriptionState::NotFetched,
                     licence_kind: t.licence_kind,
@@ -658,6 +854,8 @@ impl FreecampApp {
                 if let Some(t) = tracks.into_iter().next() {
                     self.standalone_tracks
                         .push((t, e.source_url.clone(), false));
+                } else {
+                    skipped += 1;
                 }
             } else {
                 self.albums.push(AlbumRow {
@@ -671,8 +869,8 @@ impl FreecampApp {
                     source: e.source_url.clone(),
                     tracks,
                     selected: false,
-                    expanded: false,
-                    needs_update: true,
+                    expanded: snap.expanded_albums.contains(&e.source_url),
+                    needs_update: entry_needs_update,
                     dl_state: RowDlState::Idle,
                     dl_received: 0,
                     dl_total: 0,
@@ -689,47 +887,135 @@ impl FreecampApp {
                 });
             }
         }
+        // Selection by stable identity (source URL + track number);
+        // entries that no longer exist are skipped with a diagnostic.
         for sel in &snap.selection {
+            let mut matched = false;
             match sel.track_number {
                 None => {
                     if let Some(a) = self.albums.iter_mut().find(|a| a.url == sel.source_url) {
                         a.selected = true;
                         for t in &mut a.tracks {
-                            t.selected = t.is_available;
+                            t.selected = t.is_available && !t.is_placeholder;
                         }
+                        matched = true;
                     }
                     for st in self.standalone_tracks.iter_mut() {
                         if st.1 == sel.source_url {
                             st.2 = true;
                             st.0.selected = true;
+                            matched = true;
                         }
                     }
                 }
                 Some(n) => {
                     if let Some(a) = self.albums.iter_mut().find(|a| a.url == sel.source_url) {
                         for t in &mut a.tracks {
-                            if t.number == n {
+                            if t.number == n && !t.is_placeholder {
                                 t.selected = true;
+                                matched = true;
                             }
+                        }
+                    }
+                    for st in self.standalone_tracks.iter_mut() {
+                        if st.1 == sel.source_url && st.0.number == n {
+                            st.0.selected = true;
+                            st.2 = true;
+                            matched = true;
                         }
                     }
                 }
             }
+            if !matched {
+                skipped += 1;
+            }
         }
+        // Focus actually restored (by identity), not just rebuilt.
+        let mut focus_skipped: usize = 0;
+        if !snap.focused.is_empty() {
+            let mut rows = Vec::new();
+            for sel in &snap.focused {
+                match self.rowref_for_key(sel) {
+                    Some(r) => rows.push(r),
+                    None => focus_skipped += 1,
+                }
+            }
+            self.focused_rows = rows;
+        }
+        if let Some(anchor) = &snap.focus_anchor {
+            match self.rowref_for_key(anchor) {
+                Some(r) => self.focus_anchor = Some(r),
+                None => focus_skipped += 1,
+            }
+        }
+        // Expansion, view/tab, filters, sorts (v1 defaults are the
+        // same values a fresh app starts with).
+        self.collapsed_groups = snap.collapsed_groups.iter().cloned().collect();
+        self.view = match snap.view.as_str() {
+            "collection" => CatalogueView::Collection,
+            _ => CatalogueView::FreeList,
+        };
+        self.settings_tab = match snap.settings_tab.as_str() {
+            "downloads" => SettingsTab::Downloads,
+            "artwork" => SettingsTab::Artwork,
+            "free" => SettingsTab::Free,
+            "config" => SettingsTab::Config,
+            _ => SettingsTab::Appearance,
+        };
+        self.filter = snap.filter.clone();
+        self.sort_col = match snap.sort_col.as_str() {
+            "artist" => SortCol::Artist,
+            "title" => SortCol::Title,
+            _ => SortCol::Date,
+        };
+        self.sort_asc = snap.sort_asc;
+        self.collection_filter = snap.collection_filter.clone();
+        self.collection_sort = match snap.collection_sort.as_str() {
+            "title-asc" => CollectionSort::TitleAsc,
+            "title-desc" => CollectionSort::TitleDesc,
+            "artist-asc" => CollectionSort::ArtistAsc,
+            _ => CollectionSort::Bandcamp,
+        };
+        // Collection view state only: entries/tracklists come from
+        // SQLite in `restore_collection_from_ledger` (called after
+        // this in `new`); selection is applied there by identity.
+        self.pending_collection_selection = snap
+            .collection_selection
+            .iter()
+            .map(|k| (k.account.clone(), k.item_id, k.item_type.clone()))
+            .collect();
+        self.pending_scroll_free = Some((snap.scroll_free_x.max(0.0), snap.scroll_free_y.max(0.0)));
+        self.pending_scroll_collection = Some(snap.scroll_collection_y.max(0.0));
         self.list_version += 1;
-        self.push_log(
-            LogLevel::Warn,
-            format!(
-                "restored previous session ({} entries, unverified — refreshing)",
-                urls.len()
-            ),
-        );
-        self.worker.send(Command::Fetch { urls });
+        if !urls.is_empty() {
+            self.push_log(
+                LogLevel::Warn,
+                format!(
+                    "restored previous session ({} entries, unverified — refreshing)",
+                    urls.len()
+                ),
+            );
+        }
+        let skipped_total = skipped + focus_skipped;
+        if skipped_total > 0 {
+            self.push_log(
+                LogLevel::Warn,
+                format!("session restore skipped {skipped_total} stale selection/focus entries"),
+            );
+        }
+        if !urls.is_empty() {
+            self.worker.send(Command::Fetch { urls });
+        }
     }
 
     /// Persist the current session representation to the crash snapshot.
+    /// An empty Free List removes any previous snapshot file so a
+    /// later launch can never resurrect an old list. Downloaded-job
+    /// state is NOT recorded here — the ledger owns it independently.
     fn write_snapshot(&mut self) {
-        use freecamp_core::session::{SessionEntry, SessionSelection, SessionTrack};
+        use freecamp_core::session::{
+            CollectionSelectionKey, SessionEntry, SessionSelection, SessionTrack,
+        };
         let mut entries: Vec<SessionEntry> = Vec::new();
         let mut selection: Vec<SessionSelection> = Vec::new();
         for a in &self.albums {
@@ -749,6 +1035,7 @@ impl FreecampApp {
                         is_available: t.is_available,
                         can_stream: t.can_stream,
                         licence_kind: t.licence_kind,
+                        is_placeholder: t.is_placeholder,
                     })
                     .collect(),
                 needs_update: a.needs_update,
@@ -780,8 +1067,10 @@ impl FreecampApp {
                     is_available: t.is_available,
                     can_stream: t.can_stream,
                     licence_kind: t.licence_kind,
+                    is_placeholder: t.is_placeholder,
                 }],
-                needs_update: false,
+                // Persisted stale/unverified marker for standalone tracks.
+                needs_update: t.needs_update,
             });
             if *sel {
                 selection.push(SessionSelection {
@@ -791,9 +1080,65 @@ impl FreecampApp {
             }
         }
         if entries.is_empty() {
+            // No Free List: the old snapshot must not survive to
+            // resurrect a superseded list on the next launch.
+            freecamp_core::session::remove_snapshot(&self.config_path);
             return;
         }
-        let snap = freecamp_core::session::SessionSnapshot::new(entries, selection);
+        let mut snap = freecamp_core::session::SessionSnapshot::new(entries, selection);
+        snap.focused = self
+            .focused_rows
+            .iter()
+            .filter_map(|&r| self.focus_key(r))
+            .collect();
+        snap.focus_anchor = self.focus_anchor.and_then(|r| self.focus_key(r));
+        let mut collapsed: Vec<String> = self.collapsed_groups.iter().cloned().collect();
+        collapsed.sort();
+        snap.collapsed_groups = collapsed;
+        snap.expanded_albums = self
+            .albums
+            .iter()
+            .filter(|a| a.expanded)
+            .map(|a| a.url.clone())
+            .collect();
+        snap.view = match self.view {
+            CatalogueView::FreeList => "free".into(),
+            CatalogueView::Collection => "collection".into(),
+        };
+        snap.settings_tab = match self.settings_tab {
+            SettingsTab::Appearance => "appearance".into(),
+            SettingsTab::Downloads => "downloads".into(),
+            SettingsTab::Artwork => "artwork".into(),
+            SettingsTab::Free => "free".into(),
+            SettingsTab::Config => "config".into(),
+        };
+        snap.filter = self.filter.clone();
+        snap.sort_col = match self.sort_col {
+            SortCol::Date => "date".into(),
+            SortCol::Artist => "artist".into(),
+            SortCol::Title => "title".into(),
+        };
+        snap.sort_asc = self.sort_asc;
+        snap.collection_filter = self.collection_filter.clone();
+        snap.collection_sort = match self.collection_sort {
+            CollectionSort::Bandcamp => "bandcamp".into(),
+            CollectionSort::TitleAsc => "title-asc".into(),
+            CollectionSort::TitleDesc => "title-desc".into(),
+            CollectionSort::ArtistAsc => "artist-asc".into(),
+        };
+        snap.collection_selection = self
+            .collection
+            .iter()
+            .filter(|r| r.selected)
+            .map(|r| CollectionSelectionKey {
+                account: r.account.clone(),
+                item_id: r.item_id,
+                item_type: r.item_type.clone(),
+            })
+            .collect();
+        snap.scroll_free_x = self.scroll_free_x;
+        snap.scroll_free_y = self.scroll_free_y;
+        snap.scroll_collection_y = self.scroll_collection_y;
         if let Err(e) = freecamp_core::session::write_snapshot(&self.config_path, &snap) {
             self.push_log(LogLevel::Warn, format!("session snapshot: {e}"));
         }
@@ -1400,6 +1745,7 @@ impl FreecampApp {
                         dl_received: 0,
                         dl_total: 0,
                         is_placeholder: false,
+                        needs_update: false,
                         description: None,
                         description_state: freecamp_core::model::DescriptionState::NotFetched,
                         licence_kind,
@@ -1418,19 +1764,38 @@ impl FreecampApp {
                     self.standalone_tracks.push((tr, url, false));
                 }
                 Event::CollectionItem {
+                    account,
                     item_id,
                     item_type,
+                    tralbum_id,
+                    canonical_url,
                     title,
+                    artist,
                     download_url,
                 } => {
                     self.push_log(LogLevel::Info, format!("collection: {title} ({item_type})"));
-                    self.collection.push(CollectionRow {
-                        item_id,
-                        item_type,
-                        title,
-                        download_url,
-                        selected: false,
-                    });
+                    upsert_collection_row(
+                        &mut self.collection,
+                        CollectionRow {
+                            account,
+                            item_id,
+                            item_type,
+                            tralbum_id,
+                            canonical_url,
+                            title,
+                            artist,
+                            download_url,
+                            tracks: Vec::new(),
+                            selected: false,
+                        },
+                    );
+                }
+                Event::CollectionFetchDone {
+                    account,
+                    known_total,
+                } => {
+                    self.push_log(LogLevel::Info, format!("collection: {known_total} item(s)"));
+                    self.reload_collection_rows(&account);
                 }
                 Event::Log { level, message } => self.push_log(level, message),
                 Event::Progress { name, fraction } => {
@@ -1611,16 +1976,159 @@ impl FreecampApp {
         });
     }
 
+    /// Rebuild this account's collection rows from the durable
+    /// ledger after a persisted fetch (order = ledger order:
+    /// newest epoch, then position). Selection is preserved by
+    /// stable identity; other accounts' rows are untouched. Rows
+    /// never carry signed download URLs — fresh links are resolved
+    /// at download time via `search_items`.
+    /// Whether any persisted account is mid-enumeration.
+    fn refresh_collection_incomplete(&mut self) {
+        let Some(ledger) = self.ledger.clone() else {
+            self.collection_incomplete = false;
+            return;
+        };
+        let incomplete = ledger
+            .collection_accounts()
+            .map(|accs| {
+                accs.iter().any(
+                    |a| matches!(ledger.read_collection_state(a), Ok(Some(st)) if !st.complete),
+                )
+            })
+            .unwrap_or(false);
+        self.collection_incomplete = incomplete;
+    }
+
+    /// Restore the entire Collection view from SQLite (startup).
+    /// Local-only: performs no network access and starts no
+    /// enumeration; an empty/absent ledger yields an empty view.
+    /// Incomplete enumerations are flagged, never presented as a
+    /// confirmed-complete library.
+    fn restore_collection_from_ledger(&mut self) {
+        let Some(ledger) = self.ledger.clone() else {
+            return;
+        };
+        let Ok(accounts) = ledger.collection_accounts() else {
+            return;
+        };
+        for acc in &accounts {
+            self.reload_collection_rows(acc);
+        }
+        self.refresh_collection_incomplete();
+        if !self.collection.is_empty() {
+            self.push_log(
+                LogLevel::Info,
+                format!(
+                    "collection restored from ledger: {} item(s){}",
+                    self.collection.len(),
+                    if self.collection_incomplete {
+                        " (incomplete enumeration — fetch to finish)"
+                    } else {
+                        ""
+                    }
+                ),
+            );
+        }
+        if !self.pending_collection_selection.is_empty() {
+            let pending = std::mem::take(&mut self.pending_collection_selection);
+            let keys: HashSet<(String, u64, String)> = pending.into_iter().collect();
+            for row in &mut self.collection {
+                if keys.contains(&(row.account.clone(), row.item_id, row.item_type.clone())) {
+                    row.selected = true;
+                }
+            }
+        }
+        self.snapshot_dirty = false;
+    }
+
+    fn collection_indices(&self) -> Vec<usize> {
+        collection_view_indices(
+            &self.collection,
+            &self.collection_filter,
+            self.collection_sort,
+        )
+    }
+
+    fn reload_collection_rows(&mut self, account: &str) {
+        let Some(ledger) = &self.ledger else {
+            return;
+        };
+        let Ok(items) = ledger.read_collection_items(account) else {
+            return;
+        };
+        let selected: HashSet<(u64, String)> = self
+            .collection
+            .iter()
+            .filter(|r| r.selected && r.account == account)
+            .map(|r| (r.item_id, r.item_type.clone()))
+            .collect();
+        self.collection.retain(|r| r.account != account);
+        for it in items {
+            let key = (it.item_id as u64, it.item_type.clone());
+            let tracks = ledger
+                .read_collection_tracks(&it.account, it.item_id, &it.item_type)
+                .unwrap_or_default()
+                .into_iter()
+                .map(|t| CollectionTrackRow {
+                    track_id: t.track_id as u64,
+                    number: t.track_number,
+                    title: t.title,
+                    artist: t.artist,
+                    duration_secs: t.duration_secs,
+                    formats: if t.formats.is_empty() {
+                        Vec::new()
+                    } else {
+                        t.formats.split(',').map(str::to_string).collect()
+                    },
+                })
+                .collect();
+            self.collection.push(CollectionRow {
+                account: it.account.clone(),
+                item_id: it.item_id as u64,
+                item_type: it.item_type.clone(),
+                tralbum_id: it.tralbum_id as u64,
+                canonical_url: if it.canonical_url.is_empty() {
+                    None
+                } else {
+                    Some(it.canonical_url.clone())
+                },
+                title: it.title.clone(),
+                artist: if it.artist.is_empty() {
+                    None
+                } else {
+                    Some(it.artist.clone())
+                },
+                download_url: None,
+                tracks,
+                selected: selected.contains(&key),
+            });
+        }
+        self.collection_incomplete = ledger
+            .collection_accounts()
+            .map(|accs| {
+                accs.iter().any(
+                    |a| matches!(ledger.read_collection_state(a), Ok(Some(st)) if !st.complete),
+                )
+            })
+            .unwrap_or(false);
+        self.snapshot_dirty = true;
+    }
+
     fn start_collection_download(&mut self) {
         let items: Vec<freecamp_core::collection::CollectionItem> = self
             .collection
             .iter()
-            .filter(|c| c.selected && c.download_url.is_some())
+            // Fresh signed links are resolved at download time via
+            // search_items; rows intentionally carry no download_url.
+            .filter(|c| c.selected)
             .map(|c| freecamp_core::collection::CollectionItem {
+                account: c.account.clone(),
                 item_id: c.item_id,
                 item_type: c.item_type.clone(),
-                tralbum_id: c.item_id,
+                tralbum_id: c.tralbum_id,
+                canonical_url: c.canonical_url.clone(),
                 title: c.title.clone(),
+                artist: c.artist.clone(),
                 download_url: c.download_url.clone(),
             })
             .collect();
@@ -1867,6 +2375,7 @@ impl FreecampApp {
             self.focused_rows = vec![row];
             self.focus_anchor = Some(row);
         }
+        self.snapshot_dirty = true;
     }
 
     /// The cover that all selected rows agree on, if any.
@@ -2548,23 +3057,32 @@ impl eframe::App for FreecampApp {
         let acked = self.wait_for_shutdown_ack(std::time::Duration::from_secs(15));
         let stopped = acked && self.worker.wait_finished(std::time::Duration::from_secs(5));
 
-        self.save_config_to_disk();
-
-        if stopped {
-            freecamp_core::session::remove_snapshot(&self.config_path);
-        } else {
-            // Never delete the crash snapshot unless the worker confirmed
-            // a clean stop: the next launch can then restore the session.
-            self.push_log(
-                LogLevel::Error,
-                "worker did not confirm shutdown; session snapshot retained".to_string(),
-            );
-        }
+        // Configuration is saved and the snapshot removed ONLY on a
+        // confirmed stop (see `finish_shutdown`); otherwise both are
+        // retained untouched for the next launch.
+        self.finish_shutdown(stopped);
         self.worker.send(Command::Quit);
     }
 }
 
 impl FreecampApp {
+    /// Final shutdown step, taken ONLY after the worker stop is
+    /// confirmed (ack + thread termination): save configuration,
+    /// then remove the crash snapshot. When unconfirmed, neither
+    /// happens — snapshot, `.part` files and sidecars are retained
+    /// untouched and the failure is recorded as a diagnostic.
+    fn finish_shutdown(&mut self, stopped: bool) {
+        if stopped {
+            self.save_config_to_disk();
+            freecamp_core::session::remove_snapshot(&self.config_path);
+        } else {
+            let msg =
+                "worker did not confirm shutdown; session snapshot retained, config not saved";
+            self.push_log(LogLevel::Error, msg.to_string());
+            eprintln!("Freecamp: {msg}");
+        }
+    }
+
     fn update_window_state(&mut self, ctx: &Context) {
         let viewport = ctx.input(|i| i.viewport().clone());
         // None = unknown: keep the stored value, never infer from geometry.
@@ -3029,6 +3547,7 @@ impl FreecampApp {
                 .clicked()
             {
                 self.view = CatalogueView::FreeList;
+                self.snapshot_dirty = true;
             }
             let coll_label = format!("Collection ({})", self.collection.len());
             if ui
@@ -3036,6 +3555,7 @@ impl FreecampApp {
                 .clicked()
             {
                 self.view = CatalogueView::Collection;
+                self.snapshot_dirty = true;
             }
         });
         ui.add_space(4.0);
@@ -3050,51 +3570,130 @@ impl FreecampApp {
                 .small()
                 .color(ui.visuals().weak_text_color()),
         );
+        if self.collection_incomplete {
+            ui.label(
+                RichText::new(
+                    "Incomplete collection — run Fetch collection to finish enumeration.",
+                )
+                .small()
+                .color(ui.visuals().weak_text_color()),
+            );
+        }
+        // Local filter + sort over the full persisted Collection.
+        let indices = self.collection_indices();
+        ui.horizontal(|ui| {
+            ui.label("Filter:");
+            let filter_resp = ui
+                .add(egui::TextEdit::singleline(&mut self.collection_filter).desired_width(180.0));
+            if filter_resp.changed() {
+                self.snapshot_dirty = true;
+            }
+            ui.label("Sort:");
+            let modes = [
+                (CollectionSort::Bandcamp, "Bandcamp order"),
+                (CollectionSort::TitleAsc, "Title A-Z"),
+                (CollectionSort::TitleDesc, "Title Z-A"),
+                (CollectionSort::ArtistAsc, "Artist A-Z"),
+            ];
+            for (mode, label) in modes {
+                if ui
+                    .selectable_label(self.collection_sort == mode, label)
+                    .clicked()
+                {
+                    self.collection_sort = mode;
+                    self.snapshot_dirty = true;
+                }
+            }
+        });
         ui.add_space(4.0);
         if self.collection.is_empty() {
-            ui.label("No collection items fetched yet. Use the collection fetch in the left pane.");
+            if self.collection_incomplete {
+                ui.label(
+                    "Collection enumeration was interrupted before completion. Use the collection fetch in the left pane to finish it.",
+                );
+            } else {
+                ui.label(
+                    "No collection items fetched yet. Use the collection fetch in the left pane.",
+                );
+            }
+            return;
+        }
+        if indices.is_empty() {
+            ui.label("No collection items match the filter.");
             return;
         }
         // Virtualized like the Free List: selection lives on the complete
         // dataset (self.collection); only the visible window is rendered.
+        // Filtering/sorting/paging are purely local over SQLite data.
         const ROW_H: f32 = 24.0;
-        egui::ScrollArea::vertical()
+        let pending_coll = self.pending_scroll_collection.take();
+        let mut coll_area = egui::ScrollArea::vertical()
             .id_salt("collection_scroll")
             .auto_shrink([false, false])
             .scroll_bar_visibility(ScrollBarVisibility::AlwaysVisible)
-            .drag_to_scroll(false)
-            .show(ui, |ui| {
-                ui.spacing_mut().item_spacing.y = 0.0;
-                let content_top = ui.cursor().min.y;
-                let clip = ui.clip_rect();
-                let offset = (clip.min.y - content_top).max(0.0);
-                let total = self.collection.len();
-                let (start, end) = visible_range_uniform(total, ROW_H, offset, clip.height());
-                let top_h = start as f32 * ROW_H;
-                if top_h > 0.0 {
-                    ui.allocate_space(egui::vec2(1.0, top_h));
-                }
-                for c in &mut self.collection[start..end] {
-                    ui.allocate_ui_with_layout(
-                        egui::vec2(ui.available_width(), ROW_H),
-                        Layout::left_to_right(Align::Center),
-                        |ui| {
-                            ui.spacing_mut().item_spacing.y = 0.0;
-                            ui.checkbox(&mut c.selected, "");
-                            ui.label(&c.title);
+            .drag_to_scroll(false);
+        if let Some(y) = pending_coll {
+            coll_area = coll_area.vertical_scroll_offset(y);
+        }
+        let mut cap_coll_y = self.scroll_collection_y;
+        coll_area.show(ui, |ui| {
+            ui.spacing_mut().item_spacing.y = 0.0;
+            let content_top = ui.cursor().min.y;
+            let clip = ui.clip_rect();
+            let offset = (clip.min.y - content_top).max(0.0);
+            cap_coll_y = offset;
+            let total = indices.len();
+            let (start, end) = visible_range_uniform(total, ROW_H, offset, clip.height());
+            let top_h = start as f32 * ROW_H;
+            if top_h > 0.0 {
+                ui.allocate_space(egui::vec2(1.0, top_h));
+            }
+            for &idx in &indices[start..end] {
+                let c = &mut self.collection[idx];
+                let mut toggled = false;
+                ui.allocate_ui_with_layout(
+                    egui::vec2(ui.available_width(), ROW_H),
+                    Layout::left_to_right(Align::Center),
+                    |ui| {
+                        ui.spacing_mut().item_spacing.y = 0.0;
+                        if ui.checkbox(&mut c.selected, "").changed() {
+                            toggled = true;
+                        }
+                        ui.label(&c.title);
+                        if let Some(artist) = &c.artist {
                             ui.label(
-                                RichText::new(&c.item_type)
+                                RichText::new(artist)
                                     .small()
                                     .color(ui.visuals().weak_text_color()),
                             );
-                        },
-                    );
+                        }
+                        ui.label(
+                            RichText::new(&c.item_type)
+                                .small()
+                                .color(ui.visuals().weak_text_color()),
+                        );
+                        if !c.tracks.is_empty() {
+                            ui.label(
+                                RichText::new(format!("{} tracks", c.tracks.len()))
+                                    .small()
+                                    .color(ui.visuals().weak_text_color()),
+                            );
+                        }
+                    },
+                );
+                if toggled {
+                    self.snapshot_dirty = true;
                 }
-                let bottom_h = (total - end) as f32 * ROW_H;
-                if bottom_h > 0.0 {
-                    ui.allocate_space(egui::vec2(1.0, bottom_h));
-                }
-            });
+            }
+            let bottom_h = (total - end) as f32 * ROW_H;
+            if bottom_h > 0.0 {
+                ui.allocate_space(egui::vec2(1.0, bottom_h));
+            }
+        });
+        if (cap_coll_y - self.scroll_collection_y).abs() > 0.5 {
+            self.scroll_collection_y = cap_coll_y;
+            self.snapshot_dirty = true;
+        }
     }
 
     fn release_list_ui(&mut self, ui: &mut egui::Ui, rect: Rect, accent: Color32) {
@@ -3106,6 +3705,9 @@ impl FreecampApp {
         let columns = self.columns_for(content_w);
         self.ensure_row_cache();
         let mut actions = ReleaseActions::default();
+        let pending_free = self.pending_scroll_free.take();
+        let mut cap_free_x = self.scroll_free_x;
+        let mut cap_free_y = self.scroll_free_y;
         {
             let albums = &self.albums;
             let focused = &self.focused_rows;
@@ -3124,142 +3726,158 @@ impl FreecampApp {
                     .gamma_multiply(if self.dark { 0.38 } else { 0.26 });
             let divider = ui.visuals().weak_text_color().gamma_multiply(0.45);
             let faint = ui.visuals().faint_bg_color;
-            egui::ScrollArea::horizontal()
+            let mut h_area = egui::ScrollArea::horizontal()
                 .id_salt("release_hscroll")
                 .auto_shrink([false, false])
-                .scroll_bar_visibility(ScrollBarVisibility::AlwaysVisible)
-                .show(ui, |ui| {
-                    ui.set_min_width(content_w);
-                    Self::header_ui(ui, columns, &mut self.settings.window);
-                    egui::ScrollArea::vertical()
-                        .id_salt("release_list_scroll")
-                        .auto_shrink([false, false])
-                        .scroll_bar_visibility(ScrollBarVisibility::AlwaysVisible)
-                        .drag_to_scroll(false)
-                        .show(ui, |ui| {
-                            ui.spacing_mut().item_spacing.y = 0.0;
-                            let content_top = ui.cursor().min.y;
-                            let clip = ui.clip_rect();
-                            let offset = (clip.min.y - content_top).max(0.0);
-                            let (start, end) = visible_range_in(row_prefix, offset, clip.height());
-                            let top_h = row_prefix[start];
-                            if top_h > 0.0 {
-                                ui.allocate_space(egui::vec2(1.0, top_h));
+                .scroll_bar_visibility(ScrollBarVisibility::AlwaysVisible);
+            if let Some((px, _)) = pending_free {
+                h_area = h_area.horizontal_scroll_offset(px);
+            }
+            h_area.show(ui, |ui| {
+                cap_free_x = (ui.clip_rect().min.x - ui.cursor().min.x).max(0.0);
+                ui.set_min_width(content_w);
+                Self::header_ui(ui, columns, &mut self.settings.window);
+                let mut v_area = egui::ScrollArea::vertical()
+                    .id_salt("release_list_scroll")
+                    .auto_shrink([false, false])
+                    .scroll_bar_visibility(ScrollBarVisibility::AlwaysVisible)
+                    .drag_to_scroll(false);
+                if let Some((_, py)) = pending_free {
+                    v_area = v_area.vertical_scroll_offset(py);
+                }
+                v_area.show(ui, |ui| {
+                    ui.spacing_mut().item_spacing.y = 0.0;
+                    let content_top = ui.cursor().min.y;
+                    let clip = ui.clip_rect();
+                    let offset = (clip.min.y - content_top).max(0.0);
+                    cap_free_y = offset;
+                    let (start, end) = visible_range_in(row_prefix, offset, clip.height());
+                    let top_h = row_prefix[start];
+                    if top_h > 0.0 {
+                        ui.allocate_space(egui::vec2(1.0, top_h));
+                    }
+                    for flat in &row_cache[start..end] {
+                        match flat {
+                            FlatRow::Gap => {
+                                ui.add_space(3.0);
                             }
-                            for flat in &row_cache[start..end] {
-                                match flat {
-                                    FlatRow::Gap => {
-                                        ui.add_space(3.0);
-                                    }
-                                    FlatRow::Group { domain, count } => {
-                                        let is_collapsed = collapsed.contains(domain);
-                                        let (toggled, remove) = group_header_ui(
-                                            ui,
-                                            domain,
-                                            *count,
-                                            !is_collapsed,
-                                            icons,
-                                            faint,
-                                        );
-                                        if toggled {
-                                            actions.toggle_group = Some(domain.clone());
-                                        }
-                                        if remove {
-                                            actions.remove_group = Some(domain.clone());
-                                        }
-                                    }
-                                    FlatRow::Album { idx } => {
-                                        let i = *idx;
-                                        let row = RowRef {
-                                            album: i,
-                                            track: None,
-                                        };
-                                        let action = album_row_ui(
-                                            ui,
-                                            &albums[i],
-                                            row,
-                                            columns,
-                                            focused.contains(&row),
-                                            downloading,
-                                            paused,
-                                            icons,
-                                            selection_bg,
-                                            divider,
-                                            &status_colors,
-                                            &configured_format,
-                                        );
-                                        if action.clicked_row {
-                                            actions.clicked_row = Some(row);
-                                        }
-                                        if let Some(checked) = action.toggle_album {
-                                            actions.toggle_album = Some((i, checked));
-                                        }
-                                        if action.toggle_expanded {
-                                            actions.toggle_expanded = Some(i);
-                                        }
-                                        if let Some(url) = action.open_url {
-                                            actions.open_url = Some(url);
-                                        }
-                                        if let Some(id) = action.request_art {
-                                            actions.request_art = Some(id);
-                                        }
-                                        if action.remove {
-                                            actions.remove_album = Some(albums[i].url.clone());
-                                        }
-                                    }
-                                    FlatRow::Track {
-                                        album: ai,
-                                        track: ti,
-                                    } => {
-                                        let i = *ai;
-                                        let ti = *ti;
-                                        let row = RowRef {
-                                            album: i,
-                                            track: Some(ti),
-                                        };
-                                        let taction = track_row_ui(
-                                            ui,
-                                            &albums[i],
-                                            ti,
-                                            row,
-                                            columns,
-                                            focused.contains(&row),
-                                            downloading,
-                                            paused,
-                                            icons,
-                                            selection_bg,
-                                            divider,
-                                            &status_colors,
-                                            &configured_format,
-                                        );
-                                        if taction.clicked_row {
-                                            actions.clicked_row = Some(row);
-                                        }
-                                        if let Some(checked) = taction.toggle_track {
-                                            actions.toggle_track = Some((i, ti, checked));
-                                        }
-                                        if let Some(id) = taction.request_art {
-                                            actions.request_art = Some(id);
-                                        }
-                                        if let Some(info) = taction.show_info {
-                                            actions.show_info = Some(info);
-                                        }
-                                        if let Some(url) = taction.open_url {
-                                            actions.open_url = Some(url);
-                                        }
-                                    }
+                            FlatRow::Group { domain, count } => {
+                                let is_collapsed = collapsed.contains(domain);
+                                let (toggled, remove) = group_header_ui(
+                                    ui,
+                                    domain,
+                                    *count,
+                                    !is_collapsed,
+                                    icons,
+                                    faint,
+                                );
+                                if toggled {
+                                    actions.toggle_group = Some(domain.clone());
+                                }
+                                if remove {
+                                    actions.remove_group = Some(domain.clone());
                                 }
                             }
-                            let total_h = row_prefix.last().copied().unwrap_or(0.0);
-                            let bottom_h = total_h - row_prefix[end];
-                            if bottom_h > 0.0 {
-                                ui.allocate_space(egui::vec2(1.0, bottom_h));
+                            FlatRow::Album { idx } => {
+                                let i = *idx;
+                                let row = RowRef {
+                                    album: i,
+                                    track: None,
+                                };
+                                let action = album_row_ui(
+                                    ui,
+                                    &albums[i],
+                                    row,
+                                    columns,
+                                    focused.contains(&row),
+                                    downloading,
+                                    paused,
+                                    icons,
+                                    selection_bg,
+                                    divider,
+                                    &status_colors,
+                                    &configured_format,
+                                );
+                                if action.clicked_row {
+                                    actions.clicked_row = Some(row);
+                                }
+                                if let Some(checked) = action.toggle_album {
+                                    actions.toggle_album = Some((i, checked));
+                                }
+                                if action.toggle_expanded {
+                                    actions.toggle_expanded = Some(i);
+                                }
+                                if let Some(url) = action.open_url {
+                                    actions.open_url = Some(url);
+                                }
+                                if let Some(id) = action.request_art {
+                                    actions.request_art = Some(id);
+                                }
+                                if action.remove {
+                                    actions.remove_album = Some(albums[i].url.clone());
+                                }
                             }
-                        });
+                            FlatRow::Track {
+                                album: ai,
+                                track: ti,
+                            } => {
+                                let i = *ai;
+                                let ti = *ti;
+                                let row = RowRef {
+                                    album: i,
+                                    track: Some(ti),
+                                };
+                                let taction = track_row_ui(
+                                    ui,
+                                    &albums[i],
+                                    ti,
+                                    row,
+                                    columns,
+                                    focused.contains(&row),
+                                    downloading,
+                                    paused,
+                                    icons,
+                                    selection_bg,
+                                    divider,
+                                    &status_colors,
+                                    &configured_format,
+                                );
+                                if taction.clicked_row {
+                                    actions.clicked_row = Some(row);
+                                }
+                                if let Some(checked) = taction.toggle_track {
+                                    actions.toggle_track = Some((i, ti, checked));
+                                }
+                                if let Some(id) = taction.request_art {
+                                    actions.request_art = Some(id);
+                                }
+                                if let Some(info) = taction.show_info {
+                                    actions.show_info = Some(info);
+                                }
+                                if let Some(url) = taction.open_url {
+                                    actions.open_url = Some(url);
+                                }
+                            }
+                        }
+                    }
+                    let total_h = row_prefix.last().copied().unwrap_or(0.0);
+                    let bottom_h = total_h - row_prefix[end];
+                    if bottom_h > 0.0 {
+                        ui.allocate_space(egui::vec2(1.0, bottom_h));
+                    }
                 });
+            });
         }
 
+        if (cap_free_x - self.scroll_free_x).abs() > 0.5
+            || (cap_free_y - self.scroll_free_y).abs() > 0.5
+        {
+            self.scroll_free_x = cap_free_x;
+            self.scroll_free_y = cap_free_y;
+            self.snapshot_dirty = true;
+        }
         if let Some(source) = actions.toggle_group {
+            self.snapshot_dirty = true;
             self.list_version += 1;
             if !self.collapsed_groups.remove(&source) {
                 self.collapsed_groups.insert(source);
@@ -3273,11 +3891,14 @@ impl FreecampApp {
         }
         if let Some((album, checked)) = actions.toggle_album {
             self.set_album_checked(album, checked);
+            self.snapshot_dirty = true;
         }
         if let Some((album, track, checked)) = actions.toggle_track {
             self.set_track_checked(album, track, checked);
+            self.snapshot_dirty = true;
         }
         if let Some(album) = actions.toggle_expanded {
+            self.snapshot_dirty = true;
             self.list_version += 1;
             if let Some(a) = self.albums.get_mut(album) {
                 a.expanded = !a.expanded;
@@ -3364,6 +3985,7 @@ impl FreecampApp {
         ] {
             if ui.selectable_label(self.sort_col == col, text).clicked() {
                 self.sort_col = col;
+                self.snapshot_dirty = true;
             }
         }
         let arrow = if self.sort_asc { "↑" } else { "↓" };
@@ -3377,6 +3999,7 @@ impl FreecampApp {
             .clicked()
         {
             self.sort_asc = !self.sort_asc;
+            self.snapshot_dirty = true;
         }
     }
 
@@ -3387,6 +4010,9 @@ impl FreecampApp {
                 .hint_text(self.translator.t("label.filter"))
                 .desired_width(width),
         );
+        if response.changed() {
+            self.snapshot_dirty = true;
+        }
         text_context_menu(ui, &response, &mut self.filter);
     }
 
@@ -6672,6 +7298,7 @@ mod tests {
                 dl_received: 0,
                 dl_total: 0,
                 is_placeholder: false,
+                needs_update: false,
                 description: None,
                 description_state: freecamp_core::model::DescriptionState::NotFetched,
                 licence_kind: freecamp_core::model::LicenceKind::Unknown,
@@ -6764,6 +7391,7 @@ mod tests {
             dl_received: 0,
             dl_total: 0,
             is_placeholder: false,
+            needs_update: false,
             description: None,
             description_state: freecamp_core::model::DescriptionState::NotFetched,
             licence_kind: freecamp_core::model::LicenceKind::Unknown,
@@ -8658,5 +9286,592 @@ mod tests {
             "File Title",
             "file-tag precedence restored after Revert"
         );
+    }
+    fn collection_row(account: &str, item_id: u64, title: &str) -> CollectionRow {
+        CollectionRow {
+            account: account.into(),
+            item_id,
+            item_type: "album".into(),
+            tralbum_id: item_id * 10,
+            canonical_url: None,
+            title: title.into(),
+            artist: None,
+            download_url: None,
+            tracks: Vec::new(),
+            selected: false,
+        }
+    }
+
+    #[test]
+    fn collection_upsert_dedupes_by_stable_identity() {
+        let mut rows: Vec<CollectionRow> = Vec::new();
+        upsert_collection_row(&mut rows, collection_row("alice", 1, "First"));
+        upsert_collection_row(&mut rows, collection_row("alice", 2, "Second"));
+        rows[0].selected = true;
+        // Repeated fetch event for the same identity: updated in place,
+        // position and selection preserved, no duplicate row.
+        upsert_collection_row(&mut rows, collection_row("alice", 1, "First (relisted)"));
+        assert_eq!(rows.len(), 2);
+        assert_eq!(rows[0].title, "First (relisted)");
+        assert!(rows[0].selected, "selection preserved on update");
+        assert_eq!(rows[1].title, "Second");
+        // Identical titles with different ids stay distinct.
+        upsert_collection_row(&mut rows, collection_row("alice", 3, "Second"));
+        assert_eq!(rows.len(), 3);
+        // Same item id under a different account stays distinct.
+        upsert_collection_row(&mut rows, collection_row("bob", 1, "First"));
+        assert_eq!(rows.len(), 4);
+        assert_eq!(rows[3].account, "bob");
+        assert_eq!(rows[0].account, "alice");
+    }
+
+    #[test]
+    fn collection_view_filter_searches_full_set_not_window() {
+        let mut rows: Vec<CollectionRow> = (0..40)
+            .map(|i| collection_row("a", 1000 + i, &format!("Title {i}")))
+            .collect();
+        rows[35].title = "Needle Live".into();
+        // The match sits far beyond any first rendered window; the
+        // local filter must still find it (full-set search).
+        assert_eq!(
+            collection_view_indices(&rows, "needle", CollectionSort::Bandcamp),
+            vec![35]
+        );
+        // Artist matches count too, case-insensitively.
+        rows[3].artist = Some("Needle Band".into());
+        assert_eq!(
+            collection_view_indices(&rows, "NEEDLE", CollectionSort::Bandcamp),
+            vec![3, 35]
+        );
+        // Empty filter result: empty index list (UI shows its label).
+        assert!(
+            collection_view_indices(&rows, "zzzz-no-match", CollectionSort::Bandcamp).is_empty()
+        );
+        // Local paging window over the full filtered set is pure:
+        // scrolling to the match's row lands it in the window range.
+        let all = collection_view_indices(&rows, "", CollectionSort::Bandcamp);
+        assert_eq!(all.len(), 40);
+        let (start, end) = visible_range_uniform(all.len(), 24.0, 35.0 * 24.0, 240.0);
+        assert!(
+            start <= 35 && 35 < end,
+            "row 35 inside window {start}..{end}"
+        );
+        assert_eq!(all[35], 35);
+    }
+
+    #[test]
+    fn collection_view_sort_is_permutation_and_bandcamp_is_default_order() {
+        let mut rows = vec![
+            collection_row("a", 1, "Gamma"),
+            collection_row("a", 2, "Alpha"),
+            collection_row("a", 3, "Beta"),
+        ];
+        rows[0].artist = Some("Zed".into());
+        rows[1].artist = Some("Amy".into());
+        // No user sort: persisted Bandcamp order preserved exactly.
+        assert_eq!(
+            collection_view_indices(&rows, "", CollectionSort::Bandcamp),
+            vec![0, 1, 2]
+        );
+        assert_eq!(
+            collection_view_indices(&rows, "", CollectionSort::TitleAsc),
+            vec![1, 2, 0]
+        );
+        assert_eq!(
+            collection_view_indices(&rows, "", CollectionSort::TitleDesc),
+            vec![0, 2, 1]
+        );
+        // Missing artist sorts as empty (first), then title, then index.
+        assert_eq!(
+            collection_view_indices(&rows, "", CollectionSort::ArtistAsc),
+            vec![2, 1, 0]
+        );
+        // Every ordering is a permutation: nothing lost, nothing duplicated.
+        for sort in [
+            CollectionSort::Bandcamp,
+            CollectionSort::TitleAsc,
+            CollectionSort::TitleDesc,
+            CollectionSort::ArtistAsc,
+        ] {
+            let idx = collection_view_indices(&rows, "", sort);
+            let set: HashSet<usize> = idx.iter().copied().collect();
+            assert_eq!(idx.len(), 3, "{sort:?}");
+            assert_eq!(set, HashSet::from([0, 1, 2]), "{sort:?}");
+        }
+    }
+
+    fn seed_collection_account(
+        ledger: &std::sync::Arc<freecamp_core::ledger::Ledger>,
+        account: &str,
+        items: &[(u64, &str, &str)],
+        complete: bool,
+    ) {
+        use freecamp_core::ledger::{CollectionRef, CollectionTrackRef};
+        let epoch = ledger.begin_collection_fetch(account).unwrap();
+        let refs: Vec<CollectionRef> = items
+            .iter()
+            .enumerate()
+            .map(|(i, (id, title, artist))| CollectionRef {
+                account: account.into(),
+                item_id: *id as i64,
+                item_type: "album".into(),
+                tralbum_id: *id as i64,
+                canonical_url: format!("https://x.bandcamp.com/album/rel-{id}"),
+                sort_index: i as i64,
+                title: (*title).into(),
+                artist: (*artist).into(),
+                download_exposed: true,
+                last_seen_epoch: epoch,
+            })
+            .collect();
+        ledger
+            .upsert_collection_batch(account, epoch, &refs)
+            .unwrap();
+        if let Some((id, _, _)) = items.first() {
+            ledger
+                .replace_collection_tracks(
+                    account,
+                    *id as i64,
+                    "album",
+                    &[CollectionTrackRef {
+                        track_id: (*id * 10 + 1) as i64,
+                        track_number: 1,
+                        title: "Restored Song".into(),
+                        artist: "Restored Band".into(),
+                        duration_secs: 61.0,
+                        formats: "mp3-128".into(),
+                        sort_index: 0,
+                    }],
+                )
+                .unwrap();
+        }
+        if complete {
+            ledger.complete_collection_fetch(account, epoch).unwrap();
+        }
+    }
+
+    #[test]
+    fn collection_restores_from_sqlite_in_new_app_instance() {
+        // Seed the shared test ledger, then build a NEW app instance:
+        // startup restore is local-only (no worker command, no
+        // network, no CollectionFetchDone event involved).
+        let app = test_app();
+        let ledger = app.ledger.clone().expect("ledger open");
+        let acct = "restore-5b4-acct";
+        seed_collection_account(
+            &ledger,
+            acct,
+            &[(920000001, "Restored Album", "Restored Band")],
+            true,
+        );
+        drop(ledger);
+        let app2 = test_app();
+        let row = app2
+            .collection
+            .iter()
+            .find(|r| r.account == acct && r.item_id == 920000001)
+            .expect("row restored at startup from SQLite");
+        assert_eq!(row.title, "Restored Album");
+        assert_eq!(row.artist.as_deref(), Some("Restored Band"));
+        assert_eq!(row.tracks.len(), 1, "tracklist restored after restart");
+        assert_eq!(row.tracks[0].title, "Restored Song");
+        assert_eq!(row.tracks[0].number, 1);
+        assert_eq!(row.tracks[0].duration_secs, 61.0);
+        assert_eq!(row.tracks[0].formats, vec!["mp3-128".to_string()]);
+        assert!(
+            row.download_url.is_none(),
+            "library restores without any signed URL"
+        );
+    }
+
+    #[test]
+    fn collection_reload_preserves_selection_by_identity_not_title() {
+        let mut app = test_app();
+        let ledger = app.ledger.clone().expect("ledger open");
+        let acct = "sel-5b4-acct";
+        seed_collection_account(
+            &ledger,
+            acct,
+            &[
+                (920000101, "Same Title", "Band A"),
+                (920000102, "Same Title", "Band B"),
+            ],
+            true,
+        );
+        drop(ledger);
+        // Pre-existing GUI rows (same titles): only 102 selected.
+        let mut r1 = collection_row(acct, 920000101, "Same Title");
+        r1.artist = Some("Band A".into());
+        let mut r2 = collection_row(acct, 920000102, "Same Title");
+        r2.artist = Some("Band B".into());
+        r2.selected = true;
+        app.collection = vec![r1, r2];
+        // Ledger update renames 101; reload must keep selection on
+        // 102 (identity), refresh 101's data, and not duplicate.
+        let ledger = app.ledger.clone().expect("ledger open");
+        seed_collection_account(
+            &ledger,
+            acct,
+            &[
+                (920000101, "Same Title (Updated)", "Band A"),
+                (920000102, "Same Title", "Band B"),
+            ],
+            true,
+        );
+        drop(ledger);
+        app.reload_collection_rows(acct);
+        let rows: Vec<&CollectionRow> = app
+            .collection
+            .iter()
+            .filter(|r| r.account == acct)
+            .collect();
+        assert_eq!(rows.len(), 2, "no duplicates after reload");
+        let updated = rows.iter().find(|r| r.item_id == 920000101).unwrap();
+        assert_eq!(updated.title, "Same Title (Updated)");
+        assert!(!updated.selected, "selection not moved by title match");
+        let kept = rows.iter().find(|r| r.item_id == 920000102).unwrap();
+        assert!(kept.selected, "selection preserved by stable identity");
+    }
+
+    #[test]
+    fn collection_incomplete_state_surfaces_and_empty_account_is_clean() {
+        let mut app = test_app();
+        let ledger = app.ledger.clone().expect("ledger open");
+        let acct = "incomplete-5b4-acct";
+        seed_collection_account(
+            &ledger,
+            acct,
+            &[(920000201, "Partial Album", "Band P")],
+            false,
+        );
+        drop(ledger);
+        app.restore_collection_from_ledger();
+        assert!(
+            app.collection_incomplete,
+            "interrupted enumeration flagged, not presented as complete library"
+        );
+        assert!(app
+            .collection
+            .iter()
+            .any(|r| r.account == acct && r.item_id == 920000201));
+        // Never-seen account: reload is a clean no-op.
+        app.reload_collection_rows("never-seen-5b4");
+        assert_eq!(
+            app.collection
+                .iter()
+                .filter(|r| r.account == "never-seen-5b4")
+                .count(),
+            0
+        );
+    }
+
+    // ---- Stage 5B.5: session snapshot v2 ----
+
+    fn snap_temp_dir() -> (tempfile::TempDir, PathBuf) {
+        let dir = tempfile::tempdir().unwrap();
+        let cfg = dir.path().join("config.json");
+        (dir, cfg)
+    }
+
+    #[test]
+    fn snapshot_v2_roundtrip_placeholders_selection_focus_expansion() {
+        let (_dir, cfg) = snap_temp_dir();
+        let mut app = test_app();
+        app.config_path = cfg.clone();
+        let ai = seed_album(
+            &mut app,
+            "https://a.example.com/album/snap1",
+            &["One", "Two", "Three"],
+        );
+        app.albums[ai].tracks[1].is_placeholder = true;
+        app.albums[ai].expanded = true;
+        app.collapsed_groups.insert("a.example.com".into());
+        app.albums[ai].selected = true;
+        app.albums[ai].tracks[2].selected = true;
+        app.focused_rows = vec![RowRef {
+            album: ai,
+            track: Some(2),
+        }];
+        app.focus_anchor = Some(RowRef {
+            album: ai,
+            track: Some(2),
+        });
+        let mut solo = test_track(1, "Solo");
+        solo.needs_update = true;
+        solo.selected = true;
+        app.standalone_tracks
+            .push((solo, "https://a.example.com/track/solo".into(), true));
+        app.write_snapshot();
+        assert!(freecamp_core::session::snapshot_path(&cfg).exists());
+
+        // New instance over the same snapshot (simulated crash:
+        // no on_exit/shutdown was performed on the first app).
+        let mut app2 = test_app();
+        app2.config_path = cfg.clone();
+        app2.restore_snapshot();
+        assert_eq!(app2.albums.len(), 1);
+        let restored = &app2.albums[0];
+        assert!(restored.tracks[1].is_placeholder, "placeholder restored");
+        assert!(restored.expanded, "album expansion restored");
+        assert!(
+            app2.collapsed_groups.contains("a.example.com"),
+            "group collapse restored"
+        );
+        assert!(restored.selected, "album selection by URL restored");
+        assert!(
+            restored.tracks[2].selected,
+            "track selection by number restored"
+        );
+        assert_eq!(
+            app2.focused_rows,
+            vec![RowRef {
+                album: 0,
+                track: Some(2)
+            }],
+            "focused_rows actually restored by identity"
+        );
+        assert_eq!(
+            app2.focus_anchor,
+            Some(RowRef {
+                album: 0,
+                track: Some(2)
+            })
+        );
+        assert_eq!(app2.standalone_tracks.len(), 1);
+        let (st, _url, st_sel) = &app2.standalone_tracks[0];
+        assert!(st.needs_update, "standalone stale marker preserved");
+        assert!(st.selected && *st_sel, "standalone selection preserved");
+    }
+
+    #[test]
+    fn snapshot_v2_restores_view_tab_filter_sort_and_scroll() {
+        let (_dir, cfg) = snap_temp_dir();
+        let mut app = test_app();
+        app.config_path = cfg.clone();
+        seed_album(&mut app, "https://a.example.com/album/snap2", &["One"]);
+        app.view = CatalogueView::Collection;
+        app.settings_tab = SettingsTab::Downloads;
+        app.filter = "rock".into();
+        app.sort_col = SortCol::Title;
+        app.sort_asc = true;
+        app.collection_filter = "jazz".into();
+        app.collection_sort = CollectionSort::ArtistAsc;
+        app.scroll_free_x = 120.0;
+        app.scroll_free_y = 340.0;
+        app.scroll_collection_y = 56.0;
+        app.write_snapshot();
+
+        let mut app2 = test_app();
+        app2.config_path = cfg.clone();
+        app2.restore_snapshot();
+        assert_eq!(app2.view, CatalogueView::Collection);
+        assert_eq!(app2.settings_tab, SettingsTab::Downloads);
+        assert_eq!(app2.filter, "rock");
+        assert_eq!(app2.sort_col, SortCol::Title);
+        assert!(app2.sort_asc);
+        assert_eq!(app2.collection_filter, "jazz");
+        assert_eq!(app2.collection_sort, CollectionSort::ArtistAsc);
+        assert_eq!(app2.pending_scroll_free, Some((120.0, 340.0)));
+        assert_eq!(app2.pending_scroll_collection, Some(56.0));
+    }
+
+    #[test]
+    fn empty_free_list_removes_stale_snapshot() {
+        let (_dir, cfg) = snap_temp_dir();
+        let mut app = test_app();
+        app.config_path = cfg.clone();
+        seed_album(&mut app, "https://a.example.com/album/snap3", &["One"]);
+        app.write_snapshot();
+        let snap_path = freecamp_core::session::snapshot_path(&cfg);
+        assert!(snap_path.exists());
+        app.albums.clear();
+        app.standalone_tracks.clear();
+        app.write_snapshot();
+        assert!(
+            !snap_path.exists(),
+            "empty Free List deletes the old snapshot"
+        );
+        let mut app2 = test_app();
+        app2.config_path = cfg.clone();
+        app2.restore_snapshot();
+        assert!(app2.albums.is_empty() && app2.standalone_tracks.is_empty());
+    }
+
+    #[test]
+    fn snapshot_file_contains_no_signed_url_parameters() {
+        let (_dir, cfg) = snap_temp_dir();
+        let mut app = test_app();
+        app.config_path = cfg.clone();
+        seed_album(&mut app, "https://a.example.com/album/snap4", &["One"]);
+        app.write_snapshot();
+        let text = std::fs::read_to_string(freecamp_core::session::snapshot_path(&cfg)).unwrap();
+        for needle in [
+            "sig=",
+            "payment_id",
+            "fsig",
+            "bcbits",
+            "redownload",
+            "token=",
+        ] {
+            assert!(!text.contains(needle), "snapshot must not contain {needle}");
+        }
+    }
+
+    #[test]
+    fn corrupt_snapshot_preserved_and_app_starts_empty() {
+        let (_dir, cfg) = snap_temp_dir();
+        let mut app = test_app();
+        app.config_path = cfg.clone();
+        let snap_path = freecamp_core::session::snapshot_path(&cfg);
+        std::fs::write(&snap_path, "garbage {{{").unwrap();
+        app.restore_snapshot();
+        assert!(
+            app.albums.is_empty(),
+            "corrupt snapshot: no crash, empty start"
+        );
+        assert!(!snap_path.exists(), "corrupt file moved aside");
+        let preserved: Vec<_> = std::fs::read_dir(cfg.parent().unwrap())
+            .unwrap()
+            .filter_map(|e| e.ok())
+            .map(|e| e.file_name().to_string_lossy().to_string())
+            .filter(|n| n.contains("broken"))
+            .collect();
+        assert_eq!(
+            preserved.len(),
+            1,
+            "diagnostic copy preserved: {preserved:?}"
+        );
+    }
+
+    #[test]
+    fn v1_snapshot_file_restores_safely() {
+        let (_dir, cfg) = snap_temp_dir();
+        let mut app = test_app();
+        app.config_path = cfg.clone();
+        let v1 = r#"{"version":1,"saved_at":123,"free_list":[{"source_url":"https://a.example.com/album/old1","kind":"album","id":7,"title":"Old","artist":"Old Artist","tracks":[{"number":1,"title":"One","duration_secs":10.0,"is_available":true}],"needs_update":false}],"selection":[{"source_url":"https://a.example.com/album/old1","track_number":null}],"queue_job_ids":[]}"#;
+        std::fs::write(freecamp_core::session::snapshot_path(&cfg), v1).unwrap();
+        app.restore_snapshot();
+        assert_eq!(app.albums.len(), 1);
+        assert_eq!(app.albums[0].title, "Old");
+        assert!(
+            !app.albums[0].tracks[0].is_placeholder,
+            "v1 placeholder defaults false"
+        );
+        assert!(
+            app.albums[0].needs_update,
+            "v1 albums restore as unverified (legacy behaviour)"
+        );
+        assert!(app.albums[0].selected);
+    }
+
+    #[test]
+    fn shutdown_protocol_order_unconfirmed_then_confirmed_then_on_exit() {
+        // One sequential scenario (the config target is the shared
+        // exe-dir profile path, so mtime assertions must not race
+        // parallel shutdown tests — there are none besides this one).
+        let (dir, cfg) = snap_temp_dir();
+        let mut app = test_app();
+        app.config_path = cfg.clone();
+        seed_album(&mut app, "https://a.example.com/album/snap5", &["One"]);
+        app.write_snapshot();
+        let snap_path = freecamp_core::session::snapshot_path(&cfg);
+        assert!(snap_path.exists());
+        let part = dir.path().join("one.flac.part");
+        let side = dir.path().join("one.flac.part.json");
+        std::fs::write(&part, b"partial").unwrap();
+        std::fs::write(&side, b"{}").unwrap();
+        let target = freecamp_core::config::config_path(app.settings.location, &exe_dir());
+        // Distinct settings content: `config::save` skips rewriting
+        // identical content, so the save must be observable via this
+        // marker appearing in the target file only after confirmation.
+        app.settings.download_path = "shutdown-marker-5b5".into();
+        let target_before = std::fs::read_to_string(&target).ok();
+
+        // Unconfirmed stop: snapshot/.part/sidecar retained, config
+        // target untouched (not saved before a confirmed stop).
+        app.finish_shutdown(false);
+        assert!(
+            snap_path.exists(),
+            "snapshot retained on unconfirmed shutdown"
+        );
+        assert!(part.exists() && side.exists(), ".part/sidecar retained");
+        match &target_before {
+            Some(before) => assert_eq!(
+                std::fs::read_to_string(&target).ok().as_deref(),
+                Some(before.as_str()),
+                "config NOT saved before confirmed stop"
+            ),
+            None => assert!(!target.exists(), "config NOT created before confirmed stop"),
+        }
+
+        // Confirmed stop: config saved first, then snapshot removed.
+        app.finish_shutdown(true);
+        assert!(
+            !snap_path.exists(),
+            "snapshot removed only after confirmed stop"
+        );
+        let saved = std::fs::read_to_string(&target).expect("config target written");
+        assert!(
+            saved.contains("shutdown-marker-5b5"),
+            "config saved on confirmed stop"
+        );
+
+        // Full on_exit protocol with the real worker (ack + thread
+        // stop): snapshot removed, next launch starts empty.
+        app.write_snapshot();
+        assert!(snap_path.exists());
+        eframe::App::on_exit(&mut app, None);
+        assert!(!snap_path.exists(), "normal exit removes snapshot");
+        let mut app2 = test_app();
+        app2.config_path = cfg.clone();
+        app2.restore_snapshot();
+        assert!(
+            app2.albums.is_empty(),
+            "next launch starts with empty Free List"
+        );
+    }
+
+    #[test]
+    fn ledger_jobs_and_part_files_survive_free_list_lifecycle() {
+        use freecamp_core::ledger::{JobSeed, JobState};
+        let (dir, cfg) = snap_temp_dir();
+        let mut app = test_app();
+        app.config_path = cfg.clone();
+        seed_album(&mut app, "https://a.example.com/album/snap8", &["One"]);
+        app.write_snapshot();
+        let ledger = app.ledger.clone().expect("ledger open");
+        let dest = dir.path().join("one.flac");
+        let part = freecamp_core::download::part_path(&dest);
+        std::fs::write(&part, b"partial-bytes").unwrap();
+        let job_id = ledger
+            .upsert_job(&JobSeed {
+                kind: "track".into(),
+                source_key: "https://a.example.com/track/one".into(),
+                source_url: "https://a.example.com/track/one".into(),
+                format_label: "FLAC".into(),
+                dest_final: dest.clone(),
+                dest_part: part.clone(),
+                etag: None,
+                last_modified: None,
+                total_size: Some(10),
+                state: JobState::Paused,
+            })
+            .unwrap();
+        // Free List emptied (snapshot removed): ledger job and the
+        // .part file are independent of the Free List lifecycle.
+        app.albums.clear();
+        app.write_snapshot();
+        assert!(!freecamp_core::session::snapshot_path(&cfg).exists());
+        let row = ledger
+            .find_job(
+                "https://a.example.com/track/one",
+                "FLAC",
+                std::path::Path::new(&dest),
+            )
+            .unwrap()
+            .expect("job still in ledger");
+        assert_eq!(row.id, job_id);
+        assert_eq!(row.state, JobState::Paused);
+        assert_eq!(std::fs::read(&part).unwrap(), b"partial-bytes");
     }
 }

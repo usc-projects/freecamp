@@ -131,13 +131,42 @@ pub struct OverrideRow {
 }
 
 /// One persisted collection membership reference (not metadata).
-#[derive(Debug, Clone)]
+/// Signed download URLs are never stored here (see `download_exposed`).
+#[derive(Debug, Clone, Default)]
 pub struct CollectionRef {
     pub account: String,
     pub item_id: i64,
     pub item_type: String,
     pub tralbum_id: i64,
     pub canonical_url: String,
+    pub sort_index: i64,
+    /// Display title as last seen on Bandcamp ('' = never recorded).
+    pub title: String,
+    /// Artist/band name as exposed by the source ('' = never recorded).
+    pub artist: String,
+    /// The owner download link was exposed at last sighting. The signed
+    /// URL itself is transient runtime data and is never persisted.
+    pub download_exposed: bool,
+    /// Fetch epoch at which the item was last seen (ordering key:
+    /// last_seen_epoch DESC, then sort_index).
+    pub last_seen_epoch: i64,
+}
+
+/// One stable tracklist entry of a collection item (Stage 5B.4
+/// persistent tracklist). Contains NO URLs: stream/redownload links
+/// from API responses are discarded at parse time and never stored.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct CollectionTrackRef {
+    pub track_id: i64,
+    /// Track number within the release (0 = not exposed).
+    pub track_number: i64,
+    pub title: String,
+    pub artist: String,
+    /// Duration in seconds (0.0 = not exposed).
+    pub duration_secs: f64,
+    /// Available format keys joined with ',' (e.g. "mp3-128,mp3-flac").
+    pub formats: String,
+    /// Position within the item's tracklist.
     pub sort_index: i64,
 }
 
@@ -148,11 +177,18 @@ pub struct CollectionStateRow {
     pub complete: bool,
     pub last_fetch_at: i64,
     pub known_total: i64,
+    /// Monotonic fetch counter; incremented by every begin.
+    pub fetch_epoch: i64,
+    /// When the current/last fetch began (0 = never begun).
+    pub fetch_started_at: i64,
 }
 
 /// The durable ledger database (one SQLite file, WAL mode).
 pub struct Ledger {
     conn: Mutex<Connection>,
+    /// Database file path (`None` for in-memory test ledgers); used to
+    /// place the one-time pre-migration backup beside the database.
+    path: Option<PathBuf>,
 }
 
 impl std::fmt::Debug for Ledger {
@@ -160,6 +196,11 @@ impl std::fmt::Debug for Ledger {
         f.debug_struct("Ledger").finish_non_exhaustive()
     }
 }
+
+/// Highest ledger schema version this binary can open. Migrations
+/// write exactly this version (v1 -> v2 -> v3); anything higher is a
+/// database created by a newer binary and must be rejected untouched.
+const SUPPORTED_SCHEMA_VERSION: i64 = 3;
 
 const SCHEMA_V1: &str = "
 CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value TEXT NOT NULL);
@@ -217,6 +258,200 @@ CREATE TABLE IF NOT EXISTS confirm_choices (
 INSERT OR IGNORE INTO meta(key, value) VALUES ('schema_version', '1');
 ";
 
+/// Path of a one-time pre-migration recovery backup for a database
+/// file (`<db>.pre-<label>.bak`, e.g. `pre-v2`, `pre-v3`).
+fn pre_backup_path(db_path: &Path, label: &str) -> PathBuf {
+    PathBuf::from(format!("{}.pre-{label}.bak", db_path.display()))
+}
+
+/// Path of the one-time pre-v2 recovery backup for a database file.
+#[cfg(test)]
+fn pre_v2_backup_path(db_path: &Path) -> PathBuf {
+    pre_backup_path(db_path, "v2")
+}
+
+/// Path of the one-time pre-v3 recovery backup for a database file.
+#[cfg(test)]
+fn pre_v3_backup_path(db_path: &Path) -> PathBuf {
+    pre_backup_path(db_path, "v3")
+}
+
+/// Verify a backup file can be opened read-only, passes integrity_check,
+/// and actually contains tables.
+fn verify_backup(path: &Path) -> Result<()> {
+    let conn = Connection::open_with_flags(path, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)
+        .map_err(db_err)?;
+    let status: String = conn
+        .query_row("PRAGMA integrity_check", [], |r| r.get(0))
+        .map_err(db_err)?;
+    if status != "ok" {
+        return Err(Error::other(format!(
+            "backup integrity_check failed for {}: {status}",
+            path.display()
+        )));
+    }
+    let tables: i64 = conn
+        .query_row(
+            "SELECT COUNT(*) FROM sqlite_master WHERE type='table'",
+            [],
+            |r| r.get(0),
+        )
+        .map_err(db_err)?;
+    if tables == 0 {
+        return Err(Error::other(format!(
+            "backup {} contains no tables",
+            path.display()
+        )));
+    }
+    Ok(())
+}
+
+/// Create the one-time pre-migration backup of `db_path` (created only
+/// once; an existing recovery copy is verified, never overwritten) using
+/// the SQLite Online Backup API, which produces a consistent snapshot
+/// even with uncheckpointed WAL content. The caller must hold the
+/// profile lock (migration runs under it). Returns Err — aborting the
+/// migration — when no consistent backup can be established.
+fn backup_before_migration(conn: &Connection, db_path: &Path) -> Result<()> {
+    backup_before_migration_label(conn, db_path, "v2")
+}
+
+/// Labelled variant of [`backup_before_migration`] for later
+/// migration steps (each step backs up under its own one-time name).
+fn backup_before_migration_label(conn: &Connection, db_path: &Path, label: &str) -> Result<()> {
+    let backup_path = pre_backup_path(db_path, label);
+    if backup_path.exists() {
+        verify_backup(&backup_path)?;
+        return Ok(());
+    }
+    // Back up to a partial sibling, verify, then rename into place so a
+    // crash mid-backup never leaves a truncated ".bak" that a later run
+    // would mistake for the recovery copy. The partial name is unique
+    // per process/thread so concurrent first-opens (e.g. parallel
+    // tests sharing one database file) cannot corrupt each other's
+    // in-flight backup.
+    static PARTIAL_SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    let seq = PARTIAL_SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    let partial = PathBuf::from(format!(
+        "{}.partial-{}-{seq}",
+        backup_path.display(),
+        std::process::id()
+    ));
+    let _ = std::fs::remove_file(&partial);
+    {
+        let mut dest = Connection::open(&partial).map_err(db_err)?;
+        let backup = rusqlite::backup::Backup::new(conn, &mut dest).map_err(db_err)?;
+        backup
+            .run_to_completion(100, std::time::Duration::from_millis(1), None)
+            .map_err(db_err)?;
+    }
+    if let Err(e) = verify_backup(&partial) {
+        let _ = std::fs::remove_file(&partial);
+        return Err(e);
+    }
+    if backup_path.exists() {
+        // A concurrent opener finished first; keep theirs.
+        let _ = std::fs::remove_file(&partial);
+        return verify_backup(&backup_path);
+    }
+    std::fs::rename(&partial, &backup_path).map_err(|e| Error::io(&backup_path, e))?;
+    verify_backup(&backup_path)
+}
+
+/// Whether `column` exists on `table` (internal constant identifiers only).
+fn column_exists(conn: &Connection, table: &str, column: &str) -> Result<bool> {
+    let n: i64 = conn
+        .query_row(
+            "SELECT COUNT(*) FROM pragma_table_info(?1) WHERE name=?2",
+            params![table, column],
+            |r| r.get(0),
+        )
+        .map_err(db_err)?;
+    Ok(n > 0)
+}
+
+/// Additive v1 -> v2 migration inside ONE transaction: new columns on
+/// the collection tables plus the schema_version bump. Any failure
+/// rolls everything back (version and columns unchanged).
+fn apply_v2_migration(conn: &mut Connection) -> Result<()> {
+    let tx = conn
+        .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
+        .map_err(db_err)?;
+    // (table, column, ADD COLUMN clause) — internal constants only.
+    let additions: [(&str, &str, &str); 5] = [
+        (
+            "collection_items",
+            "title",
+            "title TEXT NOT NULL DEFAULT ''",
+        ),
+        (
+            "collection_items",
+            "download_exposed",
+            "download_exposed INTEGER NOT NULL DEFAULT 0",
+        ),
+        (
+            "collection_items",
+            "last_seen_epoch",
+            "last_seen_epoch INTEGER NOT NULL DEFAULT 0",
+        ),
+        (
+            "collection_state",
+            "fetch_epoch",
+            "fetch_epoch INTEGER NOT NULL DEFAULT 0",
+        ),
+        (
+            "collection_state",
+            "fetch_started_at",
+            "fetch_started_at INTEGER NOT NULL DEFAULT 0",
+        ),
+    ];
+    for (table, column, ddl) in additions {
+        if !column_exists(&tx, table, column)? {
+            tx.execute(&format!("ALTER TABLE {table} ADD COLUMN {ddl}"), [])
+                .map_err(db_err)?;
+        }
+    }
+    tx.execute("UPDATE meta SET value='2' WHERE key='schema_version'", [])
+        .map_err(db_err)?;
+    tx.commit().map_err(db_err)
+}
+
+/// Additive v2 -> v3 migration inside ONE transaction (Stage 5B.4):
+/// `collection_items.artist` plus the stable `collection_tracks`
+/// table, and the schema_version bump. Any failure rolls everything
+/// back; existing rows keep their values (artist defaults to '').
+fn apply_v3_migration(conn: &mut Connection) -> Result<()> {
+    let tx = conn
+        .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
+        .map_err(db_err)?;
+    if !column_exists(&tx, "collection_items", "artist")? {
+        tx.execute(
+            "ALTER TABLE collection_items ADD COLUMN artist TEXT NOT NULL DEFAULT ''",
+            [],
+        )
+        .map_err(db_err)?;
+    }
+    tx.execute_batch(
+        "CREATE TABLE IF NOT EXISTS collection_tracks (
+            account TEXT NOT NULL,
+            item_id INTEGER NOT NULL,
+            item_type TEXT NOT NULL,
+            track_id INTEGER NOT NULL,
+            track_number INTEGER NOT NULL DEFAULT 0,
+            title TEXT NOT NULL DEFAULT '',
+            artist TEXT NOT NULL DEFAULT '',
+            duration_secs REAL NOT NULL DEFAULT 0,
+            formats TEXT NOT NULL DEFAULT '',
+            sort_index INTEGER NOT NULL DEFAULT 0,
+            PRIMARY KEY(account, item_id, item_type, track_id)
+        );",
+    )
+    .map_err(db_err)?;
+    tx.execute("UPDATE meta SET value='3' WHERE key='schema_version'", [])
+        .map_err(db_err)?;
+    tx.commit().map_err(db_err)
+}
+
 impl Ledger {
     /// Open (creating if needed) the ledger at `path` and migrate to the
     /// current schema version.
@@ -227,6 +462,7 @@ impl Ledger {
         let conn = Connection::open(path).map_err(db_err)?;
         let ledger = Self {
             conn: Mutex::new(conn),
+            path: Some(path.to_path_buf()),
         };
         ledger.migrate()?;
         Ok(ledger)
@@ -237,16 +473,44 @@ impl Ledger {
         let conn = Connection::open_in_memory().map_err(db_err)?;
         let ledger = Self {
             conn: Mutex::new(conn),
+            path: None,
         };
         ledger.migrate()?;
         Ok(ledger)
     }
 
     fn migrate(&self) -> Result<()> {
-        let conn = self
+        let mut conn = self
             .conn
             .lock()
             .map_err(|_| Error::other("ledger lock poisoned"))?;
+        // Future-schema guard, checked BEFORE any pragma, schema batch,
+        // backup, checkpoint or startup recovery: a database from a
+        // newer binary must be rejected untouched (never backed up
+        // over, downgraded, partially migrated or recovered against).
+        // A missing `meta` table means a fresh database, which the
+        // normal path below creates at the supported version.
+        let meta_tables: i64 = conn
+            .query_row(
+                "SELECT COUNT(*) FROM sqlite_master WHERE type='table' AND name='meta'",
+                [],
+                |r| r.get(0),
+            )
+            .map_err(db_err)?;
+        if meta_tables > 0 {
+            let peeked: i64 = conn
+                .query_row(
+                    "SELECT CAST(value AS INTEGER) FROM meta WHERE key='schema_version'",
+                    [],
+                    |r| r.get(0),
+                )
+                .unwrap_or(1);
+            if peeked > SUPPORTED_SCHEMA_VERSION {
+                return Err(Error::other(format!(
+                    "unsupported ledger schema version {peeked} (this binary supports up to {SUPPORTED_SCHEMA_VERSION})"
+                )));
+            }
+        }
         conn.pragma_update(None, "journal_mode", "WAL")
             .map_err(db_err)?;
         // FULL: every commit fsynced (see module durability notes).
@@ -256,7 +520,32 @@ impl Ledger {
             .map_err(db_err)?;
         conn.pragma_update(None, "busy_timeout", 5000i64)
             .map_err(db_err)?;
+        // Idempotent v1 shape (no-op on existing databases; the version
+        // row keeps its current value thanks to INSERT OR IGNORE).
         conn.execute_batch(SCHEMA_V1).map_err(db_err)?;
+        let version: i64 = conn
+            .query_row(
+                "SELECT CAST(value AS INTEGER) FROM meta WHERE key='schema_version'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap_or(1);
+        if version < 2 {
+            // Consistent one-time backup BEFORE any schema change; a
+            // failure aborts the open (and thus the migration) rather
+            // than proceeding unprotected. In-memory ledgers have no
+            // file to back up. The profile lock is held by callers.
+            if let Some(path) = self.path.clone() {
+                backup_before_migration(&conn, &path)?;
+            }
+            apply_v2_migration(&mut conn)?;
+        }
+        if version < 3 {
+            if let Some(path) = self.path.clone() {
+                backup_before_migration_label(&conn, &path, "v3")?;
+            }
+            apply_v3_migration(&mut conn)?;
+        }
         // Fold any pre-existing WAL into the main database on open.
         let _ = conn.pragma_update(None, "wal_checkpoint", "PASSIVE");
         drop(conn);
@@ -705,40 +994,182 @@ impl Ledger {
         Ok(out)
     }
 
-    // ---- collection membership ----
+    // ---- collection membership (Stage 5B.2 transactional API) ----
+    //
+    // Storage capability only: no production caller fetches or completes
+    // a collection yet (pagination is unverified, Stage 5B.1), and
+    // nothing here marks a collection complete implicitly. Membership
+    // is append-only: fetches upsert, never delete.
 
-    pub fn upsert_collection_items(&self, items: &[CollectionRef]) -> Result<()> {
-        let conn = self
+    /// Begin a collection fetch for `account`: in one transaction, mark
+    /// the account incomplete and advance its fetch epoch. Any crash or
+    /// interruption after this point leaves an honest incomplete state.
+    /// Returns the new epoch (pass it to upsert/complete).
+    pub fn begin_collection_fetch(&self, account: &str) -> Result<i64> {
+        let mut conn = self
             .conn
             .lock()
             .map_err(|_| Error::other("ledger lock poisoned"))?;
         let now = now_secs();
-        for it in items {
-            conn.execute(
-                "INSERT INTO collection_items(account, item_id, item_type, tralbum_id, canonical_url, sort_index, first_seen_at, last_seen_at)
-                 VALUES (?1,?2,?3,?4,?5,?6,?7,?7)
-                 ON CONFLICT(account, item_id, item_type) DO UPDATE SET
-                   tralbum_id=excluded.tralbum_id, canonical_url=excluded.canonical_url,
-                   sort_index=excluded.sort_index, last_seen_at=excluded.last_seen_at",
-                params![
-                    it.account, it.item_id, it.item_type, it.tralbum_id,
-                    it.canonical_url, it.sort_index, now
-                ],
+        let tx = conn
+            .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
+            .map_err(db_err)?;
+        tx.execute(
+            "INSERT INTO collection_state(account, enumeration_complete, last_fetch_at, known_total, fetch_epoch, fetch_started_at)
+             VALUES (?1, 0, ?2, 0, 1, ?2)
+             ON CONFLICT(account) DO UPDATE SET
+               enumeration_complete=0,
+               last_fetch_at=excluded.last_fetch_at,
+               fetch_epoch=collection_state.fetch_epoch+1,
+               fetch_started_at=excluded.fetch_started_at",
+            params![account, now],
+        )
+        .map_err(db_err)?;
+        let epoch: i64 = tx
+            .query_row(
+                "SELECT fetch_epoch FROM collection_state WHERE account=?1",
+                params![account],
+                |r| r.get(0),
             )
             .map_err(db_err)?;
-        }
-        Ok(())
+        tx.commit().map_err(db_err)?;
+        Ok(epoch)
     }
 
-    pub fn collection_items(&self, account: &str) -> Result<Vec<CollectionRef>> {
+    /// Upsert one fetched page/batch of collection items in a SINGLE
+    /// transaction: on any failure the whole batch rolls back (no
+    /// partial rows). `account`/`epoch` are authoritative (item fields
+    /// with the same names are ignored on write), and `epoch` must be
+    /// the account's current fetch epoch *inside this transaction* —
+    /// a superseded fetcher is rejected without changing any records.
+    /// New rows get `first_seen_at = now`; rediscovery preserves
+    /// `first_seen_at` and refreshes title/artist (when non-empty),
+    /// canonical_url (when non-empty), tralbum_id (when non-zero, so a
+    /// response that omits the id never erases a known one),
+    /// download_exposed, sort_index, last_seen_epoch and last_seen_at.
+    /// Signed download URLs are never accepted or stored here.
+    /// Returns rows written.
+    pub fn upsert_collection_batch(
+        &self,
+        account: &str,
+        epoch: i64,
+        items: &[CollectionRef],
+    ) -> Result<usize> {
+        let mut conn = self
+            .conn
+            .lock()
+            .map_err(|_| Error::other("ledger lock poisoned"))?;
+        let now = now_secs();
+        let tx = conn
+            .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
+            .map_err(db_err)?;
+        // Stale-fetcher rejection inside the same IMMEDIATE transaction
+        // as the writes below: the epoch is re-read under the write
+        // lock, so a fetcher superseded by a newer `begin` cannot slip
+        // a batch in. Dropping `tx` here rolls back (nothing written).
+        let current_epoch: Option<i64> = tx
+            .query_row(
+                "SELECT fetch_epoch FROM collection_state WHERE account=?1",
+                params![account],
+                |r| r.get(0),
+            )
+            .optional()
+            .map_err(db_err)?;
+        if current_epoch != Some(epoch) {
+            return Err(Error::other(
+                "collection fetch epoch mismatch (stale writer?)",
+            ));
+        }
+        {
+            let mut stmt = tx
+                .prepare(
+                    "INSERT INTO collection_items(account, item_id, item_type, tralbum_id, canonical_url, sort_index, title, artist, download_exposed, last_seen_epoch, first_seen_at, last_seen_at)
+                     VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?11)
+                     ON CONFLICT(account, item_id, item_type) DO UPDATE SET
+                       tralbum_id=CASE WHEN excluded.tralbum_id=0
+                         THEN collection_items.tralbum_id ELSE excluded.tralbum_id END,
+                       canonical_url=CASE WHEN excluded.canonical_url=''
+                         THEN collection_items.canonical_url ELSE excluded.canonical_url END,
+                       sort_index=excluded.sort_index,
+                       title=CASE WHEN excluded.title=''
+                         THEN collection_items.title ELSE excluded.title END,
+                       artist=CASE WHEN excluded.artist=''
+                         THEN collection_items.artist ELSE excluded.artist END,
+                       download_exposed=excluded.download_exposed,
+                       last_seen_epoch=excluded.last_seen_epoch,
+                       last_seen_at=excluded.last_seen_at",
+                )
+                .map_err(db_err)?;
+            for it in items {
+                stmt.execute(params![
+                    account,
+                    it.item_id,
+                    it.item_type,
+                    it.tralbum_id,
+                    it.canonical_url,
+                    it.sort_index,
+                    it.title,
+                    it.artist,
+                    it.download_exposed as i64,
+                    epoch,
+                    now,
+                ])
+                .map_err(db_err)?;
+            }
+        }
+        tx.commit().map_err(db_err)?;
+        Ok(items.len())
+    }
+
+    /// Mark the fetch of `epoch` complete and recompute `known_total`
+    /// from actual persisted membership. Fails (no change) when the
+    /// epoch is stale — a superseded fetcher must not flip newer state.
+    /// Returns the recomputed total.
+    pub fn complete_collection_fetch(&self, account: &str, epoch: i64) -> Result<i64> {
+        let mut conn = self
+            .conn
+            .lock()
+            .map_err(|_| Error::other("ledger lock poisoned"))?;
+        let now = now_secs();
+        let tx = conn
+            .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
+            .map_err(db_err)?;
+        let updated = tx
+            .execute(
+                "UPDATE collection_state SET enumeration_complete=1, last_fetch_at=?1,
+                   known_total=(SELECT COUNT(*) FROM collection_items WHERE account=?2)
+                 WHERE account=?2 AND fetch_epoch=?3",
+                params![now, account, epoch],
+            )
+            .map_err(db_err)?;
+        if updated == 0 {
+            return Err(Error::other(
+                "collection fetch epoch mismatch (stale completer?)",
+            ));
+        }
+        let total: i64 = tx
+            .query_row(
+                "SELECT known_total FROM collection_state WHERE account=?1",
+                params![account],
+                |r| r.get(0),
+            )
+            .map_err(db_err)?;
+        tx.commit().map_err(db_err)?;
+        Ok(total)
+    }
+
+    /// Persisted membership for `account`, newest epoch first, then
+    /// page position, then item id (deterministic order).
+    pub fn read_collection_items(&self, account: &str) -> Result<Vec<CollectionRef>> {
         let conn = self
             .conn
             .lock()
             .map_err(|_| Error::other("ledger lock poisoned"))?;
         let mut stmt = conn
             .prepare(
-                "SELECT account, item_id, item_type, tralbum_id, canonical_url, sort_index
-                 FROM collection_items WHERE account=?1 ORDER BY sort_index, item_id",
+                "SELECT account, item_id, item_type, tralbum_id, canonical_url, sort_index, title, artist, download_exposed, last_seen_epoch
+                 FROM collection_items WHERE account=?1
+                 ORDER BY last_seen_epoch DESC, sort_index ASC, item_id ASC",
             )
             .map_err(db_err)?;
         let rows = stmt
@@ -750,6 +1181,10 @@ impl Ledger {
                     tralbum_id: r.get(3)?,
                     canonical_url: r.get(4)?,
                     sort_index: r.get(5)?,
+                    title: r.get(6)?,
+                    artist: r.get(7)?,
+                    download_exposed: r.get::<_, i64>(8)? != 0,
+                    last_seen_epoch: r.get(9)?,
                 })
             })
             .map_err(db_err)?;
@@ -760,48 +1195,140 @@ impl Ledger {
         Ok(out)
     }
 
-    pub fn set_collection_state(
-        &self,
-        account: &str,
-        complete: bool,
-        known_total: i64,
-    ) -> Result<()> {
-        let conn = self
-            .conn
-            .lock()
-            .map_err(|_| Error::other("ledger lock poisoned"))?;
-        conn.execute(
-            "INSERT INTO collection_state(account, enumeration_complete, last_fetch_at, known_total)
-             VALUES (?1,?2,?3,?4)
-             ON CONFLICT(account) DO UPDATE SET
-               enumeration_complete=excluded.enumeration_complete,
-               last_fetch_at=excluded.last_fetch_at, known_total=excluded.known_total",
-            params![account, complete as i64, now_secs(), known_total],
-        )
-        .map_err(db_err)?;
-        Ok(())
-    }
-
-    pub fn collection_state(&self, account: &str) -> Result<Option<CollectionStateRow>> {
+    /// Enumeration state for `account` (`None` = never fetched).
+    pub fn read_collection_state(&self, account: &str) -> Result<Option<CollectionStateRow>> {
         let conn = self
             .conn
             .lock()
             .map_err(|_| Error::other("ledger lock poisoned"))?;
         let row = conn
             .query_row(
-                "SELECT enumeration_complete, last_fetch_at, known_total FROM collection_state WHERE account=?1",
+                "SELECT enumeration_complete, last_fetch_at, known_total, fetch_epoch, fetch_started_at
+                 FROM collection_state WHERE account=?1",
                 params![account],
                 |r| {
                     Ok(CollectionStateRow {
                         complete: r.get::<_, i64>(0)? != 0,
                         last_fetch_at: r.get(1)?,
                         known_total: r.get(2)?,
+                        fetch_epoch: r.get(3)?,
+                        fetch_started_at: r.get(4)?,
                     })
                 },
             )
             .optional()
             .map_err(db_err)?;
         Ok(row)
+    }
+
+    /// Replace the persisted tracklist of one collection item in a
+    /// single transaction (delete + insert). Stable fields only —
+    /// no URLs are accepted or stored. Items whose tracklist was not
+    /// exposed keep their previously stored tracks (callers simply
+    /// do not call this for them).
+    pub fn replace_collection_tracks(
+        &self,
+        account: &str,
+        item_id: i64,
+        item_type: &str,
+        tracks: &[CollectionTrackRef],
+    ) -> Result<()> {
+        let mut conn = self
+            .conn
+            .lock()
+            .map_err(|_| Error::other("ledger lock poisoned"))?;
+        let tx = conn
+            .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
+            .map_err(db_err)?;
+        tx.execute(
+            "DELETE FROM collection_tracks WHERE account=?1 AND item_id=?2 AND item_type=?3",
+            params![account, item_id, item_type],
+        )
+        .map_err(db_err)?;
+        {
+            let mut stmt = tx
+                .prepare(
+                    "INSERT INTO collection_tracks(account, item_id, item_type, track_id, track_number, title, artist, duration_secs, formats, sort_index)
+                     VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10)",
+                )
+                .map_err(db_err)?;
+            for t in tracks {
+                stmt.execute(params![
+                    account,
+                    item_id,
+                    item_type,
+                    t.track_id,
+                    t.track_number,
+                    t.title,
+                    t.artist,
+                    t.duration_secs,
+                    t.formats,
+                    t.sort_index,
+                ])
+                .map_err(db_err)?;
+            }
+        }
+        tx.commit().map_err(db_err)
+    }
+
+    /// Persisted tracklist of one collection item, in tracklist
+    /// order (`sort_index`, then track id). Empty when none stored.
+    pub fn read_collection_tracks(
+        &self,
+        account: &str,
+        item_id: i64,
+        item_type: &str,
+    ) -> Result<Vec<CollectionTrackRef>> {
+        let conn = self
+            .conn
+            .lock()
+            .map_err(|_| Error::other("ledger lock poisoned"))?;
+        let mut stmt = conn
+            .prepare(
+                "SELECT track_id, track_number, title, artist, duration_secs, formats, sort_index
+                 FROM collection_tracks WHERE account=?1 AND item_id=?2 AND item_type=?3
+                 ORDER BY sort_index ASC, track_id ASC",
+            )
+            .map_err(db_err)?;
+        let rows = stmt
+            .query_map(params![account, item_id, item_type], |r| {
+                Ok(CollectionTrackRef {
+                    track_id: r.get(0)?,
+                    track_number: r.get(1)?,
+                    title: r.get(2)?,
+                    artist: r.get(3)?,
+                    duration_secs: r.get(4)?,
+                    formats: r.get(5)?,
+                    sort_index: r.get(6)?,
+                })
+            })
+            .map_err(db_err)?;
+        let mut out = Vec::new();
+        for r in rows {
+            out.push(r.map_err(db_err)?);
+        }
+        Ok(out)
+    }
+
+    /// Accounts that have any persisted collection membership
+    /// (used to restore the Collection view at startup without
+    /// knowing an account name up front).
+    pub fn collection_accounts(&self) -> Result<Vec<String>> {
+        let conn = self
+            .conn
+            .lock()
+            .map_err(|_| Error::other("ledger lock poisoned"))?;
+        let mut stmt = conn
+            .prepare("SELECT DISTINCT account FROM collection_items ORDER BY account ASC")
+            .map_err(db_err)?;
+        let rows = stmt
+            .query_map([], |r| r.get::<_, String>(0))
+            .map_err(db_err)?;
+        let mut out = Vec::new();
+        for r in rows {
+            out.push(r.map_err(db_err)?);
+        }
+        Ok(out)
     }
 
     // ---- remembered confirmations ----
@@ -1099,23 +1626,511 @@ mod tests {
         assert_eq!(l.get_confirm("remove-album").unwrap(), None);
     }
 
-    #[test]
-    fn collection_refs_roundtrip() {
-        let l = Ledger::open_memory().unwrap();
-        l.upsert_collection_items(&[CollectionRef {
-            account: "default".into(),
-            item_id: 7,
+    fn col_ref(item_id: i64, title: &str, sort_index: i64) -> CollectionRef {
+        CollectionRef {
+            account: String::new(),
+            item_id,
             item_type: "album".into(),
-            tralbum_id: 7,
-            canonical_url: "https://x.bandcamp.com/album/y".into(),
-            sort_index: 0,
-        }])
+            tralbum_id: item_id,
+            canonical_url: String::new(),
+            sort_index,
+            title: title.into(),
+            artist: String::new(),
+            download_exposed: false,
+            last_seen_epoch: 0,
+        }
+    }
+
+    /// Build a genuine v1 database file (SCHEMA_V1 only) with one
+    /// collection row and one paused download job.
+    fn make_v1_db(path: &Path) {
+        let conn = Connection::open(path).unwrap();
+        conn.pragma_update(None, "journal_mode", "WAL").unwrap();
+        conn.execute_batch(SCHEMA_V1).unwrap();
+        conn.execute(
+            "INSERT INTO collection_items(account, item_id, item_type, tralbum_id, canonical_url, sort_index, first_seen_at, last_seen_at)
+             VALUES ('acct', 5, 'album', 55, '', 3, 100, 200)",
+            [],
+        )
         .unwrap();
-        l.set_collection_state("default", false, 1).unwrap();
-        let st = l.collection_state("default").unwrap().expect("state");
-        assert!(!st.complete);
-        let items = l.collection_items("default").unwrap();
+        conn.execute(
+            "INSERT INTO download_ledger(kind, source_key, source_url, format_label, dest_final, dest_part, state, created_at, updated_at)
+             VALUES ('track', 'k1', 'https://x/track/1', 'FLAC', '/tmp/x.flac', '/tmp/x.flac.part', 'paused', 1, 1)",
+            [],
+        )
+        .unwrap();
+    }
+
+    fn schema_version_of(path: &Path) -> String {
+        let conn = Connection::open(path).unwrap();
+        conn.query_row(
+            "SELECT value FROM meta WHERE key='schema_version'",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap()
+    }
+
+    #[test]
+    fn v1_to_v2_migration_preserves_rows_and_download_ledger() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("freecamp.db");
+        make_v1_db(&path);
+        let l = Ledger::open(&path).unwrap();
+        // v1 migrates through v2 to the current v3 in one open.
+        assert_eq!(schema_version_of(&path), "3");
+        // Existing collection row preserved with v2/v3 defaults.
+        let items = l.read_collection_items("acct").unwrap();
         assert_eq!(items.len(), 1);
-        assert_eq!(items[0].item_id, 7);
+        assert_eq!(items[0].item_id, 5);
+        assert_eq!(items[0].tralbum_id, 55);
+        assert_eq!(items[0].title, "");
+        assert_eq!(items[0].artist, "");
+        assert!(!items[0].download_exposed);
+        assert_eq!(items[0].last_seen_epoch, 0);
+        {
+            let conn = l.conn.lock().unwrap();
+            let first_seen: i64 = conn
+                .query_row(
+                    "SELECT first_seen_at FROM collection_items WHERE account='acct'",
+                    [],
+                    |r| r.get(0),
+                )
+                .unwrap();
+            assert_eq!(first_seen, 100, "original timestamps preserved");
+            let state: String = conn
+                .query_row(
+                    "SELECT state FROM download_ledger WHERE source_key='k1'",
+                    [],
+                    |r| r.get(0),
+                )
+                .unwrap();
+            assert_eq!(state, "paused", "download ledger untouched by migration");
+        }
+        // One-time backup exists, is the v1 state, and verifies.
+        let backup_path = pre_v2_backup_path(&path);
+        assert!(backup_path.exists(), "pre-v2 backup created");
+        verify_backup(&backup_path).unwrap();
+        assert_eq!(schema_version_of(&backup_path), "1");
+    }
+
+    #[test]
+    fn v2_reopen_is_idempotent_and_backup_not_recreated() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("freecamp.db");
+        make_v1_db(&path);
+        drop(Ledger::open(&path).unwrap());
+        let backup_path = pre_v2_backup_path(&path);
+        let before = std::fs::read(&backup_path).unwrap();
+        let backup3_path = pre_v3_backup_path(&path);
+        let before3 = std::fs::read(&backup3_path).unwrap();
+        drop(Ledger::open(&path).unwrap());
+        let after = std::fs::read(&backup_path).unwrap();
+        assert_eq!(before, after, "existing recovery copy never overwritten");
+        assert_eq!(
+            std::fs::read(&backup3_path).unwrap(),
+            before3,
+            "pre-v3 recovery copy never overwritten on reopen"
+        );
+        assert_eq!(schema_version_of(&path), "3");
+    }
+
+    #[test]
+    fn backup_api_captures_uncheckpointed_wal_exactly_once() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("freecamp.db");
+        let conn = Connection::open(&path).unwrap();
+        conn.pragma_update(None, "journal_mode", "WAL").unwrap();
+        conn.execute_batch(SCHEMA_V1).unwrap();
+        conn.execute(
+            "INSERT INTO collection_items(account, item_id, item_type, tralbum_id, canonical_url, sort_index, first_seen_at, last_seen_at)
+             VALUES ('a', 1, 'album', 1, '', 0, 1, 1)",
+            [],
+        )
+        .unwrap();
+        // No checkpoint: the row lives only in the WAL right now.
+        backup_before_migration(&conn, &path).unwrap();
+        let backup_path = pre_v2_backup_path(&path);
+        let first_bytes = std::fs::read(&backup_path).unwrap();
+        {
+            let bc = Connection::open(&backup_path).unwrap();
+            let n: i64 = bc
+                .query_row("SELECT COUNT(*) FROM collection_items", [], |r| r.get(0))
+                .unwrap();
+            assert_eq!(n, 1, "backup includes uncheckpointed WAL content");
+        }
+        // Second call: existing copy verified, never overwritten.
+        backup_before_migration(&conn, &path).unwrap();
+        assert_eq!(std::fs::read(&backup_path).unwrap(), first_bytes);
+    }
+
+    #[test]
+    fn v2_migration_failure_rolls_back_everything() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("freecamp.db");
+        make_v1_db(&path);
+        {
+            let conn = Connection::open(&path).unwrap();
+            conn.execute_batch(
+                "CREATE TRIGGER fail_v2 BEFORE UPDATE ON meta
+                 BEGIN SELECT RAISE(ABORT, 'boom'); END;",
+            )
+            .unwrap();
+        }
+        assert!(Ledger::open(&path).is_err(), "migration must fail closed");
+        let conn = Connection::open(&path).unwrap();
+        assert!(!column_exists(&conn, "collection_items", "title").unwrap());
+        assert!(!column_exists(&conn, "collection_items", "download_exposed").unwrap());
+        assert!(!column_exists(&conn, "collection_state", "fetch_epoch").unwrap());
+        let v: String = conn
+            .query_row(
+                "SELECT value FROM meta WHERE key='schema_version'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(v, "1", "version bump rolled back with the DDL");
+    }
+
+    #[test]
+    fn collection_batch_is_atomic() {
+        let l = Ledger::open_memory().unwrap();
+        let epoch = l.begin_collection_fetch("acct").unwrap();
+        {
+            let conn = l.conn.lock().unwrap();
+            conn.execute_batch(
+                "CREATE TRIGGER fail_batch BEFORE INSERT ON collection_items
+                 WHEN NEW.item_id=999
+                 BEGIN SELECT RAISE(ABORT, 'boom'); END;",
+            )
+            .unwrap();
+        }
+        let batch = vec![
+            col_ref(1, "One", 0),
+            col_ref(999, "Boom", 1),
+            col_ref(2, "Two", 2),
+        ];
+        assert!(
+            l.upsert_collection_batch("acct", epoch, &batch).is_err(),
+            "mid-batch failure aborts the batch"
+        );
+        assert!(
+            l.read_collection_items("acct").unwrap().is_empty(),
+            "no partial rows from the aborted batch"
+        );
+        {
+            let conn = l.conn.lock().unwrap();
+            conn.execute_batch("DROP TRIGGER fail_batch").unwrap();
+        }
+        assert_eq!(
+            l.upsert_collection_batch("acct", epoch, &batch[..1])
+                .unwrap(),
+            1
+        );
+        assert_eq!(l.read_collection_items("acct").unwrap().len(), 1);
+    }
+
+    #[test]
+    fn collection_rediscovery_preserves_first_seen_and_refreshes() {
+        let l = Ledger::open_memory().unwrap();
+        let e1 = l.begin_collection_fetch("acct").unwrap();
+        let mut it = col_ref(7, "Old Title", 0);
+        it.download_exposed = false;
+        l.upsert_collection_batch("acct", e1, &[it]).unwrap();
+        let (first_seen_1, _): (i64, i64) = {
+            let conn = l.conn.lock().unwrap();
+            conn.query_row(
+                "SELECT first_seen_at, last_seen_at FROM collection_items WHERE item_id=7",
+                [],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .unwrap()
+        };
+        let e2 = l.begin_collection_fetch("acct").unwrap();
+        assert_eq!(e2, e1 + 1);
+        let mut it2 = col_ref(7, "New Title", 0);
+        it2.download_exposed = true;
+        it2.tralbum_id = 77;
+        l.upsert_collection_batch("acct", e2, &[it2]).unwrap();
+        let conn = l.conn.lock().unwrap();
+        let (first_seen_2, last_epoch): (i64, i64) = conn
+            .query_row(
+                "SELECT first_seen_at, last_seen_epoch FROM collection_items WHERE item_id=7",
+                [],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .unwrap();
+        assert_eq!(first_seen_2, first_seen_1, "first_seen unchanged");
+        assert_eq!(last_epoch, e2);
+        drop(conn);
+        let items = l.read_collection_items("acct").unwrap();
+        assert_eq!(items[0].title, "New Title");
+        assert!(items[0].download_exposed);
+        assert_eq!(items[0].tralbum_id, 77);
+        // Re-beginning marks incomplete again (interrupted-fetch state).
+        let _ = l.begin_collection_fetch("acct").unwrap();
+        let st = l.read_collection_state("acct").unwrap().unwrap();
+        assert!(!st.complete);
+    }
+
+    #[test]
+    fn collection_accounts_separate_and_completion_counts_membership() {
+        let l = Ledger::open_memory().unwrap();
+        let ea = l.begin_collection_fetch("alice").unwrap();
+        l.upsert_collection_batch("alice", ea, &[col_ref(1, "A1", 0), col_ref(2, "A2", 1)])
+            .unwrap();
+        let eb = l.begin_collection_fetch("bob").unwrap();
+        l.upsert_collection_batch("bob", eb, &[col_ref(1, "B1", 0)])
+            .unwrap();
+        // Bob's incomplete fetch must not claim completeness.
+        let stb = l.read_collection_state("bob").unwrap().unwrap();
+        assert!(!stb.complete);
+        assert_eq!(l.read_collection_items("alice").unwrap().len(), 2);
+        assert_eq!(l.read_collection_items("bob").unwrap().len(), 1);
+        // Stale epoch cannot complete.
+        let _ = l.begin_collection_fetch("alice").unwrap();
+        assert!(l.complete_collection_fetch("alice", ea).is_err());
+        let ea2 = l
+            .read_collection_state("alice")
+            .unwrap()
+            .unwrap()
+            .fetch_epoch;
+        let total = l.complete_collection_fetch("alice", ea2).unwrap();
+        assert_eq!(total, 2, "known_total recomputed from persisted rows");
+        let sta = l.read_collection_state("alice").unwrap().unwrap();
+        assert!(sta.complete);
+        assert_eq!(sta.known_total, 2);
+        assert_eq!(sta.fetch_epoch, ea2);
+        assert!(sta.fetch_started_at > 0);
+    }
+
+    #[test]
+    fn interrupted_fetch_state_survives_reopen() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("freecamp.db");
+        let epoch;
+        {
+            let l = Ledger::open(&path).unwrap();
+            epoch = l.begin_collection_fetch("acct").unwrap();
+            l.upsert_collection_batch("acct", epoch, &[col_ref(1, "One", 0)])
+                .unwrap();
+            // No completion: simulate interruption by dropping here.
+        }
+        let l = Ledger::open(&path).unwrap();
+        let st = l.read_collection_state("acct").unwrap().unwrap();
+        assert!(!st.complete, "interrupted fetch stays incomplete");
+        assert_eq!(st.fetch_epoch, epoch);
+        assert_eq!(l.read_collection_items("acct").unwrap().len(), 1);
+    }
+
+    #[test]
+    fn stale_epoch_batch_is_rejected_and_current_fetch_still_completes() {
+        let l = Ledger::open_memory().unwrap();
+        let epoch_a = l.begin_collection_fetch("acct").unwrap();
+        let epoch_b = l.begin_collection_fetch("acct").unwrap();
+        assert_eq!((epoch_a, epoch_b), (1, 2));
+        // B (current) writes its batch.
+        let mut b_item = col_ref(10, "B Title", 0);
+        b_item.tralbum_id = 100;
+        l.upsert_collection_batch("acct", epoch_b, &[b_item])
+            .unwrap();
+        // A (superseded) attempts to write with epoch 1: rejected, and
+        // no record changes — B's row stands, A's new row never lands.
+        let mut a_item = col_ref(10, "A Stale Title", 0);
+        a_item.tralbum_id = 999;
+        let a_new = col_ref(11, "A Only", 1);
+        let err = l
+            .upsert_collection_batch("acct", epoch_a, &[a_item, a_new])
+            .unwrap_err();
+        assert!(err.to_string().contains("epoch mismatch"), "{err}");
+        let items = l.read_collection_items("acct").unwrap();
+        assert_eq!(items.len(), 1, "stale batch left no partial/new rows");
+        assert_eq!(items[0].title, "B Title");
+        assert_eq!(items[0].tralbum_id, 100);
+        assert_eq!(items[0].last_seen_epoch, epoch_b);
+        // B can still complete successfully afterwards.
+        assert_eq!(l.complete_collection_fetch("acct", epoch_b).unwrap(), 1);
+        let st = l.read_collection_state("acct").unwrap().unwrap();
+        assert!(st.complete);
+        // An account that never began a fetch has no current epoch:
+        // any batch write is likewise rejected (no state row created).
+        assert!(l
+            .upsert_collection_batch("ghost", 1, &[col_ref(1, "X", 0)])
+            .is_err());
+        assert!(l.read_collection_items("ghost").unwrap().is_empty());
+    }
+
+    #[test]
+    fn incoming_zero_tralbum_id_preserves_known_optional_fields() {
+        let l = Ledger::open_memory().unwrap();
+        let e1 = l.begin_collection_fetch("acct").unwrap();
+        let mut it = col_ref(7, "Known Title", 0);
+        it.tralbum_id = 77;
+        it.canonical_url = "https://x.bandcamp.com/album/known".into();
+        l.upsert_collection_batch("acct", e1, &[it]).unwrap();
+        // Rediscovery that omits every optional field (tralbum_id=0,
+        // canonical_url='', title='') must not erase known values.
+        let e2 = l.begin_collection_fetch("acct").unwrap();
+        let mut omitted = col_ref(7, "", 0);
+        omitted.tralbum_id = 0;
+        omitted.canonical_url = String::new();
+        l.upsert_collection_batch("acct", e2, &[omitted]).unwrap();
+        let items = l.read_collection_items("acct").unwrap();
+        assert_eq!(items[0].tralbum_id, 77, "known tralbum_id preserved");
+        assert_eq!(
+            items[0].canonical_url, "https://x.bandcamp.com/album/known",
+            "known canonical_url preserved"
+        );
+        assert_eq!(items[0].title, "Known Title", "known title preserved");
+        assert_eq!(items[0].last_seen_epoch, e2);
+        // An incoming NONZERO tralbum_id still updates the stored one.
+        let e3 = l.begin_collection_fetch("acct").unwrap();
+        let mut known = col_ref(7, "Known Title", 0);
+        known.tralbum_id = 78;
+        l.upsert_collection_batch("acct", e3, &[known]).unwrap();
+        let items = l.read_collection_items("acct").unwrap();
+        assert_eq!(items[0].tralbum_id, 78, "nonzero tralbum_id updates");
+    }
+
+    #[test]
+    fn future_schema_version_is_rejected_without_modification() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("freecamp.db");
+        make_v1_db(&path);
+        {
+            let conn = Connection::open(&path).unwrap();
+            conn.execute("UPDATE meta SET value='4' WHERE key='schema_version'", [])
+                .unwrap();
+        }
+        assert_eq!(schema_version_of(&path), "4");
+        let bytes_before = std::fs::read(&path).unwrap();
+        // Rejected with a clear unsupported-schema error...
+        let err = match Ledger::open(&path) {
+            Ok(_) => panic!("future schema version must be rejected"),
+            Err(e) => e,
+        };
+        let msg = err.to_string();
+        assert!(msg.contains("unsupported"), "{msg}");
+        assert!(msg.contains('4'), "{msg}");
+        // ...and the database is untouched: still version 4, main file
+        // byte-identical, no pre-v2 backup created, rows intact.
+        assert_eq!(schema_version_of(&path), "4", "not downgraded/migrated");
+        assert_eq!(
+            std::fs::read(&path).unwrap(),
+            bytes_before,
+            "database file unmodified"
+        );
+        assert!(
+            !pre_v2_backup_path(&path).exists(),
+            "no backup created for a rejected future schema"
+        );
+        assert!(
+            !pre_v3_backup_path(&path).exists(),
+            "no pre-v3 backup created for a rejected future schema"
+        );
+        let conn = Connection::open(&path).unwrap();
+        let n: i64 = conn
+            .query_row("SELECT COUNT(*) FROM collection_items", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(n, 1, "existing rows untouched");
+    }
+
+    #[test]
+    fn v2_to_v3_migration_adds_artist_and_tracks_preserving_rows() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("freecamp.db");
+        make_v1_db(&path);
+        {
+            // Bring the file to a genuine v2 state first.
+            let mut conn = Connection::open(&path).unwrap();
+            apply_v2_migration(&mut conn).unwrap();
+        }
+        assert_eq!(schema_version_of(&path), "2");
+        let l = Ledger::open(&path).unwrap();
+        assert_eq!(schema_version_of(&path), "3");
+        // Row preserved; artist defaults to empty; tracks table exists.
+        let items = l.read_collection_items("acct").unwrap();
+        assert_eq!(items.len(), 1);
+        assert_eq!(items[0].artist, "");
+        assert_eq!(items[0].item_id, 5);
+        assert!(l
+            .read_collection_tracks("acct", 5, "album")
+            .unwrap()
+            .is_empty());
+        // Pre-v3 backup is the verified v2 state, created once.
+        let bak = pre_v3_backup_path(&path);
+        assert!(bak.exists(), "pre-v3 backup created");
+        verify_backup(&bak).unwrap();
+        assert_eq!(schema_version_of(&bak), "2");
+        let before = std::fs::read(&bak).unwrap();
+        drop(l);
+        drop(Ledger::open(&path).unwrap());
+        assert_eq!(
+            std::fs::read(&bak).unwrap(),
+            before,
+            "v3 backup not recreated"
+        );
+        assert_eq!(schema_version_of(&path), "3");
+    }
+
+    #[test]
+    fn collection_tracks_and_artist_persist_across_reopen() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("freecamp.db");
+        let track = |id: i64, num: i64, title: &str, sort: i64| CollectionTrackRef {
+            track_id: id,
+            track_number: num,
+            title: title.into(),
+            artist: "Band A".into(),
+            duration_secs: 123.5,
+            formats: "mp3-128,mp3-flac".into(),
+            sort_index: sort,
+        };
+        {
+            let l = Ledger::open(&path).unwrap();
+            let epoch = l.begin_collection_fetch("acct").unwrap();
+            let mut item = col_ref(7, "Album Seven", 0);
+            item.artist = "Band A".into();
+            l.upsert_collection_batch("acct", epoch, &[item]).unwrap();
+            l.replace_collection_tracks(
+                "acct",
+                7,
+                "album",
+                &[track(702, 2, "Second", 1), track(701, 1, "First", 0)],
+            )
+            .unwrap();
+            l.complete_collection_fetch("acct", epoch).unwrap();
+        }
+        // Reopen (new process): artist + ordered tracklist restored
+        // from SQLite alone — no signed URLs involved anywhere.
+        let l = Ledger::open(&path).unwrap();
+        assert_eq!(l.collection_accounts().unwrap(), vec!["acct".to_string()]);
+        let items = l.read_collection_items("acct").unwrap();
+        assert_eq!(items[0].artist, "Band A");
+        let tracks = l.read_collection_tracks("acct", 7, "album").unwrap();
+        assert_eq!(tracks.len(), 2);
+        assert_eq!(tracks[0].track_id, 701, "tracklist order restored");
+        assert_eq!(tracks[0].track_number, 1);
+        assert_eq!(tracks[0].duration_secs, 123.5);
+        assert_eq!(tracks[0].formats, "mp3-128,mp3-flac");
+        assert_eq!(tracks[1].title, "Second");
+        // Rediscovery omitting artist/title must not erase them, and
+        // must not touch the stored tracklist (no replace call).
+        let epoch2 = l.begin_collection_fetch("acct").unwrap();
+        let bare = col_ref(7, "", 0);
+        l.upsert_collection_batch("acct", epoch2, &[bare]).unwrap();
+        let items = l.read_collection_items("acct").unwrap();
+        assert_eq!(items[0].artist, "Band A", "empty artist preserves known");
+        assert_eq!(items[0].title, "Album Seven");
+        assert_eq!(
+            l.read_collection_tracks("acct", 7, "album").unwrap().len(),
+            2
+        );
+        // Replace swaps the whole tracklist atomically.
+        l.replace_collection_tracks("acct", 7, "album", &[track(703, 1, "Only", 0)])
+            .unwrap();
+        let tracks = l.read_collection_tracks("acct", 7, "album").unwrap();
+        assert_eq!(tracks.len(), 1);
+        assert_eq!(tracks[0].track_id, 703);
     }
 }

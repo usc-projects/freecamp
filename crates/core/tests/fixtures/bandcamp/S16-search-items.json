@@ -1,0 +1,147 @@
+{
+  "_note": "Sanitized search_items response. Album entries, stable ids, sale keys and tracklist structure are real values captured live from a public anonymous collection probe on 2026-12-15 (fan_id 82985); all signed/stream URL values are replaced with REDACTED placeholders. Anonymous responses carry empty redownload_urls, so redownload values here are shape placeholders using the real keys. The standalone-track entry and its tracklist are synthesized from the album entry of the same release (no track purchase existed in the probed collection) to cover album-vs-track identity rules.",
+  "tralbums": [
+    {
+      "fan_id": 82985,
+      "item_id": 15047877,
+      "item_type": "album",
+      "band_id": 325032382,
+      "item_title": "Dios Injusto",
+      "album_id": 15047877,
+      "album_title": "Dios Injusto",
+      "sale_item_id": 331298714,
+      "sale_item_type": "p",
+      "tralbum_id": 15047877,
+      "tralbum_type": "a",
+      "item_url": "https://corrupted1994.bandcamp.com/album/dios-injusto",
+      "has_digital_download": null,
+      "download_available": true,
+      "url_hints": {
+        "subdomain": "corrupted1994",
+        "custom_domain": null,
+        "custom_domain_verified": null,
+        "slug": "dios-injusto",
+        "item_type": "a"
+      }
+    },
+    {
+      "fan_id": 82985,
+      "item_id": 1080021082,
+      "item_type": "album",
+      "band_id": 1775669151,
+      "item_title": "1983",
+      "album_id": 1080021082,
+      "album_title": "1983",
+      "sale_item_id": 180948649,
+      "sale_item_type": "p",
+      "tralbum_id": 1080021082,
+      "tralbum_type": "a",
+      "item_url": "https://grisaille.bandcamp.com/album/1983",
+      "has_digital_download": null,
+      "download_available": true,
+      "url_hints": {
+        "subdomain": "grisaille",
+        "custom_domain": null,
+        "custom_domain_verified": null,
+        "slug": "1983",
+        "item_type": "a"
+      }
+    },
+    {
+      "fan_id": 82985,
+      "item_id": 1369877242,
+      "item_type": "album",
+      "band_id": 3331797051,
+      "item_title": "1983",
+      "album_id": 1369877242,
+      "album_title": "1983",
+      "sale_item_id": 132124417,
+      "sale_item_type": "r",
+      "tralbum_id": 1369877242,
+      "tralbum_type": "a",
+      "item_url": "https://kevindrumm.bandcamp.com/album/1983",
+      "has_digital_download": null,
+      "download_available": true,
+      "url_hints": {
+        "subdomain": "kevindrumm",
+        "custom_domain": null,
+        "custom_domain_verified": null,
+        "slug": "1983",
+        "item_type": "r"
+      }
+    },
+    {
+      "fan_id": 82985,
+      "item_id": 2123397625,
+      "item_type": "track",
+      "band_id": 325032382,
+      "item_title": "Dios Injusto",
+      "album_id": 15047877,
+      "album_title": "Dios Injusto",
+      "sale_item_id": 2123397625,
+      "sale_item_type": "t",
+      "tralbum_id": 2123397625,
+      "tralbum_type": "t",
+      "item_url": "https://corrupted1994.bandcamp.com/track/dios-injusto",
+      "has_digital_download": null,
+      "download_available": true,
+      "url_hints": {
+        "subdomain": "corrupted1994",
+        "custom_domain": null,
+        "custom_domain_verified": null,
+        "slug": "dios-injusto",
+        "item_type": "t"
+      }
+    }
+  ],
+  "tracklists": {
+    "a15047877": [
+      {
+        "id": 2123397625,
+        "title": "Dios Injusto",
+        "track_number": 1,
+        "duration": 300.0,
+        "file": {
+          "mp3-128": [
+            "https://t4.bcbits.com/stream/REDACTED/TESTSECRETVALUE.mp3"
+          ]
+        }
+      }
+    ],
+    "t2123397625": [
+      {
+        "id": 2123397625,
+        "title": "Dios Injusto",
+        "track_number": 1,
+        "duration": 300.0,
+        "file": {
+          "mp3-128": [
+            "https://t4.bcbits.com/stream/REDACTED/TESTSECRETVALUE.mp3"
+          ]
+        }
+      }
+    ],
+    "a1080021082": [
+      {
+        "id": 2200000001,
+        "title": "1983",
+        "track_number": 1,
+        "duration": 240.0,
+        "file": {
+          "mp3-128": [
+            "https://t4.bcbits.com/stream/REDACTED/TESTSECRETVALUE.mp3"
+          ],
+          "mp3-flac": [
+            "https://t4.bcbits.com/stream/REDACTED/TESTSECRETVALUE2.mp3"
+          ]
+        }
+      }
+    ]
+  },
+  "redownload_urls": {
+    "p331298714": "https://bandcamp.com/download?from=collection&payment_id=0&sig=TESTSECRETVALUE&sitem_id=331298714",
+    "p180948649": "https://bandcamp.com/download?from=collection&payment_id=0&sig=TESTSECRETVALUE&sitem_id=180948649",
+    "r132124417": "https://bandcamp.com/download?from=collection&payment_id=0&sig=TESTSECRETVALUE&sitem_id=132124417",
+    "t2123397625": "https://bandcamp.com/download?from=collection&payment_id=0&sig=TESTSECRETVALUE&sitem_id=2123397625"
+  }
+}

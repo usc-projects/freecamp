@@ -773,7 +773,11 @@ impl Pipeline {
             .map_err(|e| Error::io(&dir, e))?;
         let dest = dir.join(format!("{}.zip", safe(title)));
         let format_label = self.configured_format();
-        if self.ledger_completed_dir(page_url, &format_label, &dir) {
+        // `page_url` is a signed, expiring download link: persist only
+        // its redacted stable form (same purchase => same stored key
+        // across re-issued signatures), never the signed URL itself.
+        let stored_source = crate::free::redact_signed_url_params(page_url);
+        if self.ledger_completed_dir(&stored_source, &format_label, &dir) {
             self.log(LogLevel::Info, format!("skip (done): {}", dir.display()));
             return Ok(count_audio_files(&dir));
         }
@@ -781,8 +785,8 @@ impl Pipeline {
             crate::free::resolve_collection_download_url(&self.client, page_url, format).await?;
         let job_id = self.ledger_begin(
             "collection",
-            page_url,
-            page_url,
+            &stored_source,
+            &stored_source,
             &format_label,
             &dest,
             JobState::Downloading,
@@ -1289,7 +1293,9 @@ impl Pipeline {
         let job_id = self.ledger_begin(
             "track",
             &source_key,
-            &track.stream_url,
+            // Stable canonical provenance only: stream URLs are
+            // signed/expiring and must never be persisted.
+            &source_key,
             "MP3-128",
             &dest,
             JobState::Downloading,

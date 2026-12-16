@@ -5,6 +5,7 @@
 //! [`freecamp_core::pipeline::Pipeline`] for downloads and the protocol parsers
 //! for fetches, translating everything into events.
 
+use std::collections::HashSet;
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 
@@ -12,11 +13,15 @@ use freecamp_core::bandcamp::download::DownloadFormat;
 use freecamp_core::bandcamp::enrich::{enrich_tracks, EnrichOptions};
 use freecamp_core::bandcamp::page::{parse_album_page, AlbumPage};
 use freecamp_core::bandcamp::url::{classify_url, UrlKind};
-use freecamp_core::collection::{parse_collection, CollectionItem};
+use freecamp_core::collection::{
+    extract_fan_id, fetch_collection_items_page, resolve_fresh_collection_links,
+    CollectionIdentity, CollectionItem, CollectionItemsPage, FreshLinkOutcome,
+    COLLECTION_FIRST_TOKEN,
+};
 use freecamp_core::config::Settings;
 use freecamp_core::download::{download_file_observed, CancelFlag, FileProgress};
 use freecamp_core::http::{build_client, ClientOptions};
-use freecamp_core::ledger::{JobSeed, JobState, Ledger};
+use freecamp_core::ledger::{CollectionRef, CollectionStateRow, JobSeed, JobState, Ledger};
 use freecamp_core::model::{DescriptionState, LicenceKind, QualitySource, Track as ModelTrack};
 use freecamp_core::pipeline::{FnReporter, JobRequest, Pipeline, Progress, RunOptions};
 
@@ -148,13 +153,24 @@ pub enum Event {
         title: String,
         message: String,
     },
-    /// A purchased collection item.
+    /// A purchased collection item (stable identity:
+    /// account + item_id + item_type; tralbum_id may be 0 = unknown).
+    /// `download_url` is the transient signed owner link, if exposed.
     CollectionItem {
+        account: String,
         item_id: u64,
         item_type: String,
+        tralbum_id: u64,
+        canonical_url: Option<String>,
         title: String,
+        artist: Option<String>,
         download_url: Option<String>,
     },
+    /// A collection fetch finished and persisted to the ledger;
+    /// `known_total` is the recomputed persisted membership count.
+    /// The GUI reloads its rows from the ledger (signed download
+    /// URLs are never carried by collection rows).
+    CollectionFetchDone { account: String, known_total: i64 },
     /// Fetch finished.
     FetchDone,
     /// Graceful shutdown completed; worker terminates after this.
@@ -182,6 +198,9 @@ pub struct TrackRow {
     pub dl_total: u64,
     /// Numbering-gap placeholder (display-only, never selectable/actionable).
     pub is_placeholder: bool,
+    /// Restored-unverified marker (standalone tracks: persisted via
+    /// the snapshot entry's `needs_update`; cleared on fresh fetch).
+    pub needs_update: bool,
     /// Track-page description enrichment (Stage 3C; display is later UI work).
     pub description: Option<String>,
     pub description_state: DescriptionState,
@@ -455,6 +474,161 @@ async fn wait_tasks(tasks: &mut tokio::task::JoinSet<()>, timeout: std::time::Du
     }
 }
 
+/// Resolve (username, fan_id) for the signed-in account. The
+/// username comes from the /account page data; the fan_id from the
+/// `fan_data` object there, falling back to the public fan page.
+/// Either may be missing when not signed in / not exposed.
+async fn fetch_fan_account(client: &reqwest::Client) -> (String, Option<u64>) {
+    let mut username = String::new();
+    let mut fan_id = None;
+    if let Ok(resp) = client.get("https://bandcamp.com/account").send().await {
+        if resp.status().is_success() {
+            if let Ok(html) = resp.text().await {
+                let decoded = html.replace("&quot;", "\"");
+                username = decoded
+                    .find("\"username\":\"")
+                    .and_then(|p| {
+                        let rest = &decoded[p + 12..];
+                        rest.find('"').map(|e| rest[..e].to_string())
+                    })
+                    .unwrap_or_default();
+                fan_id = extract_fan_id(&decoded);
+            }
+        }
+    }
+    if fan_id.is_none() && !username.is_empty() {
+        let url = format!("https://bandcamp.com/{username}");
+        if let Ok(resp) = client.get(&url).send().await {
+            if resp.status().is_success() {
+                if let Ok(html) = resp.text().await {
+                    fan_id = extract_fan_id(&html.replace("&quot;", "\""));
+                }
+            }
+        }
+    }
+    (username, fan_id)
+}
+
+/// Persistable ledger `source_url` for a collection job: the public
+/// canonical URL when known, else a stable identity string. Signed
+/// download URLs are NEVER stored (they expire and are credentials).
+fn collection_source_url(it: &CollectionItem) -> String {
+    match &it.canonical_url {
+        Some(u) if !u.is_empty() => u.clone(),
+        _ => format!("collection:{}:{}", it.item_type, it.item_id),
+    }
+}
+
+/// Whether the boundary-stop incremental enumeration may be used.
+/// Permitted ONLY after a confirmed complete previous enumeration
+/// with no interrupted fetch since (`enumeration_complete=true` as
+/// read BEFORE this fetch's `begin`). Rows in `collection_items`
+/// alone prove nothing: an interrupted initial fetch leaves rows
+/// behind, and stopping at the first of them would never finish the
+/// enumeration; likewise an interrupted incremental fetch leaves its
+/// newest writes as false boundary markers. Any other state forces a
+/// full safe enumeration to `more_available=false`.
+fn collection_mode_incremental(prev_state: Option<&CollectionStateRow>) -> bool {
+    matches!(prev_state, Some(st) if st.complete)
+}
+
+/// Token-paginated enumeration loop: each page is upserted as one
+/// ledger transaction under `epoch`. In incremental mode the loop
+/// stops (without writing) at the first item in `known` (snapshot
+/// taken before `begin`); in full mode it runs to
+/// `more_available=false`. Any page/upsert failure aborts with the
+/// state left incomplete and prior batches persisted (stale-write
+/// protection is enforced by the ledger's epoch checks).
+async fn run_collection_enumeration<F, Fut>(
+    mut fetch_page: F,
+    ledger: &Ledger,
+    account: &str,
+    epoch: i64,
+    incremental: bool,
+    known: &HashSet<(u64, String)>,
+) -> Result<(), String>
+where
+    F: FnMut(String) -> Fut,
+    Fut: std::future::Future<Output = freecamp_core::Result<CollectionItemsPage>>,
+{
+    let mut token = COLLECTION_FIRST_TOKEN.to_string();
+    let mut sort_index: i64 = 0;
+    loop {
+        let page = fetch_page(token.clone()).await.map_err(|e| e.to_string())?;
+        let (prefix, boundary) = if incremental {
+            match page
+                .items
+                .iter()
+                .position(|it| known.contains(&(it.item_id, it.item_type.clone())))
+            {
+                Some(pos) => (page.items[..pos].to_vec(), true),
+                None => (page.items.clone(), false),
+            }
+        } else {
+            (page.items.clone(), false)
+        };
+        if !prefix.is_empty() {
+            let refs: Vec<CollectionRef> = prefix
+                .iter()
+                .enumerate()
+                .map(|(i, it)| CollectionRef {
+                    account: account.to_string(),
+                    item_id: it.item_id as i64,
+                    item_type: it.item_type.clone(),
+                    tralbum_id: it.tralbum_id as i64,
+                    canonical_url: it.canonical_url.clone(),
+                    sort_index: sort_index + i as i64,
+                    title: it.title.clone(),
+                    artist: it.artist.clone(),
+                    download_exposed: it.download_exposed,
+                    last_seen_epoch: epoch,
+                })
+                .collect();
+            sort_index += refs.len() as i64;
+            ledger
+                .upsert_collection_batch(account, epoch, &refs)
+                .map_err(|e| e.to_string())?;
+            // Persist stable tracklist fields (no URLs) for items
+            // whose tracklist was exposed in this response.
+            for it in &prefix {
+                if let Some(tracks) = &it.tracks {
+                    let track_refs: Vec<freecamp_core::ledger::CollectionTrackRef> = tracks
+                        .iter()
+                        .enumerate()
+                        .map(|(i, t)| freecamp_core::ledger::CollectionTrackRef {
+                            track_id: t.id as i64,
+                            track_number: t.track_number,
+                            title: t.title.clone(),
+                            artist: t.artist.clone(),
+                            duration_secs: t.duration_secs,
+                            formats: t.formats.join(","),
+                            sort_index: i as i64,
+                        })
+                        .collect();
+                    ledger
+                        .replace_collection_tracks(
+                            account,
+                            it.item_id as i64,
+                            &it.item_type,
+                            &track_refs,
+                        )
+                        .map_err(|e| e.to_string())?;
+                }
+            }
+        }
+        if boundary || !page.more_available {
+            return Ok(());
+        }
+        if page.items.is_empty() {
+            return Err("collection fetch: empty page while more available".into());
+        }
+        if page.last_token.is_empty() || page.last_token == token {
+            return Err("collection fetch: pagination token did not advance".into());
+        }
+        token = page.last_token;
+    }
+}
+
 async fn handle_fetch_collection(
     settings: &Settings,
     ev_tx: &tokio::sync::mpsc::UnboundedSender<Event>,
@@ -469,91 +643,113 @@ async fn handle_fetch_collection(
             return;
         }
     };
-    let account = match client
-        .get("https://bandcamp.com/account")
-        .send()
-        .await
-        .and_then(|r| r.error_for_status())
-    {
-        Ok(r) => r,
+    let (username, fan_id) = fetch_fan_account(&client).await;
+    if username.is_empty() {
+        let _ = ev_tx.send(Event::Log {
+            level: LogLevel::Error,
+            message: "collection: sign-in required (identity cookie missing)".into(),
+        });
+        return;
+    }
+    let Some(fan_id) = fan_id else {
+        let _ = ev_tx.send(Event::Log {
+            level: LogLevel::Error,
+            message: "collection: could not determine fan_id from the account page".into(),
+        });
+        return;
+    };
+    let Some(ledger) = ledger_for(settings) else {
+        let _ = ev_tx.send(Event::Log {
+            level: LogLevel::Error,
+            message: "collection: ledger unavailable".into(),
+        });
+        return;
+    };
+    // Snapshot of previously known membership (before this fetch's
+    // epoch) plus the PREVIOUS enumeration state, read before
+    // `begin` clears `complete`. Incremental boundary-stop mode is
+    // allowed only after a confirmed complete enumeration (see
+    // `collection_mode_incremental`); an interrupted previous fetch
+    // (initial or incremental) forces safe full recovery here.
+    let known_existing = match ledger.read_collection_items(&username) {
+        Ok(v) => v,
         Err(e) => {
             let _ = ev_tx.send(Event::Log {
                 level: LogLevel::Error,
-                message: format!("collection: {e} (identity cookie required)"),
+                message: format!("collection: {e}"),
             });
             return;
         }
     };
-    let account_html = match account.text().await {
-        Ok(h) => h,
+    let known: HashSet<(u64, String)> = known_existing
+        .iter()
+        .map(|r| (r.item_id as u64, r.item_type.clone()))
+        .collect();
+    let prev_state = match ledger.read_collection_state(&username) {
+        Ok(s) => s,
         Err(e) => {
             let _ = ev_tx.send(Event::Log {
                 level: LogLevel::Error,
-                message: format!("collection read: {e}"),
+                message: format!("collection: {e}"),
             });
             return;
         }
     };
-    // The owner download links render on the public fan page, not /account.
-    let decoded = account_html.replace("&quot;", "\"");
-    let username = decoded
-        .find("\"username\":\"")
-        .and_then(|p| {
-            let rest = &decoded[p + 12..];
-            rest.find('\"').map(|e| rest[..e].to_string())
-        })
-        .unwrap_or_default();
-    let collection_url = if username.is_empty() {
-        "https://bandcamp.com/account".to_string()
-    } else {
-        format!("https://bandcamp.com/{username}")
-    };
-    let resp = match client
-        .get(&collection_url)
-        .send()
-        .await
-        .and_then(|r| r.error_for_status())
-    {
-        Ok(r) => r,
+    let incremental = collection_mode_incremental(prev_state.as_ref());
+    let epoch = match ledger.begin_collection_fetch(&username) {
+        Ok(e) => e,
         Err(e) => {
             let _ = ev_tx.send(Event::Log {
                 level: LogLevel::Error,
-                message: format!("collection {collection_url}: {e}"),
+                message: format!("collection: {e}"),
             });
             return;
         }
     };
-    let html = match resp.text().await {
-        Ok(h) => h,
+    let outcome = run_collection_enumeration(
+        |token: String| {
+            let client = &client;
+            async move { fetch_collection_items_page(client, fan_id, &token, 100).await }
+        },
+        &ledger,
+        &username,
+        epoch,
+        incremental,
+        &known,
+    )
+    .await;
+    match outcome {
         Err(e) => {
             let _ = ev_tx.send(Event::Log {
                 level: LogLevel::Error,
-                message: format!("collection read: {e}"),
+                message: format!("collection fetch incomplete: {e}"),
             });
-            return;
         }
-    };
-    match parse_collection(&html) {
-        Ok(items) => {
-            let _ = ev_tx.send(Event::Log {
-                level: LogLevel::Info,
-                message: format!("collection: {} item(s)", items.len()),
-            });
-            for it in items {
-                let _ = ev_tx.send(Event::CollectionItem {
-                    item_id: it.item_id,
-                    item_type: it.item_type,
-                    title: it.title,
-                    download_url: it.download_url,
+        Ok(()) => match ledger.complete_collection_fetch(&username, epoch) {
+            Ok(total) => {
+                let _ = ev_tx.send(Event::Log {
+                    level: LogLevel::Info,
+                    message: format!(
+                        "collection: {total} item(s){}",
+                        if incremental {
+                            " (incremental update)"
+                        } else {
+                            " (full fetch)"
+                        }
+                    ),
+                });
+                let _ = ev_tx.send(Event::CollectionFetchDone {
+                    account: username,
+                    known_total: total,
                 });
             }
-        }
-        Err(e) => {
-            let _ = ev_tx.send(Event::Log {
-                level: LogLevel::Warn,
-                message: format!("collection parse: {e}"),
-            });
-        }
+            Err(e) => {
+                let _ = ev_tx.send(Event::Log {
+                    level: LogLevel::Error,
+                    message: format!("collection: {e}"),
+                });
+            }
+        },
     }
 }
 
@@ -589,6 +785,17 @@ async fn handle_collection_download(
             return;
         }
     };
+    // Fresh links are resolved per item via search_items; that needs
+    // the account fan_id (derived once, never persisted).
+    let (_account, fan_id) = fetch_fan_account(&client).await;
+    let Some(fan_id) = fan_id else {
+        let _ = ev_tx.send(Event::Log {
+            level: LogLevel::Error,
+            message: "collection download: could not determine fan_id (sign-in required)".into(),
+        });
+        let _ = ev_tx.send(Event::Finished { jobs: 0, files: 0 });
+        return;
+    };
     let cancel = CancelFlag::new();
     register_flag(active_flags, cancel.clone());
     let format = DownloadFormat::from_name(&settings.free.format).unwrap_or(DownloadFormat::Flac);
@@ -611,9 +818,6 @@ async fn handle_collection_download(
             });
             break;
         }
-        let Some(page_url) = it.download_url.as_deref() else {
-            continue;
-        };
         let title = if it.title.trim().is_empty() {
             format!("item-{}", it.item_id)
         } else {
@@ -669,17 +873,91 @@ async fn handle_collection_download(
             });
             continue;
         }
+        // Fresh-link resolution via search_items: search by the
+        // stored title, match by stable ids, hand the transient
+        // redownload URL straight to the pagedata resolver. Nothing
+        // here writes the Collection or stores the signed URL.
+        let identity = CollectionIdentity {
+            item_id: it.item_id,
+            item_type: it.item_type.clone(),
+            tralbum_id: it.tralbum_id,
+        };
+        let page_url =
+            match resolve_fresh_collection_links(&client, fan_id, &identity, &it.title).await {
+                FreshLinkOutcome::Resolved(links) => links.redownload_url,
+                FreshLinkOutcome::NotFound => {
+                    let _ = ev_tx.send(Event::Log {
+                        level: LogLevel::Warn,
+                        message: format!("resolve {title}: not found in collection search"),
+                    });
+                    continue;
+                }
+                FreshLinkOutcome::Ambiguous => {
+                    let _ = ev_tx.send(Event::Log {
+                        level: LogLevel::Warn,
+                        message: format!("resolve {title}: ambiguous collection match"),
+                    });
+                    continue;
+                }
+                FreshLinkOutcome::FoundNoRedownloadUrl => {
+                    let _ = ev_tx.send(Event::Log {
+                        level: LogLevel::Warn,
+                        message: format!("resolve {title}: no download link exposed"),
+                    });
+                    continue;
+                }
+                FreshLinkOutcome::ApiError(m) => {
+                    let _ = ev_tx.send(Event::Log {
+                        level: LogLevel::Error,
+                        message: format!("resolve {title}: {m}"),
+                    });
+                    continue;
+                }
+            };
         let direct =
-            match freecamp_core::free::resolve_collection_download_url(&client, page_url, format)
+            match freecamp_core::free::resolve_collection_download_url(&client, &page_url, format)
                 .await
             {
                 Ok(u) => u,
-                Err(e) => {
-                    let _ = ev_tx.send(Event::Log {
-                        level: LogLevel::Error,
-                        message: format!("resolve {title}: {e}"),
-                    });
-                    continue;
+                Err(_) => {
+                    // The signed link may have expired between search and
+                    // use: re-resolve ONCE via a fresh search_items call.
+                    let retry_url =
+                        match resolve_fresh_collection_links(&client, fan_id, &identity, &it.title)
+                            .await
+                        {
+                            FreshLinkOutcome::Resolved(links) => Some(links.redownload_url),
+                            _ => None,
+                        };
+                    match retry_url {
+                        Some(u2) => {
+                            match freecamp_core::free::resolve_collection_download_url(
+                                &client, &u2, format,
+                            )
+                            .await
+                            {
+                                Ok(u) => u,
+                                Err(_) => {
+                                    let _ = ev_tx.send(Event::Log {
+                                        level: LogLevel::Error,
+                                        message: format!(
+                                            "resolve {title}: download link expired/unavailable"
+                                        ),
+                                    });
+                                    continue;
+                                }
+                            }
+                        }
+                        None => {
+                            let _ = ev_tx.send(Event::Log {
+                                level: LogLevel::Error,
+                                message: format!(
+                                    "resolve {title}: download link expired/unavailable"
+                                ),
+                            });
+                            continue;
+                        }
+                    }
                 }
             };
         let dest = dir.join(format!("{}.zip", collection_safe(&title)));
@@ -687,7 +965,8 @@ async fn handle_collection_download(
             l.upsert_job(&JobSeed {
                 kind: "collection".into(),
                 source_key: source_key.clone(),
-                source_url: page_url.to_string(),
+                // Stable provenance only — never the signed URL.
+                source_url: collection_source_url(it),
                 format_label: format_label.clone(),
                 dest_final: dest.clone(),
                 dest_part: freecamp_core::download::part_path(&dest),
@@ -977,6 +1256,7 @@ fn emit_page(
             dl_received: 0,
             dl_total: 0,
             is_placeholder: t.is_placeholder,
+            needs_update: false,
             description: t.description.clone(),
             description_state: t.description_state,
             licence_kind: t.licence_kind,
@@ -1260,6 +1540,268 @@ async fn handle_download(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn collection_source_url_never_uses_signed_download_url() {
+        // Persisted job provenance must be stable and public: the
+        // canonical URL when known, else the stable identity string.
+        // A signed download_url (even if present on the row) must
+        // never be written to the ledger.
+        let mut it = CollectionItem {
+            item_id: 15047877,
+            item_type: "album".into(),
+            download_url: Some("https://bandcamp.com/download?sig=SOURCESECRET".into()),
+            canonical_url: Some("https://x.bandcamp.com/album/dios".into()),
+            ..CollectionItem::default()
+        };
+        let stored = collection_source_url(&it);
+        assert_eq!(stored, "https://x.bandcamp.com/album/dios");
+        assert!(!stored.contains("SOURCESECRET"));
+        it.canonical_url = None;
+        let stored = collection_source_url(&it);
+        assert_eq!(stored, "collection:album:15047877");
+        assert!(!stored.contains("SOURCESECRET"));
+    }
+
+    // ---- Stage 5B.3.1: interrupted-enumeration recovery ----
+
+    fn enum_page_item(id: u64) -> freecamp_core::collection::CollectionPageItem {
+        freecamp_core::collection::CollectionPageItem {
+            item_id: id,
+            item_type: "album".into(),
+            tralbum_id: id,
+            tralbum_type: "a".into(),
+            title: format!("Rel {id}"),
+            artist: format!("Band {id}"),
+            tracks: None,
+            canonical_url: format!("https://x.bandcamp.com/album/rel-{id}"),
+            download_exposed: false,
+        }
+    }
+
+    fn enum_page(ids: &[u64], more: bool, token: &str) -> Result<CollectionItemsPage, String> {
+        Ok(CollectionItemsPage {
+            items: ids.iter().map(|&id| enum_page_item(id)).collect(),
+            more_available: more,
+            last_token: token.into(),
+        })
+    }
+
+    /// Production fetch sequence with a scripted page source: known
+    /// snapshot + previous state are read BEFORE `begin`, the mode
+    /// comes from `collection_mode_incremental`, then the shared
+    /// enumeration loop runs and completion is marked on success.
+    async fn drive_collection_fetch(
+        ledger: &Ledger,
+        account: &str,
+        pages: Vec<Result<CollectionItemsPage, String>>,
+        calls: std::sync::Arc<std::sync::atomic::AtomicUsize>,
+    ) -> Result<(), String> {
+        use std::collections::VecDeque;
+        let known_existing = ledger.read_collection_items(account).unwrap();
+        let known: HashSet<(u64, String)> = known_existing
+            .iter()
+            .map(|r| (r.item_id as u64, r.item_type.clone()))
+            .collect();
+        let prev_state = ledger.read_collection_state(account).unwrap();
+        let incremental = collection_mode_incremental(prev_state.as_ref());
+        let epoch = ledger.begin_collection_fetch(account).unwrap();
+        let mut queue: VecDeque<Result<CollectionItemsPage, String>> = pages.into();
+        let mut fetch = move |_token: String| {
+            calls.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            let item = queue.pop_front().unwrap_or_else(|| {
+                Ok(CollectionItemsPage {
+                    items: Vec::new(),
+                    more_available: false,
+                    last_token: String::new(),
+                })
+            });
+            Box::pin(async move { item.map_err(freecamp_core::Error::other) })
+                as std::pin::Pin<
+                    Box<
+                        dyn std::future::Future<Output = freecamp_core::Result<CollectionItemsPage>>
+                            + Send,
+                    >,
+                >
+        };
+        run_collection_enumeration(&mut fetch, ledger, account, epoch, incremental, &known).await?;
+        ledger
+            .complete_collection_fetch(account, epoch)
+            .map(|_| ())
+            .map_err(|e| e.to_string())
+    }
+
+    fn calls_counter() -> std::sync::Arc<std::sync::atomic::AtomicUsize> {
+        std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0))
+    }
+
+    fn ledger_ids(ledger: &Ledger, account: &str) -> HashSet<i64> {
+        ledger
+            .read_collection_items(account)
+            .unwrap()
+            .iter()
+            .map(|r| r.item_id)
+            .collect()
+    }
+
+    #[tokio::test]
+    async fn interrupted_initial_fetch_recovers_by_full_enumeration() {
+        let ledger = Ledger::open_memory().unwrap();
+        // First attempt: two pages land, third fails mid-enumeration.
+        let calls = calls_counter();
+        let attempt = drive_collection_fetch(
+            &ledger,
+            "acct",
+            vec![
+                enum_page(&[50, 49], true, "t1"),
+                enum_page(&[48, 47], true, "t2"),
+                Err("network down".into()),
+            ],
+            calls,
+        )
+        .await;
+        assert!(attempt.is_err());
+        let st = ledger.read_collection_state("acct").unwrap().unwrap();
+        assert!(!st.complete, "interrupted initial fetch stays incomplete");
+        assert_eq!(ledger_ids(&ledger, "acct"), HashSet::from([50, 49, 48, 47]));
+        // Recovery: previous state is incomplete, so the mode must be
+        // FULL even though rows exist — enumeration runs past the
+        // already-imported pages to the end (46, 45 included).
+        let calls = calls_counter();
+        drive_collection_fetch(
+            &ledger,
+            "acct",
+            vec![
+                enum_page(&[50, 49], true, "t1"),
+                enum_page(&[48, 47], true, "t2"),
+                enum_page(&[46, 45], false, ""),
+            ],
+            calls,
+        )
+        .await
+        .unwrap();
+        assert_eq!(
+            ledger_ids(&ledger, "acct"),
+            HashSet::from([50, 49, 48, 47, 46, 45]),
+            "recovery reached records after the already-imported ones"
+        );
+        let st = ledger.read_collection_state("acct").unwrap().unwrap();
+        assert!(st.complete);
+        assert_eq!(st.known_total, 6);
+    }
+
+    #[tokio::test]
+    async fn interrupted_incremental_recovers_fully_including_gap_item() {
+        let ledger = Ledger::open_memory().unwrap();
+        // Seed a confirmed-complete collection.
+        drive_collection_fetch(
+            &ledger,
+            "acct",
+            vec![enum_page(&[10, 9, 8], false, "")],
+            calls_counter(),
+        )
+        .await
+        .unwrap();
+        assert!(
+            ledger
+                .read_collection_state("acct")
+                .unwrap()
+                .unwrap()
+                .complete
+        );
+        // Incremental attempt: new items 13, 12 land, then failure
+        // before the boundary item is reached.
+        let attempt = drive_collection_fetch(
+            &ledger,
+            "acct",
+            vec![enum_page(&[13, 12], true, "t1"), Err("network down".into())],
+            calls_counter(),
+        )
+        .await;
+        assert!(attempt.is_err());
+        assert!(
+            !ledger
+                .read_collection_state("acct")
+                .unwrap()
+                .unwrap()
+                .complete
+        );
+        assert_eq!(
+            ledger_ids(&ledger, "acct"),
+            HashSet::from([13, 12, 10, 9, 8])
+        );
+        // Recovery: state is incomplete, so the next fetch must NOT
+        // stop at 13 (written by the interrupted attempt). Full
+        // enumeration includes 11, which sits between 12 and the old
+        // boundary item 10 and would otherwise be missed forever.
+        drive_collection_fetch(
+            &ledger,
+            "acct",
+            vec![enum_page(&[13, 12, 11, 10, 9, 8], false, "")],
+            calls_counter(),
+        )
+        .await
+        .unwrap();
+        assert_eq!(
+            ledger_ids(&ledger, "acct"),
+            HashSet::from([13, 12, 11, 10, 9, 8]),
+            "gap item 11 recovered by full enumeration"
+        );
+        let st = ledger.read_collection_state("acct").unwrap().unwrap();
+        assert!(st.complete);
+        assert_eq!(st.known_total, 6);
+    }
+
+    #[tokio::test]
+    async fn completed_state_incremental_still_stops_at_first_known() {
+        let ledger = Ledger::open_memory().unwrap();
+        drive_collection_fetch(
+            &ledger,
+            "acct",
+            vec![enum_page(&[10, 9, 8], false, "")],
+            calls_counter(),
+        )
+        .await
+        .unwrap();
+        // Normal incremental: one new item (11), then the first
+        // previously known item (10) is the boundary. Page 2 must
+        // never be fetched.
+        let calls = calls_counter();
+        drive_collection_fetch(
+            &ledger,
+            "acct",
+            vec![
+                enum_page(&[11, 10, 9], true, "t1"),
+                enum_page(&[8], false, ""),
+            ],
+            calls.clone(),
+        )
+        .await
+        .unwrap();
+        assert_eq!(
+            calls.load(std::sync::atomic::Ordering::SeqCst),
+            1,
+            "incremental stopped at first known item without fetching more"
+        );
+        assert_eq!(ledger_ids(&ledger, "acct"), HashSet::from([11, 10, 9, 8]));
+        let st = ledger.read_collection_state("acct").unwrap().unwrap();
+        assert!(st.complete);
+        assert_eq!(st.known_total, 4);
+    }
+
+    #[test]
+    fn incremental_mode_requires_confirmed_complete_state() {
+        let mk = |complete: bool| CollectionStateRow {
+            complete,
+            last_fetch_at: 0,
+            known_total: 3,
+            fetch_epoch: 1,
+            fetch_started_at: 0,
+        };
+        assert!(!collection_mode_incremental(None));
+        assert!(!collection_mode_incremental(Some(&mk(false))));
+        assert!(collection_mode_incremental(Some(&mk(true))));
+    }
 
     #[test]
     fn shutdown_is_acknowledged_and_thread_terminates() {

@@ -34,6 +34,7 @@ JSON equality modulo those redactions and `file` URL values).
 | TS14a | `TS14a.html` | S14 free track page |
 | TS4pa/TS4pb | `TS4pa.html`, `TS4pb.html` | S4+ Alter track pages (paid per-track) |
 | S12 | `S12-collection.html` | public collection, identity/order only |
+| S16 | `S16-search-items.json` | `search_items` response (sanitized live public probe, Stage 5B.3; signed URLs redacted, track entry synthesized — see `_note` in the file) |
 | S13b | `S13b-subscribe.html` | subscribe landing excerpt (public) |
 | S13p | `S13p-merch.html` | merch grid excerpt |
 

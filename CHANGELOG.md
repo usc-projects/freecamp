@@ -56,6 +56,28 @@ Version format: `MAJOR.MINOR.REVISION.BUILD` (see `VERSION` and
 - Expanded track metadata and licensing information using Bandcamp track-page
   details, while keeping streaming, official downloads, free downloads and
   unreleased status distinct.
+- Collection fetching now persists the purchased collection to the download
+  ledger: a first fetch enumerates the whole collection, later fetches stop
+  at the first previously known item, and an interrupted fetch stays marked
+  incomplete with already-fetched items kept. Collection downloads resolve
+  a fresh Bandcamp download link for the exact item (matched by stable
+  identifiers, never by title alone) at download time; expired links are
+  re-resolved automatically. Signed download links are kept only in memory
+  and are never stored or logged.
+- The purchased Collection is now a persistent local catalogue: it is
+  restored from the ledger at every startup (including artists and
+  tracklists) with no network access, supports local text filtering and
+  sorting over the whole collection, and marks interrupted enumerations
+  as incomplete instead of presenting them as a finished library.
+- Crash recovery now restores the full Free List interface state after
+  an abnormal exit: hidden-track placeholders, selections and focus,
+  expanded/collapsed groups and albums, the active view and settings
+  tab, filters, sorting, and scroll positions. The snapshot is updated
+  periodically during work, is removed when the Free List becomes
+  empty and on confirmed normal exit (settings are saved only after
+  the worker confirms shutdown), and a corrupted snapshot is preserved
+  for diagnostics instead of being silently discarded. Download jobs
+  and partial files remain independent of the snapshot in the ledger.
 
 ### Fixed
 
@@ -73,6 +95,11 @@ Version format: `MAJOR.MINOR.REVISION.BUILD` (see `VERSION` and
   HTTP range or HEAD requests.
 - Fixed Firefox trust setup for interactive CAPTCHA sessions so the temporary
   local certificate is recognized by the disposable browser profile.
+- Fixed Collection fetching: repeated fetches no longer duplicate rows,
+  titles with HTML entities (such as `&`) display correctly, and each
+  collection item now carries its real tralbum identity and release link
+  when the page exposes them. A valid empty collection is now reported as
+  empty instead of a parse failure.
 - Fixed multi-track metadata editing: equal values now show their common
   value, all-empty fields stay empty, differing values keep their individual
   values until edited, and the display placeholder can never be saved as a

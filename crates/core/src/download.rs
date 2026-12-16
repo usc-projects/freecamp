@@ -697,7 +697,10 @@ fn fresh_state(url: &str, probe: &Probe, opts: &DownloadOptions, force_single: b
     };
     RangeState {
         version: 1,
-        url: url.to_string(),
+        // Persist only the redacted form: download URLs are often
+        // signed/expiring and must not sit in sidecar files at rest.
+        // Resume compares redacted-to-redacted (see download_inner).
+        url: crate::free::redact_signed_url_params(url),
         etag: probe.etag.clone(),
         last_modified: probe.last_modified.clone(),
         total: probe.total,
@@ -749,7 +752,7 @@ async fn download_inner_mode(
     let mut state: Option<RangeState> = None;
     if opts.resume {
         if let Some(mut s) = load_sidecar(&sidecar) {
-            let mut valid = s.url == url;
+            let mut valid = s.url == crate::free::redact_signed_url_params(url);
             if valid {
                 if let (Some(a), Some(b)) = (&s.etag, &probe.etag) {
                     valid &= a == b;

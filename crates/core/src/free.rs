@@ -305,6 +305,45 @@ pub fn page_to_release(page_html: &str) -> Result<Release> {
     }
 }
 
+/// Replace values of signed/credential query parameters (`sig`,
+/// `fsig`, `token`, `t`, `ts`, `expires`, `payment_id`, …) with
+/// `REDACTED`, keeping the URL structure and stable parameters
+/// (e.g. `sitem_id`, `from`). Applied before any URL is persisted
+/// (ledger job keys/URLs, download sidecars) so expiring signed
+/// links never reach disk, while the same purchase still derives
+/// the same stable stored form across re-issued signatures.
+pub fn redact_signed_url_params(url: &str) -> String {
+    let Some((base, query)) = url.split_once('?') else {
+        return url.to_string();
+    };
+    let parts: Vec<String> = query
+        .split('&')
+        .map(|pair| {
+            let key = pair.split('=').next().unwrap_or(pair);
+            let signed = matches!(
+                key.to_ascii_lowercase().as_str(),
+                "sig"
+                    | "fsig"
+                    | "token"
+                    | "t"
+                    | "ts"
+                    | "expires"
+                    | "expiry"
+                    | "payment_id"
+                    | "hmac"
+                    | "signature"
+                    | "key"
+            );
+            if signed && pair.contains('=') {
+                format!("{key}=REDACTED")
+            } else {
+                pair.to_string()
+            }
+        })
+        .collect();
+    format!("{base}?{}", parts.join("&"))
+}
+
 /// Resolve a **purchased/collection** download URL from a download page.
 ///
 /// The page (e.g. `https://bandcamp.com/download?from=collection&payment_id=...&sig=...&sitem_id=...`)
@@ -318,9 +357,13 @@ pub async fn resolve_collection_download_url(
 ) -> Result<String> {
     let resp = client.get(page_url).send().await?;
     if !resp.status().is_success() {
-        let detail = crate::http::response_error_body(resp).await;
+        let status = resp.status();
+        let _ = crate::http::response_error_body(resp).await;
+        // The page URL is signed/credential-bearing: never embed it
+        // (or the response body) in errors that may reach logs.
         return Err(Error::other(format!(
-            "collection download page failed for {page_url}: {detail}"
+            "collection download page failed (http {})",
+            status.as_u16()
         )));
     }
     let html = resp.text().await?;
@@ -393,6 +436,27 @@ pub async fn prepare_collection_download(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn redact_signed_url_params_drops_credentials_keeps_stable_params() {
+        let url = "https://bandcamp.com/download?from=collection&payment_id=487552478&sig=SECRET&sitem_id=411393594&token=TOK&expires=999&t=abc";
+        let out = redact_signed_url_params(url);
+        assert!(!out.contains("SECRET"), "{out}");
+        assert!(!out.contains("487552478"), "{out}");
+        assert!(!out.contains("TOK"), "{out}");
+        assert!(out.contains("sitem_id=411393594"), "{out}");
+        assert!(out.contains("from=collection"), "{out}");
+        // Stable identity across re-issued signatures (same stored form).
+        let again = redact_signed_url_params(
+            "https://bandcamp.com/download?from=collection&payment_id=999&sig=OTHER&sitem_id=411393594&token=X&expires=1&t=z",
+        );
+        assert_eq!(out, again);
+        // No query string: unchanged.
+        assert_eq!(
+            redact_signed_url_params("https://x.bandcamp.com/album/y"),
+            "https://x.bandcamp.com/album/y"
+        );
+    }
 
     #[test]
     fn first_link_extracts() {
