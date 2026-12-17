@@ -30,52 +30,31 @@ cargo test
    focused tests.
 3. Run the local checks (PowerShell on Windows is the primary development and
    test environment):
-
    ```powershell
    cargo fmt --all --check
    cargo clippy --all-targets -- -D warnings
    cargo test --workspace --locked
    cargo build --release --workspace --locked
    ```
-
 4. Update `CHANGELOG.md` for user-visible changes. Follow the categories and
    release-section rules in `AGENTS.md`; do not add an `Unreleased` section.
-5. Apply the four-component version algorithm in
-   `docs/concept/versioning.md` only for application-code changes under
-   `crates/`. Documentation-only and CI/workflow-only changes do not bump the
+5. Apply the four-component version algorithm in only for application-code changes
+   under `crates/`. Documentation-only and CI/workflow-only changes do not bump the
    application version. When a version changes, synchronize `VERSION`,
-   `Cargo.toml` and the README badge.
+   `Cargo.toml` and the `README.md` badge.
 6. Open a pull request.
 
 ## Versioning
 
-Freecamp uses `MAJOR.MINOR.REVISION.BUILD`:
+A 4-part scheme: `MAJOR.MINOR.REVISION.BUILD`:
 
-- `REVISION` — ordinary application-code changes, 0–99, carries into
-  `MINOR`.
-- `MINOR` — significant user-visible features; resets `REVISION` to 0;
-  0–99, carries into `MAJOR`.
-- `MAJOR` — advances only when `MINOR` would overflow past 99.
-- `BUILD` — ever-increasing counter; it never resets.
-
-The canonical algorithm and examples are in
-[`docs/concept/versioning.md`](docs/concept/versioning.md).
-
-## GitHub Actions
-
-GitHub Actions are manual to conserve the monthly minutes budget. Use the
-single [Release Builder](.github/workflows/build.yml) workflow from the
-repository's **Actions** tab:
-
-- `check` validates the source without creating a release;
-- `all` prepares the versioned GitHub Release and builds all supported
-  platform packages;
-- a `release-*` choice builds only the selected platform after checks.
-
-The release matrix builds Linux x64, Windows x64/ARM64 and macOS x64/ARM64.
-Each package contains both the CLI and GUI executables. Published packages are
-attached to the corresponding GitHub Release. The separate GitLab mirror is
-configured in `.gitlab-ci.yml`.
+- `MAJOR` — [range 0-∞] — increments when `MINOR` overflows past 99 or manually
+   on special decision, then — `MINOR` and `REVISION` are reset to 0;
+- `MINOR` — [range 0–99] — increments when `REVISION` overflows past 99 or manually
+   when significant new functionality added, then `REVISION` is reset to 0;
+- `REVISION` — [range 0–99] — increments with each code change, except
+   when it is reset to 0 by `MAJOR` or `MINOR` advancement;
+- `BUILD` — [range 0-∞] — increments with each code change and never resets.
 
 ## Changelog
 

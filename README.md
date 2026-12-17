@@ -7,7 +7,7 @@
 **A fast, compact, cross-platform Bandcamp downloader written in pure Rust.**
 
 [![License: GPL v3](https://img.shields.io/badge/License-GPLv3-blue.svg)](LICENSE)
-![Version](https://img.shields.io/badge/version-0.2.0.44-green.svg)
+![Version](https://img.shields.io/badge/version-0.2.2.44-green.svg)
 [![Platform](https://img.shields.io/badge/platform-Windows%20%7C%20Linux%20%7C%20macOS-lightgrey.svg)](#)
 
 Freecamp downloads albums, tracks and purchased collection items from Bandcamp —
@@ -63,14 +63,15 @@ See [`CHANGELOG.md`](CHANGELOG.md) for user-visible changes and
 
 ## Installation
 
-Prebuilt packages are published on demand to [GitHub Releases](https://github.com/usc-projects/freecamp/releases) for these native targets:
+Prebuilt packages are published to [GitHub Releases](https://github.com/usc-projects/freecamp/releases) for these native targets:
 <pre>
-| Platform | CPU architecture    | Package                       |
-| Linux    | x86_64              | `freecamp-linux-x64.tar.gz`   |
-| Windows  | x86_64              | `freecamp-windows-x64.zip`    |
-| Windows  | ARM64               | `freecamp-windows-arm64.zip`  |
-| macOS    | Intel x86_64        | `freecamp-macos-x64.tar.gz`   |
-| macOS    | Apple Silicon ARM64 | `freecamp-macos-arm64.tar.gz` |
+| Platform | Architecture | Package |
+|---|---|---|
+| Windows | x64 | `freecamp-v0.2.2.44-win-x64.zip` |
+| Windows | ARM64 | `freecamp-v0.2.2.44-win-arm64.zip` |
+| Linux | x64 | `freecamp-v0.2.2.44-linux-x64.zip` |
+| macOS | x64 (Intel) | `freecamp-v0.2.2.44-mac-x64.zip` |
+| macOS | ARM64 (Apple Silicon) | `freecamp-v0.2.2.44-mac-arm64.zip` |
 </pre>
 ### Linux compatibility
 

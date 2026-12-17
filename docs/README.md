@@ -11,7 +11,6 @@
 - [Менеджер закачек](concept/download-manager.md) — многопоточность, докачка.
 - [Обложки и графика](concept/artwork.md) — размеры, сигнатуры форматов.
 - [Руководство по CLI](guide/cli.md) — консольный интерфейс для агентов.
-- [Версионирование](concept/versioning.md) — схема `MAJOR.MINOR.REVISION.BUILD`.
 - [Архитектура](concept/architecture.md) — слои, потоки, крейты.
 - [Архитектура GUI](concept/gui.md) — egui, разделение потоков, раскладка.
 
@@ -43,8 +42,3 @@ Freecamp — кроссплатформенный даунлодер Bandcamp н
    AppData/`~/.config`/реестр — по желанию пользователя.
 4. **Проверяемость.** `cargo build/test/clippy/fmt` перед завершением.
 5. **Актуальность документации.** Документы обновляются вместе с кодом.
-
-## Версии
-
-Схема `MAJOR.MINOR.REVISION.BUILD`. Подробности — в
-[versioning.md](concept/versioning.md). Лог изменений — `CHANGELOG.md`.

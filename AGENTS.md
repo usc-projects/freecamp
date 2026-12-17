@@ -29,29 +29,6 @@ foobar2000-compatible title formatting.
 - **Verify before claiming completion.** Report only checks that were actually
   run and their real results.
 
-## Versioning
-
-Freecamp uses `MAJOR.MINOR.REVISION.BUILD`. The canonical algorithm is
-documented in the generalized knowledge-base standard
-`20-knowledge/development/tools/application-versioning.md` (summary and
-Freecamp instantiation in `docs/concept/versioning.md`) and implemented by
-the tested `bump_code_change()` and `bump_minor_feature()` functions in
-`crates/core/src/version.rs`. Do not duplicate or reinterpret that algorithm.
-
-- The version changes only when application code under `crates/` changes.
-  Documentation-only, CI, workflow and maintenance-script changes do not bump
-  the application version.
-- An ordinary application-code change increments `REVISION` and `BUILD`.
-- A significant user-visible feature increments `MINOR`, resets
-  `REVISION` to 0 and increments `BUILD`.
-- `BUILD` is an ever-increasing counter and never resets.
-- The build process only reads `VERSION`; it must never increment or write it.
-- When the application version changes, keep these values synchronized:
-  - root `VERSION`: full four-component version;
-  - `Cargo.toml` workspace package version: first three components;
-  - README version badge: full four-component version.
-- Do not bump the version just because a release is built or published.
-
 ## Changelog rules
 
 `CHANGELOG.md` is release history only. Keep agent instructions and maintenance
@@ -60,7 +37,7 @@ rules in this file, not in the changelog.
 - Do not use an `Unreleased` section. Record user-visible changes directly
   under the version currently stored in `VERSION`.
 - The top version heading must match `VERSION` exactly:
-  `## [MAJOR.MINOR.REVISION.BUILD]`.
+  `## [VERSION]`.
 - Add a new version section at the top when the version changes. Preserve all
   previous version sections and their historical entries.
 - Use only these category headings, and include a category only when it has
@@ -98,7 +75,7 @@ rules in this file, not in the changelog.
    only when application code under `crates/` changes; do not bump for
    documentation-only or workflow-only work.
 6. When changing the application version, synchronize `VERSION`,
-   `Cargo.toml`, and the README badge.
+   `Cargo.toml`, and the `README.md` badge.
 7. Review the final diff, report what changed and what was actually verified.
 8. Keep the README contributor credits and program information accurate; add
    yourself only when you made a substantive contribution that belongs there.

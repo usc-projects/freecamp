@@ -1,10 +1,6 @@
 # Changelog
 
-All notable user-visible changes to Freecamp are documented here.
-Version format: `MAJOR.MINOR.REVISION.BUILD` (see `VERSION` and
-`docs/concept/versioning.md`).
-
-## [0.2.0.44]
+## [0.2.2.44]
 
 ### Added
 
