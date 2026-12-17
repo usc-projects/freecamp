@@ -78,6 +78,11 @@ Version format: `MAJOR.MINOR.REVISION.BUILD` (see `VERSION` and
   the worker confirms shutdown), and a corrupted snapshot is preserved
   for diagnostics instead of being silently discarded. Download jobs
   and partial files remain independent of the snapshot in the ledger.
+- Collection view state (active view, filter, sort, scroll position
+  and selection) is now stored separately from the crash snapshot, so
+  it survives an empty Free List and normal exits while never
+  resurrecting an old Free List; the collection itself always comes
+  from the local ledger.
 
 ### Fixed
 

@@ -268,6 +268,103 @@ pub fn remove_snapshot(config_path: &Path) {
     let _ = std::fs::remove_file(snapshot_path(config_path));
 }
 
+// ---- Collection UI view state (Stage 5B.6) ----
+//
+// Deliberately separate from the crash snapshot above: the
+// Collection is a permanent SQLite library, and its *view state*
+// (active view, filter, sort, scroll, selection by stable identity)
+// is ordinary UI preference state that must survive independently
+// of the Free List — including when the Free List is empty or the
+// snapshot is removed on normal exit. Entries/tracklists are never
+// copied here; they are restored from SQLite. This file is a
+// persistent preference (written on confirmed shutdown and on
+// debounced UI changes), not a crash-recovery artifact.
+
+/// Persistent Collection view state (`collection-view.json`).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct CollectionViewState {
+    pub version: u32,
+    /// Text filter over the whole collection.
+    #[serde(default)]
+    pub filter: String,
+    /// Sort: `"bandcamp"`/`"title-asc"`/`"title-desc"`/`"artist-asc"`.
+    #[serde(default)]
+    pub sort: String,
+    /// Vertical scroll offset in pixels.
+    #[serde(default)]
+    pub scroll_y: f32,
+    /// Selected rows by stable identity.
+    #[serde(default)]
+    pub selection: Vec<CollectionSelectionKey>,
+    /// Whether the Collection view was the active catalogue view.
+    #[serde(default)]
+    pub active_view_collection: bool,
+}
+
+impl Default for CollectionViewState {
+    fn default() -> Self {
+        Self {
+            version: 1,
+            filter: String::new(),
+            sort: String::new(),
+            scroll_y: 0.0,
+            selection: Vec::new(),
+            active_view_collection: false,
+        }
+    }
+}
+
+/// Path of the persistent Collection view-state file (next to config).
+pub fn collection_view_path(config_path: &Path) -> PathBuf {
+    config_path.with_file_name("collection-view.json")
+}
+
+/// Write Collection view state atomically (same protocol as the
+/// crash snapshot: temp + fsync + rename via `atomic_write`).
+pub fn write_collection_view_state(config_path: &Path, state: &CollectionViewState) -> Result<()> {
+    let path = collection_view_path(config_path);
+    let text = serde_json::to_string_pretty(state)?;
+    crate::config::atomic_write(&path, text.as_bytes()).map_err(|e| Error::io(&path, e))?;
+    Ok(())
+}
+
+/// Outcome of loading Collection view state (mirrors snapshot
+/// handling: corruption is preserved aside, never silent).
+#[derive(Debug, Clone, PartialEq)]
+pub enum CollectionViewLoad {
+    Loaded(Box<CollectionViewState>),
+    Absent,
+    Corrupt { preserved: Option<PathBuf> },
+}
+
+/// Load Collection view state with explicit corruption handling.
+pub fn load_collection_view_state(config_path: &Path) -> CollectionViewLoad {
+    let path = collection_view_path(config_path);
+    let text = match std::fs::read_to_string(&path) {
+        Ok(t) => t,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return CollectionViewLoad::Absent,
+        Err(_) => return CollectionViewLoad::Corrupt { preserved: None },
+    };
+    match serde_json::from_str::<CollectionViewState>(&text) {
+        Ok(state) if state.version == 1 => CollectionViewLoad::Loaded(Box::new(state)),
+        _ => CollectionViewLoad::Corrupt {
+            preserved: preserve_aside(&path, "collection-view.json.broken"),
+        },
+    }
+}
+
+fn preserve_aside(path: &Path, prefix: &str) -> Option<PathBuf> {
+    let stamp = now_secs();
+    let mut candidate = path.with_file_name(format!("{prefix}-{stamp}"));
+    let mut n = 1u32;
+    while candidate.exists() {
+        n += 1;
+        candidate = path.with_file_name(format!("{prefix}-{stamp}-{n}"));
+    }
+    std::fs::rename(path, &candidate).ok()?;
+    Some(candidate)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -415,5 +512,37 @@ mod tests {
         ] {
             assert!(!text.contains(needle), "snapshot must not contain {needle}");
         }
+    }
+
+    #[test]
+    fn collection_view_state_roundtrip_and_corrupt_preservation() {
+        let dir = tempfile::tempdir().unwrap();
+        let cfg = dir.path().join("config.json");
+        assert_eq!(load_collection_view_state(&cfg), CollectionViewLoad::Absent);
+        let state = CollectionViewState {
+            version: 1,
+            filter: "live".into(),
+            sort: "title-asc".into(),
+            scroll_y: 240.0,
+            selection: vec![CollectionSelectionKey {
+                account: "acct".into(),
+                item_id: 42,
+                item_type: "track".into(),
+            }],
+            active_view_collection: true,
+        };
+        write_collection_view_state(&cfg, &state).unwrap();
+        match load_collection_view_state(&cfg) {
+            CollectionViewLoad::Loaded(back) => assert_eq!(*back, state),
+            other => panic!("expected Loaded, got {other:?}"),
+        }
+        // Corrupt content is preserved aside, never silently dropped.
+        std::fs::write(collection_view_path(&cfg), "junk{{").unwrap();
+        let CollectionViewLoad::Corrupt { preserved } = load_collection_view_state(&cfg) else {
+            panic!("expected Corrupt");
+        };
+        let preserved = preserved.expect("corrupt view state preserved");
+        assert_eq!(std::fs::read_to_string(&preserved).unwrap(), "junk{{");
+        assert_eq!(load_collection_view_state(&cfg), CollectionViewLoad::Absent);
     }
 }

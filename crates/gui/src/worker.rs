@@ -1789,6 +1789,57 @@ mod tests {
         assert_eq!(st.known_total, 4);
     }
 
+    #[tokio::test]
+    async fn enumeration_persists_artist_and_tracks_to_ledger() {
+        // End-to-end ingestion gap from 5B.4/5B.6: page items must
+        // land in SQLite with artist + stable tracklist fields, and
+        // only the public canonical URL (never signed values).
+        let ledger = Ledger::open_memory().unwrap();
+        let mut item = enum_page_item(60);
+        item.artist = "Band Sixty".into();
+        item.tracks = Some(vec![
+            freecamp_core::collection::TracklistTrack {
+                id: 6001,
+                title: "Song A".into(),
+                artist: "Band Sixty".into(),
+                track_number: 1,
+                duration_secs: 200.0,
+                formats: vec!["mp3-128".into(), "mp3-flac".into()],
+            },
+            freecamp_core::collection::TracklistTrack {
+                id: 6002,
+                title: "Song B".into(),
+                artist: "Band Sixty".into(),
+                track_number: 2,
+                duration_secs: 180.0,
+                formats: vec!["mp3-128".into()],
+            },
+        ]);
+        let page = CollectionItemsPage {
+            items: vec![item],
+            more_available: false,
+            last_token: String::new(),
+        };
+        drive_collection_fetch(&ledger, "acct", vec![Ok(page)], calls_counter())
+            .await
+            .unwrap();
+        let items = ledger.read_collection_items("acct").unwrap();
+        assert_eq!(items.len(), 1);
+        assert_eq!(items[0].artist, "Band Sixty");
+        assert_eq!(
+            items[0].canonical_url, "https://x.bandcamp.com/album/rel-60",
+            "only the public canonical URL is persisted"
+        );
+        let tracks = ledger.read_collection_tracks("acct", 60, "album").unwrap();
+        assert_eq!(tracks.len(), 2);
+        assert_eq!(tracks[0].track_id, 6001);
+        assert_eq!(tracks[0].track_number, 1);
+        assert_eq!(tracks[0].duration_secs, 200.0);
+        assert_eq!(tracks[1].formats, "mp3-128");
+        let st = ledger.read_collection_state("acct").unwrap().unwrap();
+        assert!(st.complete);
+    }
+
     #[test]
     fn incremental_mode_requires_confirmed_complete_state() {
         let mk = |complete: bool| CollectionStateRow {

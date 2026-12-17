@@ -1712,6 +1712,12 @@ mod tests {
         assert!(backup_path.exists(), "pre-v2 backup created");
         verify_backup(&backup_path).unwrap();
         assert_eq!(schema_version_of(&backup_path), "1");
+        // The chained v3 step left its own verified backup of the
+        // intermediate v2 state.
+        let backup3_path = pre_v3_backup_path(&path);
+        assert!(backup3_path.exists(), "pre-v3 backup created");
+        verify_backup(&backup3_path).unwrap();
+        assert_eq!(schema_version_of(&backup3_path), "2");
     }
 
     #[test]

@@ -715,6 +715,7 @@ impl FreecampApp {
         // Persistent Collection: restore from SQLite at startup.
         // Local-only (no Bandcamp request, no enumeration).
         app.restore_collection_from_ledger();
+        app.restore_collection_view_state();
         app
     }
 
@@ -1079,6 +1080,10 @@ impl FreecampApp {
                 });
             }
         }
+        // Collection view state is independent persistent UI state:
+        // it is written even when the Free List is empty (below),
+        // so it never depends on snapshot survival.
+        self.write_collection_view_state();
         if entries.is_empty() {
             // No Free List: the old snapshot must not survive to
             // resurrect a superseded list on the next launch.
@@ -2004,6 +2009,87 @@ impl FreecampApp {
     /// enumeration; an empty/absent ledger yields an empty view.
     /// Incomplete enumerations are flagged, never presented as a
     /// confirmed-complete library.
+    /// Persist Collection view state (filter/sort/scroll/selection/
+    /// active view) to `collection-view.json` — independent of the
+    /// crash snapshot and of Free List contents.
+    fn write_collection_view_state(&mut self) {
+        let state = freecamp_core::session::CollectionViewState {
+            version: 1,
+            filter: self.collection_filter.clone(),
+            sort: match self.collection_sort {
+                CollectionSort::Bandcamp => "bandcamp".into(),
+                CollectionSort::TitleAsc => "title-asc".into(),
+                CollectionSort::TitleDesc => "title-desc".into(),
+                CollectionSort::ArtistAsc => "artist-asc".into(),
+            },
+            scroll_y: self.scroll_collection_y,
+            selection: self
+                .collection
+                .iter()
+                .filter(|r| r.selected)
+                .map(|r| freecamp_core::session::CollectionSelectionKey {
+                    account: r.account.clone(),
+                    item_id: r.item_id,
+                    item_type: r.item_type.clone(),
+                })
+                .collect(),
+            active_view_collection: self.view == CatalogueView::Collection,
+        };
+        if let Err(e) =
+            freecamp_core::session::write_collection_view_state(&self.config_path, &state)
+        {
+            self.push_log(LogLevel::Warn, format!("collection view state: {e}"));
+        }
+    }
+
+    /// Restore Collection view state from `collection-view.json`
+    /// (authoritative over the snapshot's view-state fields when
+    /// present). Runs after the ledger restore, so rows exist.
+    /// Selection is applied exactly, by stable identity.
+    fn restore_collection_view_state(&mut self) {
+        use freecamp_core::session::{load_collection_view_state, CollectionViewLoad};
+        let state = match load_collection_view_state(&self.config_path) {
+            CollectionViewLoad::Loaded(s) => s,
+            CollectionViewLoad::Absent => return,
+            CollectionViewLoad::Corrupt { preserved } => {
+                self.push_log(
+                    LogLevel::Warn,
+                    format!(
+                        "collection view state corrupt ({}); defaults used",
+                        match &preserved {
+                            Some(p) => format!("original preserved at {}", p.display()),
+                            None => "original left in place".to_string(),
+                        }
+                    ),
+                );
+                return;
+            }
+        };
+        self.collection_filter = state.filter.clone();
+        self.collection_sort = match state.sort.as_str() {
+            "title-asc" => CollectionSort::TitleAsc,
+            "title-desc" => CollectionSort::TitleDesc,
+            "artist-asc" => CollectionSort::ArtistAsc,
+            _ => CollectionSort::Bandcamp,
+        };
+        self.pending_scroll_collection = Some(state.scroll_y.max(0.0));
+        self.view = if state.active_view_collection {
+            CatalogueView::Collection
+        } else {
+            CatalogueView::FreeList
+        };
+        let keys: HashSet<(String, u64, String)> = state
+            .selection
+            .iter()
+            .map(|k| (k.account.clone(), k.item_id, k.item_type.clone()))
+            .collect();
+        for row in &mut self.collection {
+            row.selected =
+                keys.contains(&(row.account.clone(), row.item_id, row.item_type.clone()));
+        }
+        self.pending_collection_selection.clear();
+    }
+
     fn restore_collection_from_ledger(&mut self) {
         let Some(ledger) = self.ledger.clone() else {
             return;
@@ -3073,6 +3159,7 @@ impl FreecampApp {
     /// untouched and the failure is recorded as a diagnostic.
     fn finish_shutdown(&mut self, stopped: bool) {
         if stopped {
+            self.write_collection_view_state();
             self.save_config_to_disk();
             freecamp_core::session::remove_snapshot(&self.config_path);
         } else {
@@ -9873,5 +9960,127 @@ mod tests {
         assert_eq!(row.id, job_id);
         assert_eq!(row.state, JobState::Paused);
         assert_eq!(std::fs::read(&part).unwrap(), b"partial-bytes");
+    }
+
+    #[test]
+    fn collection_view_state_survives_empty_free_list_and_normal_exit() {
+        let (_dir, cfg) = snap_temp_dir();
+        let mut app = test_app();
+        app.config_path = cfg.clone();
+        seed_album(&mut app, "https://a.example.com/album/snap9", &["One"]);
+        app.write_snapshot();
+        assert!(freecamp_core::session::snapshot_path(&cfg).exists());
+        // Seed Collection in the ledger and load its rows.
+        let ledger = app.ledger.clone().expect("ledger open");
+        let acct = "view-5b6-acct";
+        seed_collection_account(
+            &ledger,
+            acct,
+            &[(920000301, "View Album", "View Band")],
+            true,
+        );
+        drop(ledger);
+        app.reload_collection_rows(acct);
+        app.view = CatalogueView::Collection;
+        app.collection_filter = "view".into();
+        app.collection_sort = CollectionSort::TitleDesc;
+        app.scroll_collection_y = 88.0;
+        for r in &mut app.collection {
+            if r.item_id == 920000301 {
+                r.selected = true;
+            }
+        }
+        // Empty the Free List: snapshot file must go, Collection UI
+        // state must survive in its own persistent file.
+        app.albums.clear();
+        app.standalone_tracks.clear();
+        app.write_snapshot();
+        assert!(
+            !freecamp_core::session::snapshot_path(&cfg).exists(),
+            "empty Free List removes crash snapshot"
+        );
+        let view_path = freecamp_core::session::collection_view_path(&cfg);
+        assert!(
+            view_path.exists(),
+            "collection UI state persists independently"
+        );
+        // Normal (confirmed) exit also retains it.
+        app.finish_shutdown(true);
+        assert!(
+            view_path.exists(),
+            "collection UI state survives normal exit"
+        );
+
+        // New instance: no snapshot to resurrect a Free List from,
+        // Collection restored from SQLite + its own view state.
+        let mut app2 = test_app();
+        app2.config_path = cfg.clone();
+        app2.restore_snapshot();
+        app2.restore_collection_from_ledger();
+        app2.restore_collection_view_state();
+        assert!(app2.albums.is_empty(), "no stale Free List resurrected");
+        assert_eq!(app2.view, CatalogueView::Collection);
+        assert_eq!(app2.collection_filter, "view");
+        assert_eq!(app2.collection_sort, CollectionSort::TitleDesc);
+        assert_eq!(app2.pending_scroll_collection, Some(88.0));
+        let row = app2
+            .collection
+            .iter()
+            .find(|r| r.account == acct && r.item_id == 920000301)
+            .expect("collection row restored from SQLite");
+        assert!(row.selected, "collection selection restored by identity");
+        assert_eq!(row.tracks.len(), 1, "tracklist restored from SQLite");
+    }
+
+    #[test]
+    fn restore_free_list_creates_no_jobs_and_leaves_collection_untouched() {
+        use freecamp_core::ledger::{JobSeed, JobState};
+        let (dir, cfg) = snap_temp_dir();
+        let mut app = test_app();
+        app.config_path = cfg.clone();
+        let url = "https://a.example.com/album/snap10";
+        seed_album(&mut app, url, &["One"]);
+        app.write_snapshot();
+        let ledger = app.ledger.clone().expect("ledger open");
+        let dest = dir.path().join("snap10-one.flac");
+        let job_id = ledger
+            .upsert_job(&JobSeed {
+                kind: "track".into(),
+                source_key: format!("{url}/track/one"),
+                source_url: format!("{url}/track/one"),
+                format_label: "FLAC".into(),
+                dest_final: dest.clone(),
+                dest_part: freecamp_core::download::part_path(&dest),
+                etag: None,
+                last_modified: None,
+                total_size: Some(10),
+                state: JobState::Retryable,
+            })
+            .unwrap();
+        let acct = "restore-5b6-acct";
+        seed_collection_account(&ledger, acct, &[(920000401, "Keep Album", "Band K")], true);
+        let coll_before = ledger.read_collection_items(acct).unwrap().len();
+        drop(ledger);
+
+        let mut app2 = test_app();
+        app2.config_path = cfg.clone();
+        app2.restore_snapshot();
+        assert_eq!(app2.albums.len(), 1);
+        let ledger = app2.ledger.clone().expect("ledger open");
+        let row = ledger
+            .find_job(
+                &format!("{url}/track/one"),
+                "FLAC",
+                std::path::Path::new(&dest),
+            )
+            .unwrap()
+            .expect("pre-existing job still there, no duplicate created");
+        assert_eq!(row.id, job_id);
+        assert_eq!(row.state, JobState::Retryable, "retryable state preserved");
+        assert_eq!(
+            ledger.read_collection_items(acct).unwrap().len(),
+            coll_before,
+            "collection membership untouched by Free List restore"
+        );
     }
 }

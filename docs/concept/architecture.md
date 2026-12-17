@@ -24,7 +24,7 @@ freecamp/
 | `artwork` | URL обложек, размеры, определение формата по сигнатуре |
 | `download` | движок закачек: многопоточность, докачка, пауза, верификация |
 | `ledger` | SQLite: задания закачек, override'ы метаданных, ссылки коллекции, подтверждения |
-| `session` | временный crash-recovery снимок сессии (`session.tmp.json`) |
+| `session` | временный crash-recovery снимок сессии (`session.tmp.json`, v2) и постоянное состояние представления Collection (`collection-view.json`, независимо от снимка и Free List) |
 | `tags` | тегирование (lofty): ID3, Vorbis Comment, обложки |
 | `pattern` | движок паттернов foobar2000 |
 | `mail` | провайдеры одноразовой почты + проверка доступности |
