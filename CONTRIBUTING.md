@@ -97,6 +97,32 @@ cross-platform build matrix.
 7. Check the CI result for the exact final commit. Report platform results
    separately; do not describe pending or skipped jobs as successful.
 
+## Contributor attribution
+
+Every human contributor and every AI model whose work is included in the
+project must be credited in the `## Authors` section of `README.md`. Add or
+update the attribution in the same change, before the contribution is merged.
+This applies to code, tests, documentation, translations, design and other
+accepted project work.
+
+Follow the format already used in `README.md`: a concise role or contribution,
+followed by an em dash and the contributor's name:
+
+- **<Role or contribution>** — <Public author name>.
+- **<Role or contribution>** — <Model name> (<Provider>) (for AI agents).
+
+For AI-assisted contributions, identify the actual model that produced the
+included work, not merely the IDE, agent framework or tool used to invoke it.
+Use the model name and version, plus its provider when known; do not replace
+that information with a generic label such as "AI agent". Human contributors
+should use the public name they choose to be credited by.
+
+Describe the contribution accurately and specifically. Preserve existing
+attributions; add a new entry for a distinct role rather than replacing or
+removing earlier contributors. When several contributors share the same role,
+they may be listed together on one line, separated by commas, as in the
+existing README entries.
+
 ## Changelog policy
 
 `CHANGELOG.md` is user-facing release history, not a development diary.
@@ -171,9 +197,24 @@ Whenever the application version changes, keep these references synchronized:
 
 - `VERSION` — full four-component version.
 - `[workspace.package].version` in `Cargo.toml` — first three components.
+- `Cargo.lock` — the `freecamp-core`, `freecamp-cli` and `freecamp-gui`
+  workspace package entries must all use the same first three components.
 - `README.md` version badge — full four-component version.
 - First version section in `CHANGELOG.md` — full four-component version.
-- Git tag — `v<VERSION>`.
+- Git tag, when publishing — `v<VERSION>`.
+
+After changing `[workspace.package].version`, refresh the lockfile from the
+repository root with:
+
+```powershell
+cargo check --workspace
+```
+
+Run this command without `--locked` so Cargo can update the workspace package
+entries in `Cargo.lock`. Inspect all three local package entries and commit
+the resulting lockfile change. Do not leave this update to CI: each job starts
+from a fresh checkout, so a lockfile corrected only in one job is not available
+to the other jobs. Then verify the result with the normal `--locked` checks.
 
 Package filename examples in `README.md` use the literal `<version>`
 placeholder; they do not need to be edited for every release.
