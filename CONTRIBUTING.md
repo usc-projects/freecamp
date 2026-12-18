@@ -147,10 +147,11 @@ binaries.
   `REVISION` to 0.
 - **REVISION** ranges from 0 to 99. Advance it for an ordinary application-code
   change. When it would exceed 99, carry into `MINOR` and reset it to 0.
-- **BUILD** is an ever-increasing counter. It advances by one for each
-  application-code change and never resets on a `MINOR` or `MAJOR` carry.
-  The version helper in `crates/core/src/version.rs` is the executable
-  definition of the carry behavior.
+- **BUILD** is an ever-increasing counter. Ordinary code changes and feature
+  bumps advance it by one; it never resets on a `MINOR` or automatic `MAJOR`
+  carry. A deliberate manual major bump follows `Version::bump_major` and keeps
+  the current build component. The version helper in
+  `crates/core/src/version.rs` is the executable definition of these rules.
 
 Examples:
 
