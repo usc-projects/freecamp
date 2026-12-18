@@ -248,7 +248,7 @@ jobs:
               raise SystemExit(
                   f"::error::Tag {tag} does not match VERSION {version}; expected v{version}."
               )
-          if not re.fullmatch(r"\\d+\\.\\d+\\.\\d+\\.\\d+", version):
+          if not re.fullmatch(r"\d+\.\d+\.\d+\.\d+", version):
               raise SystemExit(
                   f"::error::VERSION must use MAJOR.MINOR.REVISION.BUILD; got '{version}'."
               )
@@ -264,7 +264,7 @@ jobs:
 
           readme = Path("README.md").read_text(encoding="utf-8")
           badge = re.search(
-              r"!\\[Version\\]\\(https://img\\.shields\\.io/badge/version-([0-9.]+)-green\\.svg\\)",
+              r"!\[Version\]\(https://img\.shields\.io/badge/version-([0-9.]+)-green\.svg\)",
               readme,
           )
           if not badge or badge.group(1) != version:
@@ -296,8 +296,8 @@ jobs:
               (i for i in range(start, len(lines)) if lines[i].startswith("## [")),
               len(lines),
           )
-          notes = "\\n".join(lines[start:end]).strip()
-          if not notes or not re.search(r"^[-*]\\s+\\S", notes, re.MULTILINE):
+          notes = "\n".join(lines[start:end]).strip()
+          if not notes or not re.search(r"^[-*]\s+\S", notes, re.MULTILINE):
               raise SystemExit(
                   f"::error::CHANGELOG.md section {heading} is empty or has no entries."
               )
@@ -312,9 +312,9 @@ jobs:
 
           delimiter = "CHANGELOG_" + uuid.uuid4().hex
           with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as output:
-              output.write(f"tag={tag}\\n")
-              output.write(f"version={version}\\n")
-              output.write(f"release_notes<<{delimiter}\\n{notes}\\n{delimiter}\\n")
+              output.write(f"tag={tag}\n")
+              output.write(f"version={version}\n")
+              output.write(f"release_notes<<{delimiter}\n{notes}\n{delimiter}\n")
           print(f"Validated release metadata for v{version}.")
           PY
 
@@ -326,12 +326,9 @@ jobs:
         shell: bash
         run: |
           if gh release view "$RELEASE_TAG" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
-            gh release edit "$RELEASE_TAG" --title "$RELEASE_TAG" \\
-              --notes "$RELEASE_NOTES" --repo "$GITHUB_REPOSITORY"
+            gh release edit "$RELEASE_TAG" --title "$RELEASE_TAG" --notes "$RELEASE_NOTES" --repo "$GITHUB_REPOSITORY"
           else
-            gh release create "$RELEASE_TAG" --verify-tag \\
-              --title "$RELEASE_TAG" --notes "$RELEASE_NOTES" \\
-              --repo "$GITHUB_REPOSITORY"
+            gh release create "$RELEASE_TAG" --verify-tag --title "$RELEASE_TAG" --notes "$RELEASE_NOTES" --repo "$GITHUB_REPOSITORY"
           fi
 
   publish-linux:
