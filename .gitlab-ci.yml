@@ -1,7 +1,14 @@
-# Freecamp — GitLab CI
+# Freecamp — GitLab validation mirror
 
-A mirror of the GitHub Actions pipeline for GitLab.com. Freecamp's primary
-development happens on GitHub; this file keeps the GitLab mirror green.
+This pipeline runs source checks and a release-mode build for the GitLab mirror.
+GitHub Actions in `.github/workflows/build.yml` is the authoritative CI and
+release pipeline; only it publishes GitHub Releases and platform packages.
+
+workflow:
+  rules:
+    - if: '$CI_COMMIT_TAG'
+      when: never
+    - when: always
 
 stages:
   - check

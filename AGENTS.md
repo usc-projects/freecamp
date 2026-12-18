@@ -1,123 +1,54 @@
-# AGENTS.md — guidance for AI agents working on Freecamp
+# Instructions for Coding Agents
 
-Freecamp welcomes contributions from human developers and AI agents. Follow
-these rules to keep changes focused, verifiable and consistent.
+These instructions apply to AI coding agents working in this repository.
+Shared project principles, development practices, documentation policy,
+versioning, changelog rules and release automation are defined in
+[CONTRIBUTING.md](CONTRIBUTING.md). Follow that document instead of duplicating
+its policies here.
 
-## Mission
+## Before making changes
 
-Build a compact, fast, cross-platform Bandcamp downloader in Rust, with an
-egui GUI, a scriptable CLI, resumable downloads, artwork handling, tagging and
-foobar2000-compatible title formatting.
+1. Read `CONTRIBUTING.md` and `README.md`.
+2. Read the documentation pages relevant to the assigned task, especially the
+   corresponding pages under `docs/`.
+3. Inspect the actual branch, working-tree state, recent commits and configured
+   remotes. Do not assume branch names or repository state.
+4. Preserve all pre-existing work. Do not reset, overwrite, reformat or discard
+   unrelated changes.
 
-## Ground rules
+## While working
 
-- **Write original code.** Study other Bandcamp clients only to understand the
-  unofficial protocol. Do not copy their code or imply that Freecamp is derived
-  from them.
-- **Keep public pages in English.** GitHub/GitLab pages, README and agent
-  instructions are English. Conceptual documentation under `docs/` is Russian
-  and must stay synchronized with the implementation.
-- **Keep GUI and work decoupled.** Networking, parsing and downloads run on
-  worker tasks. Never block the GUI thread; communicate through channels.
-- **Portable by default.** Do not write settings outside the executable
-  directory unless the user explicitly selects another configuration location.
-- **Preserve the project architecture.** The workspace contains `core`, `cli`
-  and `gui`; do not merge their responsibilities or introduce heavyweight
-  dependencies without a concrete need.
-- **Make the smallest coherent change.** Do not perform unrelated refactoring,
-  rename stable interfaces or alter persistent user data as incidental cleanup.
-- **Verify before claiming completion.** Report only checks that were actually
-  run and their real results.
+- Keep the change within the requested scope. Do not introduce unrelated
+  refactoring, dependencies, features or persistent-data migrations.
+- Follow the project architecture and shared policies in
+  [CONTRIBUTING.md](CONTRIBUTING.md).
+- Add or update focused tests for behavior changes and bug fixes.
+- Keep the CLI automation interface stable: preserve established subcommands,
+  `--json` output and exit codes unless the task explicitly changes them.
+- Update the relevant documentation when behavior, interfaces, supported
+  platforms or architecture change. Keep Russian documentation under
+  `docs/` synchronized with the implementation.
+- Do not add or alter author/contributor credits, package authorship or program
+  attribution unless the maintainer explicitly requests it.
 
-## Changelog rules
+## Git and release boundaries
 
-`CHANGELOG.md` is release history only. Keep agent instructions and maintenance
-rules in this file, not in the changelog.
+- Work on the task branch or pull-request branch specified for the task. Do not
+  commit task changes directly to `master`.
+- Verify the actual remote and branch before pushing.
+- Do not force-push, merge a pull request, create a version tag, create or edit
+  a GitHub Release, or publish release assets unless the maintainer explicitly
+  requests that action.
+- A documentation-only or workflow-only task must not change application
+  version metadata.
 
-- Do not use an `Unreleased` section. Record user-visible changes directly
-  under the version currently stored in `VERSION`.
-- The top version heading must match `VERSION` exactly:
-  `## [VERSION]`.
-- Add a new version section at the top when the version changes. Preserve all
-  previous version sections and their historical entries.
-- Use only these category headings, and include a category only when it has
-  entries:
-  - `Added` — new user-facing functionality.
-  - `Changed` — changes to existing user-facing behavior or interface.
-  - `Fixed` — user-visible bug fixes.
-  - `Removed` — removed user-facing functionality.
-  - `Security` — user-relevant security fixes or changes.
-- Write concise, user-facing entries. Each bullet should describe one logical
-  change and its observable effect.
-- Include only changes affecting functionality, behavior, interface,
-  compatibility, installation or documented usage.
-- Do not list internal refactoring, tests, test counts, dependency maintenance,
-  CI/build-system changes or agent activity unless they affect users.
-- Do not add a bullet merely saying that the version was bumped.
-- Do not invent changes. If the user-visible effect is unclear, ask before
-  recording it.
-- The Release Builder extracts the current version section for GitHub Release
-  notes. Keep that section complete, clear and suitable for users.
+## Verification and handoff
 
-## Workflow for agents
-
-1. Read `README.md`, this file and the relevant documentation under `docs/`.
-2. Make the smallest coherent implementation change.
-3. Add or update focused tests near the affected code.
-4. Run the applicable checks:
-   ```powershell
-   cargo fmt --all --check
-   cargo clippy --all-targets -- -D warnings
-   cargo test --workspace --locked
-   cargo build --release --workspace --locked
-   ```
-5. Update `CHANGELOG.md` for user-visible changes. Apply the version algorithm
-   only when application code under `crates/` changes; do not bump for
-   documentation-only or workflow-only work.
-6. When changing the application version, synchronize `VERSION`,
-   `Cargo.toml`, and the `README.md` badge.
-7. Review the final diff, report what changed and what was actually verified.
-8. Keep the README contributor credits and program information accurate; add
-   yourself only when you made a substantive contribution that belongs there.
-
-## GitHub Release Builder
-
-Release automation is manual to conserve CI minutes. The single workflow is
-`.github/workflows/build.yml`; do not recreate separate validation or release
-workflows.
-
-Run it from the repository's **Actions** tab:
-
-- `check` — source checks only; does not create a GitHub Release;
-- `all` — checks, prepares the versioned GitHub Release and builds all
-  supported packages;
-- `release-linux-x64`, `release-windows-x64`,
-  `release-windows-arm64`, `release-macos-x64`,
-  `release-macos-arm64` — checks, prepares the release and builds only the
-  selected platform.
-
-The workflow uses native runners for Windows and macOS. Linux is built in an
-Ubuntu 22.04 environment to retain the glibc 2.35 compatibility baseline.
-Every package contains both `freecamp` (CLI) and `freecamp-gui` (GUI).
-Packages are uploaded to the matching GitHub Release; rerunning a platform
-updates that asset without removing the other platform assets.
-
-The GitLab pipeline in `.gitlab-ci.yml` is a separate mirror and is not part
-of the GitHub Release Builder.
-
-## Repository layout
-
-```
-crates/core   # protocol, configuration, downloads, tags, patterns and ledger
-crates/cli    # freecamp command-line executable; stable automation interface
-crates/gui    # freecamp-gui desktop application
-docs/         # Russian conceptual, architecture and protocol documentation
-i18n/         # Lua localization catalogs
-scripts/      # project maintenance utilities
-```
-
-## Agent-facing CLI
-
-The CLI is designed for automation: keep subcommands, `--json` output and exit
-codes stable. When adding functionality, expose the appropriate operation
-through the CLI and document it in `docs/guide/cli.md`.
+1. Run the applicable commands from the verification section in
+   [CONTRIBUTING.md](CONTRIBUTING.md).
+2. Inspect CI for the exact final commit. A pending, skipped, cancelled or
+   missing check is not a pass.
+3. Review the final diff for unrelated changes, stale documentation and
+   mismatched version references.
+4. Report the changed areas, final commit SHA, checks actually completed on
+   each platform, pending checks and anything that remains unverified.
