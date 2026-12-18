@@ -125,9 +125,10 @@ or later**. See [`LICENSE`](LICENSE).
 ## Authors
 
 - **Concept and management** — Peter Sølvert.
-- **Initial architecture coding** — Baidu ERNIE-5.5-Flash.
-- **Comprehensive GUI overhaul** — Tinsel Alpha, Particle-1.
-- **Original idea of MITM-proxy CAPTCHA-session interception** — Google Gemini.
+- **Initial architecture coding** — ERNIE-5.5-Flash (Baidu).
+- **Comprehensive GUI overhaul** — Tinsel Alpha (Stealth), Particle-1 (Particle AI).
+- **Total conceptual rework** — Muse Ember 1.1 (Meta).
+- **Original idea of MITM-proxy CAPTCHA-session** — Gemini (Google).
 
 ## Icons
 
