@@ -69,11 +69,3 @@
 **Остаток:** очень длинные названия треков обрезаются, а не переносятся.
 Скрытые треки (`Hidden Track`) остаются заглушками без метаданных и не
 выбираются — так задумано.
-
-## Проверка
-
-- `cargo fmt --all --check` — зелёно;
-- `cargo clippy --workspace --all-targets` — зелёно;
-- `cargo test --workspace` — зелёно;
-- Windows-проверка — через CI matrix (сборка на windows-latest);
-  ручной smoke-test на Windows выполняет пользователь.

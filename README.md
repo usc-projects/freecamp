@@ -56,23 +56,27 @@ a scriptable CLI for agents and automation.
 
 ## Status
 
-Freecamp is under active development. Versioned packages for Linux, Windows
-and macOS are published through the manual GitHub Actions Release Builder.
-See [`CHANGELOG.md`](CHANGELOG.md) for user-visible changes and
-[GitHub Releases](https://github.com/usc-projects/freecamp/releases) for packages.
+Freecamp is under active development. Pushing a matching version tag
+(`v<VERSION>`) starts the GitHub Actions Release Builder, which validates the
+release metadata, builds the supported native packages and publishes them to
+[GitHub Releases](https://github.com/usc-projects/freecamp/releases). See
+[`CHANGELOG.md`](CHANGELOG.md) for user-visible changes.
 
 ## Installation
 
 Prebuilt packages are published to [GitHub Releases](https://github.com/usc-projects/freecamp/releases) for these native targets:
-<pre>
+
 | Platform | Architecture | Package |
 |---|---|---|
-| Windows | x64 | `freecamp-v0.2.2.44-win-x64.zip` |
-| Windows | ARM64 | `freecamp-v0.2.2.44-win-arm64.zip` |
-| Linux | x64 | `freecamp-v0.2.2.44-linux-x64.zip` |
-| macOS | x64 (Intel) | `freecamp-v0.2.2.44-mac-x64.zip` |
-| macOS | ARM64 (Apple Silicon) | `freecamp-v0.2.2.44-mac-arm64.zip` |
-</pre>
+| Windows | x64 | `freecamp-v<version>-win-x64.zip` |
+| Windows | ARM64 | `freecamp-v<version>-win-arm64.zip` |
+| Linux | x64 (glibc 2.35) | `freecamp-v<version>-linux-x64.tar.gz` |
+| macOS | x64 (Intel) | `freecamp-v<version>-mac-x64.tar.gz` |
+| macOS | ARM64 (Apple Silicon) | `freecamp-v<version>-mac-arm64.tar.gz` |
+
+Replace `<version>` with the four-component release version, without the
+leading `v`. Linux and macOS packages are `.tar.gz` archives; Windows packages
+are `.zip` archives.
 ### Linux compatibility
 
 The prebuilt Linux x86_64 binaries are compiled inside Ubuntu 22.04, using glibc 2.35 as the compatibility baseline. The CI checks the maximum glibc symbol version required by both executables.
