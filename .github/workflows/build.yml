@@ -26,7 +26,7 @@ jobs:
             target
           key: ${{ runner.os }}-cargo-${{ hashFiles('**/Cargo.lock') }}
       - run: cargo fmt --all --check
-      - run: cargo clippy --all-targets -- -D warnings
+      - run: cargo clippy --workspace --all-targets --locked -- -D warnings
       # GUI tests open the portable ledger beside the test executable.
       # Clear cached test state and serialize tests so parallel app instances
       # cannot race while opening/migrating the same SQLite file.
