@@ -400,6 +400,10 @@ jobs:
         with:
           name: ${{ matrix.artifact_name }}
           path: dist
+          # Windows artifacts are ZIP files themselves. Keep them intact;
+          # extracting them here creates dist/<artifact-name>/ and breaks
+          # the subsequent copy step.
+          skip-decompress: ${{ endsWith(matrix.artifact_name, '.zip') }}
 
       - name: Publish package to GitHub Release
         shell: bash
