@@ -33,8 +33,9 @@ its policies here.
 
 ## Git and release boundaries
 
-- Work on the task branch or pull-request branch specified for the task. Do not
-  commit task changes directly to `master`.
+- Work on the task branch or pull-request branch specified for the task,
+  commit and publish changes.
+- Do not commit directly to `master`.
 - Verify the actual remote and branch before pushing.
 - Do not force-push, merge a pull request, create a version tag, create or edit
   a GitHub Release, or publish release assets unless the maintainer explicitly

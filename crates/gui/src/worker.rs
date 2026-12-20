@@ -33,6 +33,20 @@ pub struct DownloadItem {
     pub only_tracks: Option<Vec<u32>>,
 }
 
+/// Bandcamp account/session state shown in Settings.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum AuthState {
+    #[default]
+    NotLoggedIn,
+    LoggingIn,
+    CaptchaRequired,
+    /// Waiting for the user to paste the emailed confirmation link.
+    WaitingEmailConfirmation,
+    VerifyingSession,
+    LoggedIn,
+    LoginFailed,
+}
+
 /// Commands the GUI sends to the worker.
 #[derive(Debug, Clone)]
 pub enum Command {
@@ -56,6 +70,17 @@ pub enum Command {
     Stop,
     /// Request a cover preview image by art id.
     Cover { art_id: u64 },
+    /// Log in with credentials on a worker-owned session (the same
+    /// HTTP client + Cookie Jar is kept for CAPTCHA retries and the
+    /// 2FA confirmation link). The password transits only through the
+    /// worker task/channel and is never logged or persisted.
+    Login { username: String, password: String },
+    /// Confirm a pending login with the `login_confirmed` link pasted
+    /// from the user's email. The link is a credential: never logged.
+    ConfirmLoginLink { url: String },
+    /// Log out: clear the stored identity and any pending login
+    /// session. Local collection data is untouched.
+    Logout,
     /// Replace the worker's settings (after the user saves them).
     UpdateSettings(Box<Settings>),
     /// Graceful shutdown: stop accepting jobs, pause transfers, persist
@@ -177,6 +202,13 @@ pub enum Event {
     ShutdownAck,
     /// Cover preview bytes (decoded on the UI thread).
     CoverBytes { art_id: u64, bytes: Option<Vec<u8>> },
+    /// Account/session state changed (Settings block). `message` is a
+    /// sanitized, user-facing explanation (never credentials/tokens).
+    AuthState {
+        state: AuthState,
+        username: Option<String>,
+        message: Option<String>,
+    },
 }
 
 /// A track row for the GUI list.
@@ -318,6 +350,11 @@ async fn run_worker(
 ) {
     let settings: SharedSettings = Arc::new(Mutex::new(settings));
     let active_flags: ActiveFlags = Arc::new(Mutex::new(Vec::new()));
+    // The in-progress login session (one HTTP client + Cookie Jar),
+    // kept between the credential submit and the pasted 2FA link.
+    let pending_login: Arc<Mutex<Option<Arc<freecamp_core::auth::LoginSession>>>> =
+        Arc::new(Mutex::new(None));
+    let login_inflight = Arc::new(std::sync::atomic::AtomicBool::new(false));
     let mut tasks: tokio::task::JoinSet<()> = tokio::task::JoinSet::new();
     while let Some(cmd) = cmd_rx.recv().await {
         // Reap finished tasks so the set does not grow without bound.
@@ -450,6 +487,55 @@ async fn run_worker(
                     let ev = ev_tx.clone();
                     tasks.spawn(async move {
                         handle_cover(art_id, &ev).await;
+                    });
+                }
+                Command::Login { username, password } => {
+                    use std::sync::atomic::Ordering;
+                    if login_inflight.swap(true, Ordering::SeqCst) {
+                        let _ = ev_tx.send(Event::Log {
+                            level: LogLevel::Warn,
+                            message: "login already in progress".into(),
+                        });
+                    } else {
+                        let st = Arc::clone(&settings);
+                        let ev = ev_tx.clone();
+                        let pending = Arc::clone(&pending_login);
+                        let inflight = Arc::clone(&login_inflight);
+                        tasks.spawn(async move {
+                            let snapshot = st.lock().map(|s| s.clone()).unwrap_or_default();
+                            handle_login(&snapshot, username, &password, &ev, &pending).await;
+                            inflight.store(false, Ordering::SeqCst);
+                        });
+                    }
+                }
+                Command::ConfirmLoginLink { url } => {
+                    let st = Arc::clone(&settings);
+                    let ev = ev_tx.clone();
+                    let pending = Arc::clone(&pending_login);
+                    tasks.spawn(async move {
+                        let snapshot = st.lock().map(|s| s.clone()).unwrap_or_default();
+                        handle_confirm_login_link(&snapshot, &url, &ev, &pending).await;
+                    });
+                }
+                Command::Logout => {
+                    let st = Arc::clone(&settings);
+                    let ev = ev_tx.clone();
+                    let pending = Arc::clone(&pending_login);
+                    tasks.spawn(async move {
+                        let snapshot = st.lock().map(|s| s.clone()).unwrap_or_default();
+                        if let Ok(mut slot) = pending.lock() {
+                            *slot = None;
+                        }
+                        let (storage, exe) = auth_dirs(&snapshot);
+                        freecamp_core::auth::clear_identity(&storage);
+                        if exe != storage {
+                            freecamp_core::auth::clear_identity(&exe);
+                        }
+                        let _ = ev.send(Event::AuthState {
+                            state: AuthState::NotLoggedIn,
+                            username: None,
+                            message: None,
+                        });
                     });
                 }
                 _ => unreachable!("control commands handled above"),
@@ -645,10 +731,25 @@ async fn handle_fetch_collection(
     };
     let (username, fan_id) = fetch_fan_account(&client).await;
     if username.is_empty() {
+        let (storage_dir, exe_dir) = auth_dirs(settings);
+        let has_identity =
+            freecamp_core::auth::load_identity_with_legacy(&storage_dir, &exe_dir).is_some();
+        let message = if has_identity {
+            "collection: saved Bandcamp session is invalid or expired; please log in again in Settings"
+        } else {
+            "collection: sign-in required (log in in Settings or save an identity)"
+        };
         let _ = ev_tx.send(Event::Log {
             level: LogLevel::Error,
-            message: "collection: sign-in required (identity cookie missing)".into(),
+            message: message.into(),
         });
+        if has_identity {
+            let _ = ev_tx.send(Event::AuthState {
+                state: AuthState::NotLoggedIn,
+                username: None,
+                message: Some("saved session invalid or expired — please log in again".into()),
+            });
+        }
         return;
     }
     let Some(fan_id) = fan_id else {
@@ -1110,14 +1211,272 @@ async fn handle_collection_download(
     let _ = ev_tx.send(Event::Finished { jobs, files });
 }
 
-fn make_client(settings: &Settings, use_identity: bool) -> freecamp_core::Result<reqwest::Client> {
-    // Identity is the only cookie needed; load it from the encrypted store.
+type PendingLogin = Arc<Mutex<Option<Arc<freecamp_core::auth::LoginSession>>>>;
+
+fn send_auth(
+    ev: &tokio::sync::mpsc::UnboundedSender<Event>,
+    state: AuthState,
+    username: Option<String>,
+    message: Option<String>,
+) {
+    let _ = ev.send(Event::AuthState {
+        state,
+        username,
+        message,
+    });
+}
+
+/// After an identity cookie arrives: verify the session against
+/// `/account` FIRST, and only then persist the new identity
+/// (a failed attempt never overwrites a previously saved session).
+async fn finish_verified_login(
+    settings: &Settings,
+    session: &freecamp_core::auth::LoginSession,
+    identity: &str,
+    ev: &tokio::sync::mpsc::UnboundedSender<Event>,
+    pending: &PendingLogin,
+) {
+    use freecamp_core::auth::SessionCheck;
+    send_auth(ev, AuthState::VerifyingSession, None, None);
+    match session.verify_session().await {
+        Ok(SessionCheck::Valid { username }) => {
+            let (storage_dir, _exe) = auth_dirs(settings);
+            match freecamp_core::auth::save_identity(&storage_dir, identity) {
+                Ok(()) => {
+                    if let Ok(mut slot) = pending.lock() {
+                        *slot = None;
+                    }
+                    send_auth(ev, AuthState::LoggedIn, username, None);
+                }
+                Err(e) => {
+                    send_auth(
+                        ev,
+                        AuthState::LoginFailed,
+                        None,
+                        Some(format!("could not save session: {e}")),
+                    );
+                }
+            }
+        }
+        Ok(SessionCheck::Invalid) => {
+            send_auth(
+                ev,
+                AuthState::LoginFailed,
+                None,
+                Some("login session was not accepted by Bandcamp".into()),
+            );
+        }
+        Err(e) => {
+            send_auth(
+                ev,
+                AuthState::LoginFailed,
+                None,
+                Some(format!("session check failed: {e}")),
+            );
+        }
+    }
+}
+
+async fn handle_login(
+    settings: &Settings,
+    username: String,
+    password: &str,
+    ev: &tokio::sync::mpsc::UnboundedSender<Event>,
+    pending: &PendingLogin,
+) {
+    use freecamp_core::auth::{LoginAttempt, LoginSession};
+    send_auth(ev, AuthState::LoggingIn, None, None);
+    let session = match LoginSession::new() {
+        Ok(s) => Arc::new(s),
+        Err(e) => {
+            send_auth(
+                ev,
+                AuthState::LoginFailed,
+                None,
+                Some(format!("login client: {e}")),
+            );
+            return;
+        }
+    };
+    if let Ok(mut slot) = pending.lock() {
+        *slot = Some(session.clone());
+    }
+    // CAPTCHA through the existing browser/proxy mechanism; the
+    // solve runs on this worker task (GUI thread never blocks).
+    let solve = |challenge: freecamp_core::auth::CaptchaChallenge| async move {
+        send_auth(ev, AuthState::CaptchaRequired, None, None);
+        let ch = freecamp_core::captcha::Challenge {
+            host: challenge.host,
+            sitekey: challenge.sitekey,
+        };
+        freecamp_core::captcha::solve_with(
+            freecamp_core::browser::find()?,
+            ch,
+            std::time::Duration::from_secs(180),
+        )
+        .await
+    };
+    let outcome = freecamp_core::auth::run_login(&session, &username, password, solve, 3).await;
+    match outcome {
+        Ok(LoginAttempt::Success { identity }) => {
+            finish_verified_login(settings, &session, &identity, ev, pending).await;
+        }
+        Ok(LoginAttempt::TwoFactorRequired) => {
+            send_auth(
+                ev,
+                AuthState::WaitingEmailConfirmation,
+                None,
+                Some(
+                    "Bandcamp sent a confirmation email. Paste the login_confirmed link from that email below."
+                        .into(),
+                ),
+            );
+        }
+        Ok(LoginAttempt::InvalidCredentials) => {
+            send_auth(
+                ev,
+                AuthState::LoginFailed,
+                None,
+                Some("invalid username or password".into()),
+            );
+        }
+        Ok(LoginAttempt::CaptchaRejected) => {
+            send_auth(
+                ev,
+                AuthState::LoginFailed,
+                None,
+                Some("CAPTCHA was rejected; press Log in and solve it again".into()),
+            );
+        }
+        Ok(LoginAttempt::CaptchaCancelled) => {
+            send_auth(
+                ev,
+                AuthState::LoginFailed,
+                None,
+                Some("CAPTCHA cancelled (browser closed or timed out)".into()),
+            );
+        }
+        Ok(LoginAttempt::CsrfMissing) => {
+            send_auth(
+                ev,
+                AuthState::LoginFailed,
+                None,
+                Some(
+                    "could not read the login form; the server layout may have changed — manual identity paste still works"
+                        .into(),
+                ),
+            );
+        }
+        Ok(LoginAttempt::UnknownResponse { status }) => {
+            send_auth(
+                ev,
+                AuthState::LoginFailed,
+                None,
+                Some(format!("unexpected response from Bandcamp (HTTP {status})")),
+            );
+        }
+        Ok(other) => {
+            send_auth(
+                ev,
+                AuthState::LoginFailed,
+                None,
+                Some(format!("login did not complete: {other:?}")),
+            );
+        }
+        Err(e) => {
+            send_auth(
+                ev,
+                AuthState::LoginFailed,
+                None,
+                Some(format!("login network error: {e}")),
+            );
+        }
+    }
+}
+
+async fn handle_confirm_login_link(
+    settings: &Settings,
+    url: &str,
+    ev: &tokio::sync::mpsc::UnboundedSender<Event>,
+    pending: &PendingLogin,
+) {
+    use freecamp_core::auth::LoginAttempt;
+    let session = pending.lock().ok().and_then(|slot| slot.clone());
+    let Some(session) = session else {
+        send_auth(
+            ev,
+            AuthState::LoginFailed,
+            None,
+            Some("no login in progress; please log in again".into()),
+        );
+        return;
+    };
+    send_auth(ev, AuthState::VerifyingSession, None, None);
+    match session.confirm_email_link(url).await {
+        Ok(LoginAttempt::Success { identity }) => {
+            finish_verified_login(settings, &session, &identity, ev, pending).await;
+        }
+        Ok(LoginAttempt::InvalidConfirmLink) => {
+            // Stay in the waiting state so the user can paste a
+            // corrected link; nothing was requested or stored.
+            send_auth(
+                ev,
+                AuthState::WaitingEmailConfirmation,
+                None,
+                Some("link rejected: expected https://bandcamp.com/login_confirmed?…".into()),
+            );
+        }
+        Ok(LoginAttempt::ConfirmLinkExpired) => {
+            if let Ok(mut slot) = pending.lock() {
+                *slot = None;
+            }
+            send_auth(
+                ev,
+                AuthState::LoginFailed,
+                None,
+                Some(
+                    "confirmation link expired or invalid; please log in again to receive a new email"
+                        .into(),
+                ),
+            );
+        }
+        Ok(other) => {
+            send_auth(
+                ev,
+                AuthState::LoginFailed,
+                None,
+                Some(format!("confirmation did not complete: {other:?}")),
+            );
+        }
+        Err(e) => {
+            send_auth(
+                ev,
+                AuthState::LoginFailed,
+                None,
+                Some(format!("confirmation network error: {e}")),
+            );
+        }
+    }
+}
+
+/// Resolved `auth.dat` storage directory plus the executable
+/// directory (legacy location), from the user's selected location.
+fn auth_dirs(settings: &Settings) -> (PathBuf, PathBuf) {
     let exe_dir = std::env::current_exe()
         .ok()
         .and_then(|p| p.parent().map(|p| p.to_path_buf()))
-        .unwrap_or_else(|| std::path::PathBuf::from("."));
+        .unwrap_or_else(|| PathBuf::from("."));
+    let storage = freecamp_core::config::config_dir(settings.location, &exe_dir);
+    (storage, exe_dir)
+}
+
+fn make_client(settings: &Settings, use_identity: bool) -> freecamp_core::Result<reqwest::Client> {
+    // Identity is the only cookie needed; load it from the encrypted
+    // store in the user's selected storage directory (legacy
+    // executable-directory file as a read-only fallback).
+    let (storage_dir, exe_dir) = auth_dirs(settings);
     let identity = if use_identity {
-        freecamp_core::auth::load_identity(&exe_dir)
+        freecamp_core::auth::load_identity_with_legacy(&storage_dir, &exe_dir)
     } else {
         None
     };

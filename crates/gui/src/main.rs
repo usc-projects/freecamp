@@ -526,6 +526,16 @@ struct FreecampApp {
     /// the ledger-based restore in `restore_collection_from_ledger`.
     pending_collection_selection: Vec<(String, u64, String)>,
     identity_input: String,
+    /// Bandcamp Account block (Settings): credential login fields and
+    /// the worker-driven session state. The password lives only in
+    /// this field (cleared on successful login) and the worker task.
+    login_username: String,
+    login_password: String,
+    /// Pasted `login_confirmed` link while awaiting email confirmation.
+    confirm_link_input: String,
+    auth_state: worker::AuthState,
+    auth_username: Option<String>,
+    auth_message: Option<String>,
     metadata: Vec<MetadataField>,
     metadata_focus_sig: Vec<RowRef>,
     editing_metadata: Option<usize>,
@@ -613,6 +623,14 @@ impl FreecampApp {
         .ok()
         .map(Arc::new);
         let (worker, events) = Worker::spawn(settings.clone());
+        let storage_dir = freecamp_core::config::config_dir(settings.location, &exe_dir);
+        let stored_identity = freecamp_core::auth::migrate_legacy_identity(&storage_dir, &exe_dir)
+            .unwrap_or_default();
+        let initial_auth_state = if stored_identity.trim().is_empty() {
+            worker::AuthState::NotLoggedIn
+        } else {
+            worker::AuthState::LoggedIn
+        };
         let app = Self {
             profile_lock,
             worker,
@@ -640,7 +658,13 @@ impl FreecampApp {
             pending_scroll_free: None,
             pending_scroll_collection: None,
             pending_collection_selection: Vec::new(),
-            identity_input: freecamp_core::auth::load_identity(&exe_dir).unwrap_or_default(),
+            identity_input: stored_identity,
+            login_username: String::new(),
+            login_password: String::new(),
+            confirm_link_input: String::new(),
+            auth_state: initial_auth_state,
+            auth_username: None,
+            auth_message: None,
             metadata,
             metadata_focus_sig: Vec::new(),
             editing_metadata: None,
@@ -724,6 +748,159 @@ impl FreecampApp {
         if self.log.len() > 500 {
             let drop = self.log.len() - 500;
             self.log.drain(0..drop);
+        }
+    }
+
+    /// (auth storage dir, legacy exe dir). The storage dir is the
+    /// directory holding the active `config.json` (Portable or User).
+    fn auth_dirs(&self) -> (PathBuf, PathBuf) {
+        let exe = exe_dir();
+        let storage = self
+            .config_path
+            .parent()
+            .map(|p| p.to_path_buf())
+            .filter(|p| !p.as_os_str().is_empty())
+            .unwrap_or_else(|| freecamp_core::config::config_dir(self.settings.location, &exe));
+        (storage, exe)
+    }
+
+    /// Load any saved identity (migrating the legacy exe-dir file),
+    /// and derive the initial auth state from it.
+    fn init_auth_state(&mut self) {
+        let (storage, exe) = self.auth_dirs();
+        let id = freecamp_core::auth::migrate_legacy_identity(&storage, &exe).unwrap_or_default();
+        self.identity_input = id.clone();
+        self.auth_state = if id.trim().is_empty() {
+            worker::AuthState::NotLoggedIn
+        } else {
+            worker::AuthState::LoggedIn
+        };
+        self.auth_username = None;
+        self.auth_message = None;
+    }
+
+    fn auth_busy(&self) -> bool {
+        matches!(
+            self.auth_state,
+            worker::AuthState::LoggingIn
+                | worker::AuthState::CaptchaRequired
+                | worker::AuthState::VerifyingSession
+        )
+    }
+
+    fn auth_state_label(&self) -> String {
+        let key = match self.auth_state {
+            worker::AuthState::NotLoggedIn => "auth.state_not_logged_in",
+            worker::AuthState::LoggingIn => "auth.state_logging_in",
+            worker::AuthState::CaptchaRequired => "auth.state_captcha_required",
+            worker::AuthState::WaitingEmailConfirmation => "auth.state_waiting_email",
+            worker::AuthState::VerifyingSession => "auth.state_verifying",
+            worker::AuthState::LoggedIn => "auth.state_logged_in",
+            worker::AuthState::LoginFailed => "auth.state_login_failed",
+        };
+        self.translator.t(key)
+    }
+
+    /// Start a credential login on the worker. Returns false (and
+    /// sends nothing) while another attempt is running.
+    fn try_start_login(&mut self) -> bool {
+        if self.auth_busy() {
+            return false;
+        }
+        let username = self.login_username.trim().to_string();
+        let password = self.login_password.clone();
+        if username.is_empty() || password.is_empty() {
+            self.push_log(
+                LogLevel::Warn,
+                "enter username and password to log in".to_string(),
+            );
+            return false;
+        }
+        self.auth_state = worker::AuthState::LoggingIn;
+        self.auth_message = None;
+        self.worker.send(Command::Login { username, password });
+        true
+    }
+
+    /// Submit a pasted email-confirmation link to the worker session.
+    fn try_confirm_login_link(&mut self) -> bool {
+        if self.auth_state != worker::AuthState::WaitingEmailConfirmation || self.auth_busy() {
+            return false;
+        }
+        let url = self.confirm_link_input.trim().to_string();
+        if url.is_empty() {
+            return false;
+        }
+        self.auth_state = worker::AuthState::VerifyingSession;
+        self.worker.send(Command::ConfirmLoginLink { url });
+        true
+    }
+
+    /// Log out: clear the stored identity and local auth state. The
+    /// already-loaded local collection is NOT deleted.
+    fn logout(&mut self) {
+        let (storage, exe) = self.auth_dirs();
+        freecamp_core::auth::clear_identity(&storage);
+        if exe != storage {
+            freecamp_core::auth::clear_identity(&exe);
+        }
+        self.identity_input.clear();
+        self.login_password.clear();
+        self.confirm_link_input.clear();
+        self.auth_username = None;
+        self.auth_message = None;
+        self.auth_state = worker::AuthState::NotLoggedIn;
+        self.worker.send(Command::Logout);
+        self.push_log(LogLevel::Info, "logged out of Bandcamp".to_string());
+    }
+
+    /// Apply a worker auth-state event. On success the password and
+    /// confirmation fields are cleared.
+    fn apply_auth_state(
+        &mut self,
+        state: worker::AuthState,
+        username: Option<String>,
+        message: Option<String>,
+    ) {
+        self.auth_state = state;
+        match state {
+            worker::AuthState::LoggedIn => {
+                self.login_password.clear();
+                self.confirm_link_input.clear();
+                if let Some(u) = username {
+                    self.auth_username = Some(u);
+                }
+                let (storage, exe) = self.auth_dirs();
+                if let Some(id) = freecamp_core::auth::load_identity_with_legacy(&storage, &exe) {
+                    self.identity_input = id;
+                }
+            }
+            worker::AuthState::NotLoggedIn => {
+                self.auth_username = None;
+            }
+            _ => {}
+        }
+        match &message {
+            Some(m) => {
+                let level = if matches!(
+                    state,
+                    worker::AuthState::LoginFailed | worker::AuthState::NotLoggedIn
+                ) {
+                    LogLevel::Warn
+                } else {
+                    LogLevel::Info
+                };
+                self.push_log(level, m.clone());
+                self.auth_message = Some(m.clone());
+            }
+            None => {
+                if matches!(
+                    state,
+                    worker::AuthState::LoggingIn | worker::AuthState::LoggedIn
+                ) {
+                    self.auth_message = None;
+                }
+            }
         }
     }
 
@@ -1802,6 +1979,11 @@ impl FreecampApp {
                     self.push_log(LogLevel::Info, format!("collection: {known_total} item(s)"));
                     self.reload_collection_rows(&account);
                 }
+                Event::AuthState {
+                    state,
+                    username,
+                    message,
+                } => self.apply_auth_state(state, username, message),
                 Event::Log { level, message } => self.push_log(level, message),
                 Event::Progress { name, fraction } => {
                     self.progress.insert(name, fraction);
@@ -2354,6 +2536,17 @@ impl FreecampApp {
                                     &old_bak,
                                     PathBuf::from(format!("{}.migrated-{ts}", old_bak.display())),
                                 );
+                            }
+                            // Carry the saved session to the new
+                            // storage directory with the verified config.
+                            let old_dir = self.config_path.parent().map(|p| p.to_path_buf());
+                            let new_dir = target.parent().map(|p| p.to_path_buf());
+                            if let (Some(old_dir), Some(new_dir)) = (old_dir, new_dir) {
+                                if old_dir != new_dir {
+                                    let _ = freecamp_core::auth::migrate_legacy_identity(
+                                        &new_dir, &old_dir,
+                                    );
+                                }
                             }
                         }
                     } else {
@@ -5074,6 +5267,93 @@ impl FreecampApp {
                                                 .desired_width(100.0),
                                             );
                                         });
+                                        ui.heading(this.translator.t("heading.bandcamp_account"));
+                                        ui.horizontal(|ui| {
+                                            ui.label(this.translator.t("label.status"));
+                                            ui.label(this.auth_state_label());
+                                            if let Some(u) = this.auth_username.clone() {
+                                                ui.label(format!("({u})"));
+                                            }
+                                        });
+                                        ui.horizontal(|ui| {
+                                            ui.add_enabled(
+                                                !this.auth_busy(),
+                                                egui::TextEdit::singleline(
+                                                    &mut this.login_username,
+                                                )
+                                                .hint_text(this.translator.t("label.username"))
+                                                .desired_width(220.0),
+                                            );
+                                            ui.add_enabled(
+                                                !this.auth_busy(),
+                                                egui::TextEdit::singleline(
+                                                    &mut this.login_password,
+                                                )
+                                                .password(true)
+                                                .hint_text(this.translator.t("label.password"))
+                                                .desired_width(220.0),
+                                            );
+                                            if ui
+                                                .add_enabled(
+                                                    !this.auth_busy(),
+                                                    egui::Button::new("Log in"),
+                                                )
+                                                .clicked()
+                                            {
+                                                this.try_start_login();
+                                            }
+                                            let can_logout =
+                                                this.auth_state != worker::AuthState::NotLoggedIn;
+                                            if ui
+                                                .add_enabled(
+                                                    can_logout,
+                                                    egui::Button::new("Log out"),
+                                                )
+                                                .clicked()
+                                            {
+                                                this.logout();
+                                            }
+                                        });
+                                        if let Some(m) = this.auth_message.clone() {
+                                            ui.label(
+                                                RichText::new(m)
+                                                    .color(Color32::from_rgb(220, 120, 80)),
+                                            );
+                                        }
+                                        if this.auth_state
+                                            == worker::AuthState::WaitingEmailConfirmation
+                                        {
+                                            ui.label(
+                                                this.translator.t("auth.confirm_instructions"),
+                                            );
+                                            ui.horizontal(|ui| {
+                                                ui.add_enabled(
+                                                    !this.auth_busy(),
+                                                    egui::TextEdit::singleline(
+                                                        &mut this.confirm_link_input,
+                                                    )
+                                                    .desired_width(520.0),
+                                                );
+                                                if ui
+                                                    .add_enabled(
+                                                        !this.auth_busy(),
+                                                        egui::Button::new(
+                                                            this.translator
+                                                                .t("auth.confirm_button"),
+                                                        ),
+                                                    )
+                                                    .clicked()
+                                                {
+                                                    this.try_confirm_login_link();
+                                                }
+                                            });
+                                        }
+                                        ui.label(
+                                            RichText::new(
+                                                this.translator.t("auth.manual_identity"),
+                                            )
+                                            .weak(),
+                                        );
                                         ui.horizontal(|ui| {
                                             ui.label(this.translator.t("label.identity"));
                                             ui.add(
@@ -5084,14 +5364,33 @@ impl FreecampApp {
                                                 .desired_width(300.0),
                                             );
                                             if ui.button("Save identity").clicked() {
-                                                match freecamp_core::auth::save_identity(
-                                                    &exe_dir(),
-                                                    this.identity_input.trim(),
-                                                ) {
-                                                    Ok(()) => this.push_log(
-                                                        LogLevel::Info,
-                                                        this.translator.t("status.identity_saved"),
-                                                    ),
+                                                let (storage, exe) = this.auth_dirs();
+                                                let value = this.identity_input.trim().to_string();
+                                                let result = if value.is_empty() {
+                                                    freecamp_core::auth::clear_identity(&storage);
+                                                    if exe != storage {
+                                                        freecamp_core::auth::clear_identity(&exe);
+                                                    }
+                                                    Ok(())
+                                                } else {
+                                                    freecamp_core::auth::save_identity(
+                                                        &storage, &value,
+                                                    )
+                                                };
+                                                match result {
+                                                    Ok(()) => {
+                                                        this.auth_state = if value.is_empty() {
+                                                            worker::AuthState::NotLoggedIn
+                                                        } else {
+                                                            worker::AuthState::LoggedIn
+                                                        };
+                                                        this.auth_username = None;
+                                                        this.push_log(
+                                                            LogLevel::Info,
+                                                            this.translator
+                                                                .t("status.identity_saved"),
+                                                        );
+                                                    }
                                                     Err(e) => this.push_log(
                                                         LogLevel::Error,
                                                         format!("save identity: {e}"),
@@ -10082,5 +10381,104 @@ mod tests {
             coll_before,
             "collection membership untouched by Free List restore"
         );
+    }
+
+    // ---- Bandcamp account login state (Stage: full auth) ----
+
+    #[test]
+    fn startup_with_saved_identity_is_logged_in() {
+        let (dir, cfg) = snap_temp_dir();
+        freecamp_core::auth::save_identity(dir.path(), "SAVEDID").unwrap();
+        let mut app = test_app();
+        app.config_path = cfg;
+        app.init_auth_state();
+        assert_eq!(app.auth_state, worker::AuthState::LoggedIn);
+        assert_eq!(app.identity_input, "SAVEDID");
+    }
+
+    #[test]
+    fn startup_without_identity_is_not_logged_in() {
+        let (_dir, cfg) = snap_temp_dir();
+        let mut app = test_app();
+        app.config_path = cfg;
+        app.init_auth_state();
+        assert_eq!(app.auth_state, worker::AuthState::NotLoggedIn);
+        assert!(app.identity_input.is_empty());
+    }
+
+    #[test]
+    fn logout_clears_saved_identity_and_fields() {
+        let (dir, cfg) = snap_temp_dir();
+        freecamp_core::auth::save_identity(dir.path(), "SAVEDID").unwrap();
+        let mut app = test_app();
+        app.config_path = cfg.clone();
+        app.init_auth_state();
+        app.login_password = "pw".into();
+        app.logout();
+        assert_eq!(app.auth_state, worker::AuthState::NotLoggedIn);
+        assert!(app.identity_input.is_empty());
+        assert!(app.login_password.is_empty());
+        assert_eq!(
+            freecamp_core::auth::load_identity(dir.path()),
+            None,
+            "auth.dat removed on logout"
+        );
+    }
+
+    #[test]
+    fn second_login_while_busy_is_rejected() {
+        let mut app = test_app();
+        app.login_username = "fan".into();
+        app.login_password = "pw".into();
+        app.auth_state = worker::AuthState::LoggingIn;
+        assert!(!app.try_start_login(), "no parallel login attempt");
+        app.auth_state = worker::AuthState::CaptchaRequired;
+        assert!(!app.try_start_login());
+        app.auth_state = worker::AuthState::VerifyingSession;
+        assert!(!app.try_start_login());
+    }
+
+    #[test]
+    fn login_requires_credentials() {
+        let mut app = test_app();
+        app.auth_state = worker::AuthState::NotLoggedIn;
+        assert!(!app.try_start_login());
+        app.login_username = "fan".into();
+        assert!(!app.try_start_login(), "password required");
+    }
+
+    #[test]
+    fn successful_login_event_clears_password_and_sets_username() {
+        let mut app = test_app();
+        app.login_password = "pw".into();
+        app.confirm_link_input = "https://bandcamp.com/login_confirmed?id=1".into();
+        app.apply_auth_state(worker::AuthState::LoggedIn, Some("testfan".into()), None);
+        assert!(app.login_password.is_empty(), "password cleared on success");
+        assert!(app.confirm_link_input.is_empty());
+        assert_eq!(app.auth_username.as_deref(), Some("testfan"));
+        assert_eq!(app.auth_state_label(), "Logged in");
+    }
+
+    #[test]
+    fn auth_storage_dir_is_config_dir() {
+        let mut app = test_app();
+        app.config_path = PathBuf::from("/some/profile/config.json");
+        let (storage, _exe) = app.auth_dirs();
+        assert_eq!(storage, PathBuf::from("/some/profile"));
+        // Portable location: config dir IS the exe dir.
+        app.config_path = exe_dir().join("config.json");
+        let (storage, exe) = app.auth_dirs();
+        assert_eq!(storage, exe);
+    }
+
+    #[test]
+    fn confirm_link_only_from_waiting_state() {
+        let mut app = test_app();
+        app.confirm_link_input = "https://bandcamp.com/login_confirmed?id=1&sig=x".into();
+        app.auth_state = worker::AuthState::NotLoggedIn;
+        assert!(!app.try_confirm_login_link());
+        app.auth_state = worker::AuthState::WaitingEmailConfirmation;
+        assert!(app.try_confirm_login_link());
+        assert_eq!(app.auth_state, worker::AuthState::VerifyingSession);
     }
 }

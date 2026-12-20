@@ -1,5 +1,20 @@
 # Changelog
 
+## [0.3.0.45]
+
+### Added
+
+- Full Bandcamp sign-in in the GUI (Settings → Configuration): log in with
+  your username/email and password, solve the invisible CAPTCHA in your
+  real browser when Bandcamp asks for one, and finish email confirmation
+  by pasting the `login_confirmed` link from Bandcamp's email — Freecamp
+  follows it in its own session and verifies the result before saving it.
+  The saved session is reused automatically (including after restart) for
+  collection listing and purchased downloads, can be cleared with
+  **Log out**, and manual identity-cookie paste remains available as an
+  alternative. The saved `auth.dat` now follows the selected Portable/User
+  data location.
+
 ## [0.2.2.44]
 
 ### Added

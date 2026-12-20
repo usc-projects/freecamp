@@ -7,7 +7,7 @@
 **A fast, compact, cross-platform Bandcamp downloader written in pure Rust.**
 
 [![License: GPL v3](https://img.shields.io/badge/License-GPLv3-blue.svg)](LICENSE)
-![Version](https://img.shields.io/badge/version-0.2.2.44-green.svg)
+![Version](https://img.shields.io/badge/version-0.3.0.45-green.svg)
 [![Platform](https://img.shields.io/badge/platform-Windows%20%7C%20Linux%20%7C%20macOS-lightgrey.svg)](#)
 
 Freecamp downloads albums, tracks and purchased collection items from Bandcamp —
@@ -23,8 +23,11 @@ a scriptable CLI for agents and automation.
 
 - **Albums, tracks and whole discographies** — paste release links or an
   artist's `/music` page; Freecamp discovers everything and lets you pick.
-- **Collection downloads** — sign in with the identity cookie, list purchased
-  albums/tracks, select items and download them with stop/resume.
+- **Collection downloads** — log in with your Bandcamp username/email and
+  password right in Freecamp (invisible CAPTCHA in your browser and
+  email-link confirmation are supported), or paste the identity cookie
+  manually; then list purchased albums/tracks, select items and download
+  them with stop/resume.
 - **Smart release list** — per-track and per-album indicators for *own cover*,
   *extended artwork*, *own description*, *free download* and *Creative Commons*
   licence. Unavailable tracks get a disabled checkbox.
