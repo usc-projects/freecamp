@@ -542,11 +542,8 @@ async fn run_worker(
                         if let Ok(mut slot) = pending.lock() {
                             *slot = None;
                         }
-                        let (storage, exe) = auth_dirs(&snapshot);
+                        let (storage, _exe) = auth_dirs(&snapshot);
                         freecamp_core::auth::clear_identity(&storage);
-                        if exe != storage {
-                            freecamp_core::auth::clear_identity(&exe);
-                        }
                         let _ = ev.send(Event::AuthState {
                             state: AuthState::NotLoggedIn,
                             username: None,
@@ -747,9 +744,8 @@ async fn handle_fetch_collection(
     };
     let (username, fan_id) = fetch_fan_account(&client).await;
     if username.is_empty() {
-        let (storage_dir, exe_dir) = auth_dirs(settings);
-        let has_identity =
-            freecamp_core::auth::load_identity_with_legacy(&storage_dir, &exe_dir).is_some();
+        let (storage_dir, _exe_dir) = auth_dirs(settings);
+        let has_identity = freecamp_core::auth::load_identity(&storage_dir).is_some();
         let message = if has_identity {
             "collection: saved Bandcamp session is invalid or expired; please log in again in Settings"
         } else {
@@ -1488,11 +1484,12 @@ fn auth_dirs(settings: &Settings) -> (PathBuf, PathBuf) {
 
 fn make_client(settings: &Settings, use_identity: bool) -> freecamp_core::Result<reqwest::Client> {
     // Identity is the only cookie needed; load it from the encrypted
-    // store in the user's selected storage directory (legacy
-    // executable-directory file as a read-only fallback).
-    let (storage_dir, exe_dir) = auth_dirs(settings);
+    // store in the user's selected storage directory (portable:
+    // `data/` next to the executable). The old executable-directory
+    // location is never read or migrated.
+    let (storage_dir, _exe_dir) = auth_dirs(settings);
     let identity = if use_identity {
-        freecamp_core::auth::load_identity_with_legacy(&storage_dir, &exe_dir)
+        freecamp_core::auth::load_identity(&storage_dir)
     } else {
         None
     };

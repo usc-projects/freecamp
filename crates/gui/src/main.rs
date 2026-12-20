@@ -1137,8 +1137,9 @@ impl FreecampApp {
         .map(Arc::new);
         let (worker, events) = Worker::spawn(settings.clone());
         let storage_dir = freecamp_core::config::config_dir(settings.location, &exe_dir);
-        let stored_identity = freecamp_core::auth::migrate_legacy_identity(&storage_dir, &exe_dir)
-            .unwrap_or_default();
+        // No migration from the pre-`data/` executable-directory
+        // location: portable profiles start fresh in `data/`.
+        let stored_identity = freecamp_core::auth::load_identity(&storage_dir).unwrap_or_default();
         let initial_auth_state = if stored_identity.trim().is_empty() {
             worker::AuthState::NotLoggedIn
         } else {
@@ -1282,11 +1283,11 @@ impl FreecampApp {
         (storage, exe)
     }
 
-    /// Load any saved identity (migrating the legacy exe-dir file),
+    /// Load any saved identity from the active storage directory
     /// and derive the initial auth state from it.
     fn init_auth_state(&mut self) {
-        let (storage, exe) = self.auth_dirs();
-        let id = freecamp_core::auth::migrate_legacy_identity(&storage, &exe).unwrap_or_default();
+        let (storage, _exe) = self.auth_dirs();
+        let id = freecamp_core::auth::load_identity(&storage).unwrap_or_default();
         self.identity_input = id.clone();
         self.auth_state = if id.trim().is_empty() {
             worker::AuthState::NotLoggedIn
@@ -1357,11 +1358,8 @@ impl FreecampApp {
     /// Log out: clear the stored identity and local auth state. The
     /// already-loaded local collection is NOT deleted.
     fn logout(&mut self) {
-        let (storage, exe) = self.auth_dirs();
+        let (storage, _exe) = self.auth_dirs();
         freecamp_core::auth::clear_identity(&storage);
-        if exe != storage {
-            freecamp_core::auth::clear_identity(&exe);
-        }
         self.identity_input.clear();
         self.login_password.clear();
         self.confirm_link_input.clear();
@@ -1405,8 +1403,8 @@ impl FreecampApp {
                 if let Some(u) = username {
                     self.auth_username = Some(u);
                 }
-                let (storage, exe) = self.auth_dirs();
-                if let Some(id) = freecamp_core::auth::load_identity_with_legacy(&storage, &exe) {
+                let (storage, _exe) = self.auth_dirs();
+                if let Some(id) = freecamp_core::auth::load_identity(&storage) {
                     self.identity_input = id;
                 }
                 // Saved sign-in data now refreshes the collection
@@ -6734,13 +6732,10 @@ impl FreecampApp {
                                                 .desired_width(300.0),
                                             );
                                             if ui.button("Save identity").clicked() {
-                                                let (storage, exe) = this.auth_dirs();
+                                                let (storage, _exe) = this.auth_dirs();
                                                 let value = this.identity_input.trim().to_string();
                                                 let result = if value.is_empty() {
                                                     freecamp_core::auth::clear_identity(&storage);
-                                                    if exe != storage {
-                                                        freecamp_core::auth::clear_identity(&exe);
-                                                    }
                                                     Ok(())
                                                 } else {
                                                     freecamp_core::auth::save_identity(

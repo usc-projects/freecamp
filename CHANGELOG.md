@@ -24,6 +24,12 @@
 - Settings gained a search field at the bottom of the category list:
   it finds individual parameters by title, description and keywords
   (in any word order) and jumps straight to the field.
+- Portable installs now keep all data in a `data/` folder next to the
+  executable (configuration, database, session, identity and lock).
+  Files from the old location inside the executable folder are left
+  untouched and are not migrated, so a portable profile starts fresh
+  in `data/`. Database recovery copies left by migrations are now
+  cleaned up automatically after a successful upgrade.
 
 ## [0.3.0.45]
 

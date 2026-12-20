@@ -258,22 +258,62 @@ CREATE TABLE IF NOT EXISTS confirm_choices (
 INSERT OR IGNORE INTO meta(key, value) VALUES ('schema_version', '1');
 ";
 
-/// Path of a one-time pre-migration recovery backup for a database
-/// file (`<db>.pre-<label>.bak`, e.g. `pre-v2`, `pre-v3`).
+/// Legacy per-version backup path (`<db>.pre-<label>.bak`, e.g.
+/// `pre-v2`, `pre-v3`) from before the phase-2 recovery lifecycle.
+/// Kept only so leftovers from older versions can be removed after a
+/// verified migration.
 fn pre_backup_path(db_path: &Path, label: &str) -> PathBuf {
     PathBuf::from(format!("{}.pre-{label}.bak", db_path.display()))
 }
 
-/// Path of the one-time pre-v2 recovery backup for a database file.
-#[cfg(test)]
-fn pre_v2_backup_path(db_path: &Path) -> PathBuf {
-    pre_backup_path(db_path, "v2")
+/// Path of the single pre-migration recovery copy for a database:
+/// `<db_dir>/recovery/<db_file_name>.pre-migration.bak`. At most one
+/// copy exists, only for the duration of a real schema migration; it
+/// is removed after the migrated database verifies.
+fn recovery_backup_path(db_path: &Path) -> PathBuf {
+    let dir = db_path
+        .parent()
+        .filter(|p| !p.as_os_str().is_empty())
+        .unwrap_or_else(|| Path::new("."));
+    let name = db_path
+        .file_name()
+        .map(|n| n.to_string_lossy().into_owned())
+        .unwrap_or_else(|| "freecamp.db".to_string());
+    dir.join("recovery")
+        .join(format!("{name}.pre-migration.bak"))
 }
 
-/// Path of the one-time pre-v3 recovery backup for a database file.
-#[cfg(test)]
-fn pre_v3_backup_path(db_path: &Path) -> PathBuf {
-    pre_backup_path(db_path, "v3")
+/// Remove a SQLite database file together with its `-wal`/`-shm`
+/// sidecars (best effort). Callers must not hold open connections to
+/// the file (the profile lock / closed backup connection guarantee).
+fn remove_sqlite_artifacts(path: &Path) {
+    let _ = std::fs::remove_file(path);
+    for suffix in ["-wal", "-shm"] {
+        let side = PathBuf::from(format!("{}{suffix}", path.display()));
+        let _ = std::fs::remove_file(side);
+    }
+}
+
+/// Remove stale `<name>.partial-*` backup artifacts (and sidecars)
+/// left by an interrupted backup, in the database directory and the
+/// recovery directory. Runs at open under the exclusive profile lock,
+/// so no live backup can own these files.
+fn cleanup_stale_partials(db_path: &Path) {
+    let base = db_path
+        .parent()
+        .filter(|p| !p.as_os_str().is_empty())
+        .unwrap_or_else(|| Path::new("."))
+        .to_path_buf();
+    for dir in [base.clone(), base.join("recovery")] {
+        let Ok(entries) = std::fs::read_dir(&dir) else {
+            continue;
+        };
+        for entry in entries.flatten() {
+            if entry.file_name().to_string_lossy().contains(".partial-") {
+                remove_sqlite_artifacts(&entry.path());
+            }
+        }
+    }
 }
 
 /// Verify a backup file can be opened read-only, passes integrity_check,
@@ -306,30 +346,31 @@ fn verify_backup(path: &Path) -> Result<()> {
     Ok(())
 }
 
-/// Create the one-time pre-migration backup of `db_path` (created only
-/// once; an existing recovery copy is verified, never overwritten) using
-/// the SQLite Online Backup API, which produces a consistent snapshot
-/// even with uncheckpointed WAL content. The caller must hold the
-/// profile lock (migration runs under it). Returns Err — aborting the
-/// migration — when no consistent backup can be established.
+/// Create the single pre-migration recovery copy of `db_path`
+/// (created only once per migration run; an existing copy is
+/// verified, never overwritten) using the SQLite Online Backup API,
+/// which produces a consistent snapshot even with uncheckpointed WAL
+/// content. The copy lives under `recovery/` beside the database and
+/// is removed by [`remove_recovery_after_verified`] once the migrated
+/// database verifies. The caller must hold the profile lock
+/// (migration runs under it). Returns Err — aborting the migration —
+/// when no consistent backup can be established; partial artifacts
+/// are cleaned up on every failure path.
 fn backup_before_migration(conn: &Connection, db_path: &Path) -> Result<()> {
-    backup_before_migration_label(conn, db_path, "v2")
-}
-
-/// Labelled variant of [`backup_before_migration`] for later
-/// migration steps (each step backs up under its own one-time name).
-fn backup_before_migration_label(conn: &Connection, db_path: &Path, label: &str) -> Result<()> {
-    let backup_path = pre_backup_path(db_path, label);
+    let backup_path = recovery_backup_path(db_path);
     if backup_path.exists() {
         verify_backup(&backup_path)?;
         return Ok(());
     }
+    if let Some(parent) = backup_path.parent() {
+        std::fs::create_dir_all(parent).map_err(|e| Error::io(parent, e))?;
+    }
     // Back up to a partial sibling, verify, then rename into place so a
-    // crash mid-backup never leaves a truncated ".bak" that a later run
-    // would mistake for the recovery copy. The partial name is unique
-    // per process/thread so concurrent first-opens (e.g. parallel
-    // tests sharing one database file) cannot corrupt each other's
-    // in-flight backup.
+    // crash mid-backup never leaves a truncated recovery copy that a
+    // later run would mistake for the real one. The partial name is
+    // unique per process/thread so concurrent first-opens (e.g.
+    // parallel tests sharing one database file) cannot corrupt each
+    // other's in-flight backup.
     static PARTIAL_SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
     let seq = PARTIAL_SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
     let partial = PathBuf::from(format!(
@@ -337,25 +378,48 @@ fn backup_before_migration_label(conn: &Connection, db_path: &Path, label: &str)
         backup_path.display(),
         std::process::id()
     ));
-    let _ = std::fs::remove_file(&partial);
-    {
-        let mut dest = Connection::open(&partial).map_err(db_err)?;
-        let backup = rusqlite::backup::Backup::new(conn, &mut dest).map_err(db_err)?;
-        backup
-            .run_to_completion(100, std::time::Duration::from_millis(1), None)
-            .map_err(db_err)?;
+    remove_sqlite_artifacts(&partial);
+    let result = (|| -> Result<()> {
+        {
+            let mut dest = Connection::open(&partial).map_err(db_err)?;
+            let backup = rusqlite::backup::Backup::new(conn, &mut dest).map_err(db_err)?;
+            backup
+                .run_to_completion(100, std::time::Duration::from_millis(1), None)
+                .map_err(db_err)?;
+        }
+        verify_backup(&partial)?;
+        if backup_path.exists() {
+            // A concurrent opener finished first; keep theirs.
+            remove_sqlite_artifacts(&partial);
+            return verify_backup(&backup_path);
+        }
+        std::fs::rename(&partial, &backup_path).map_err(|e| Error::io(&backup_path, e))?;
+        verify_backup(&backup_path)
+    })();
+    if result.is_err() {
+        remove_sqlite_artifacts(&partial);
     }
-    if let Err(e) = verify_backup(&partial) {
-        let _ = std::fs::remove_file(&partial);
-        return Err(e);
+    result
+}
+
+/// After a migration reaches the supported schema version (or when a
+/// database was already current), verify the main database and remove
+/// the recovery copy plus any legacy per-version backups. A failed
+/// verification keeps the copies for a safe retry.
+fn remove_recovery_after_verified(conn: &Connection, db_path: &Path) -> Result<()> {
+    let status: String = conn
+        .query_row("PRAGMA integrity_check", [], |r| r.get(0))
+        .map_err(db_err)?;
+    if status != "ok" {
+        return Err(Error::other(format!(
+            "ledger integrity_check failed after migration: {status}"
+        )));
     }
-    if backup_path.exists() {
-        // A concurrent opener finished first; keep theirs.
-        let _ = std::fs::remove_file(&partial);
-        return verify_backup(&backup_path);
+    remove_sqlite_artifacts(&recovery_backup_path(db_path));
+    for label in ["v2", "v3"] {
+        remove_sqlite_artifacts(&pre_backup_path(db_path, label));
     }
-    std::fs::rename(&partial, &backup_path).map_err(|e| Error::io(&backup_path, e))?;
-    verify_backup(&backup_path)
+    Ok(())
 }
 
 /// Whether `column` exists on `table` (internal constant identifiers only).
@@ -459,6 +523,7 @@ impl Ledger {
         if let Some(parent) = path.parent() {
             std::fs::create_dir_all(parent).map_err(|e| Error::io(parent, e))?;
         }
+        cleanup_stale_partials(path);
         let conn = Connection::open(path).map_err(db_err)?;
         let ledger = Self {
             conn: Mutex::new(conn),
@@ -511,6 +576,10 @@ impl Ledger {
                 )));
             }
         }
+        // A database without a `meta` table is brand new: it is built
+        // straight at the current schema below and never needs a
+        // pre-migration recovery copy.
+        let fresh = meta_tables == 0;
         conn.pragma_update(None, "journal_mode", "WAL")
             .map_err(db_err)?;
         // FULL: every commit fsynced (see module durability notes).
@@ -535,16 +604,26 @@ impl Ledger {
             // failure aborts the open (and thus the migration) rather
             // than proceeding unprotected. In-memory ledgers have no
             // file to back up. The profile lock is held by callers.
-            if let Some(path) = self.path.clone() {
-                backup_before_migration(&conn, &path)?;
+            if !fresh {
+                if let Some(path) = self.path.clone() {
+                    backup_before_migration(&conn, &path)?;
+                }
             }
             apply_v2_migration(&mut conn)?;
         }
         if version < 3 {
-            if let Some(path) = self.path.clone() {
-                backup_before_migration_label(&conn, &path, "v3")?;
+            if !fresh {
+                if let Some(path) = self.path.clone() {
+                    backup_before_migration(&conn, &path)?;
+                }
             }
             apply_v3_migration(&mut conn)?;
+        }
+        // Single-copy recovery lifecycle: with the database at the
+        // supported version and verified, drop the recovery copy (and
+        // legacy per-version backups). Failures above keep them.
+        if let Some(path) = self.path.clone() {
+            remove_recovery_after_verified(&conn, &path)?;
         }
         // Fold any pre-existing WAL into the main database on open.
         let _ = conn.pragma_update(None, "wal_checkpoint", "PASSIVE");
@@ -1707,38 +1786,37 @@ mod tests {
                 .unwrap();
             assert_eq!(state, "paused", "download ledger untouched by migration");
         }
-        // One-time backup exists, is the v1 state, and verifies.
-        let backup_path = pre_v2_backup_path(&path);
-        assert!(backup_path.exists(), "pre-v2 backup created");
-        verify_backup(&backup_path).unwrap();
-        assert_eq!(schema_version_of(&backup_path), "1");
-        // The chained v3 step left its own verified backup of the
-        // intermediate v2 state.
-        let backup3_path = pre_v3_backup_path(&path);
-        assert!(backup3_path.exists(), "pre-v3 backup created");
-        verify_backup(&backup3_path).unwrap();
-        assert_eq!(schema_version_of(&backup3_path), "2");
+        // Phase-2 lifecycle: the recovery copy existed only during the
+        // migration run; after verified success it (and any legacy
+        // per-version backups) are gone and no partial artifacts remain.
+        assert!(!recovery_backup_path(&path).exists());
+        let names: Vec<String> = std::fs::read_dir(dir.path())
+            .unwrap()
+            .flatten()
+            .map(|e| e.file_name().to_string_lossy().into_owned())
+            .collect();
+        assert!(
+            !names
+                .iter()
+                .any(|n| n.contains(".bak") || n.contains(".partial-")),
+            "no backup artifacts left beside the database: {names:?}"
+        );
     }
 
     #[test]
-    fn v2_reopen_is_idempotent_and_backup_not_recreated() {
+    fn reopen_is_idempotent_without_backup_artifacts() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("freecamp.db");
         make_v1_db(&path);
         drop(Ledger::open(&path).unwrap());
-        let backup_path = pre_v2_backup_path(&path);
-        let before = std::fs::read(&backup_path).unwrap();
-        let backup3_path = pre_v3_backup_path(&path);
-        let before3 = std::fs::read(&backup3_path).unwrap();
-        drop(Ledger::open(&path).unwrap());
-        let after = std::fs::read(&backup_path).unwrap();
-        assert_eq!(before, after, "existing recovery copy never overwritten");
-        assert_eq!(
-            std::fs::read(&backup3_path).unwrap(),
-            before3,
-            "pre-v3 recovery copy never overwritten on reopen"
-        );
         assert_eq!(schema_version_of(&path), "3");
+        assert!(!recovery_backup_path(&path).exists());
+        drop(Ledger::open(&path).unwrap());
+        assert_eq!(schema_version_of(&path), "3");
+        assert!(
+            !recovery_backup_path(&path).exists(),
+            "reopen creates no new recovery copy"
+        );
     }
 
     #[test]
@@ -1756,7 +1834,8 @@ mod tests {
         .unwrap();
         // No checkpoint: the row lives only in the WAL right now.
         backup_before_migration(&conn, &path).unwrap();
-        let backup_path = pre_v2_backup_path(&path);
+        let backup_path = recovery_backup_path(&path);
+        assert_eq!(schema_version_of(&backup_path), "1");
         let first_bytes = std::fs::read(&backup_path).unwrap();
         {
             let bc = Connection::open(&backup_path).unwrap();
@@ -2027,12 +2106,8 @@ mod tests {
             "database file unmodified"
         );
         assert!(
-            !pre_v2_backup_path(&path).exists(),
-            "no backup created for a rejected future schema"
-        );
-        assert!(
-            !pre_v3_backup_path(&path).exists(),
-            "no pre-v3 backup created for a rejected future schema"
+            !recovery_backup_path(&path).exists(),
+            "no recovery copy created for a rejected future schema"
         );
         let conn = Connection::open(&path).unwrap();
         let n: i64 = conn
@@ -2063,18 +2138,17 @@ mod tests {
             .read_collection_tracks("acct", 5, "album")
             .unwrap()
             .is_empty());
-        // Pre-v3 backup is the verified v2 state, created once.
-        let bak = pre_v3_backup_path(&path);
-        assert!(bak.exists(), "pre-v3 backup created");
-        verify_backup(&bak).unwrap();
-        assert_eq!(schema_version_of(&bak), "2");
-        let before = std::fs::read(&bak).unwrap();
+        // Phase-2 lifecycle: recovery copy removed after the verified
+        // migration; reopening does not recreate it.
+        assert!(
+            !recovery_backup_path(&path).exists(),
+            "recovery copy removed after verified migration"
+        );
         drop(l);
         drop(Ledger::open(&path).unwrap());
-        assert_eq!(
-            std::fs::read(&bak).unwrap(),
-            before,
-            "v3 backup not recreated"
+        assert!(
+            !recovery_backup_path(&path).exists(),
+            "recovery copy not recreated on reopen"
         );
         assert_eq!(schema_version_of(&path), "3");
     }
@@ -2138,5 +2212,88 @@ mod tests {
         let tracks = l.read_collection_tracks("acct", 7, "album").unwrap();
         assert_eq!(tracks.len(), 1);
         assert_eq!(tracks[0].track_id, 703);
+    }
+
+    #[test]
+    fn fresh_database_creates_no_backup_artifacts() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("freecamp.db");
+        {
+            let l = Ledger::open(&path).unwrap();
+            assert_eq!(schema_version_of(&path), "3");
+            l.checkpoint().unwrap();
+        }
+        let mut names: Vec<String> = std::fs::read_dir(dir.path())
+            .unwrap()
+            .flatten()
+            .map(|e| e.file_name().to_string_lossy().into_owned())
+            .collect();
+        names.sort();
+        assert_eq!(
+            names,
+            vec!["freecamp.db".to_string()],
+            "fresh database leaves only the database file"
+        );
+        assert!(!recovery_backup_path(&path).exists());
+    }
+
+    #[test]
+    fn migration_backup_failure_aborts_without_partials() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("freecamp.db");
+        make_v1_db(&path);
+        // Block creation of the recovery directory with a regular file:
+        // backup creation must fail and the migration must abort.
+        std::fs::write(dir.path().join("recovery"), b"blocked").unwrap();
+        assert!(
+            Ledger::open(&path).is_err(),
+            "migration must abort when the recovery copy cannot be created"
+        );
+        assert_eq!(schema_version_of(&path), "1", "database left at v1");
+        let names: Vec<String> = std::fs::read_dir(dir.path())
+            .unwrap()
+            .flatten()
+            .map(|e| e.file_name().to_string_lossy().into_owned())
+            .collect();
+        assert!(
+            !names.iter().any(|n| n.contains(".partial-")),
+            "no partial artifacts after failed backup: {names:?}"
+        );
+    }
+
+    #[test]
+    fn stale_partial_artifacts_cleaned_on_open() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("freecamp.db");
+        std::fs::create_dir_all(dir.path().join("recovery")).unwrap();
+        for rel in [
+            "recovery/freecamp.db.pre-migration.bak.partial-999-0",
+            "recovery/freecamp.db.pre-migration.bak.partial-999-0-wal",
+            "recovery/freecamp.db.pre-migration.bak.partial-999-0-shm",
+            "freecamp.db.pre-v3.bak.partial-999-1",
+        ] {
+            std::fs::write(dir.path().join(rel), b"stale").unwrap();
+        }
+        let l = Ledger::open(&path).unwrap();
+        drop(l);
+        let mut leftovers: Vec<String> = Vec::new();
+        for sub in ["", "recovery"] {
+            let d = if sub.is_empty() {
+                dir.path().to_path_buf()
+            } else {
+                dir.path().join(sub)
+            };
+            for e in std::fs::read_dir(&d).unwrap().flatten() {
+                let name = e.file_name().to_string_lossy().into_owned();
+                if name.contains(".partial-") {
+                    leftovers.push(name);
+                }
+            }
+        }
+        assert!(
+            leftovers.is_empty(),
+            "stale partials cleaned: {leftovers:?}"
+        );
+        assert_eq!(schema_version_of(&path), "3");
     }
 }

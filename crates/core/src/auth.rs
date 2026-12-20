@@ -5,9 +5,12 @@
 //! copy or store a `cookies.txt` file: it extracts just the `identity` value and
 //! keeps it in a small **encrypted** store (`auth.dat`) in the storage
 //! directory selected by the user (the same directory as `config.json`:
-//! portable = executable directory, user = per-user config dir). Callers
+//! portable = `data/` next to the executable, user = per-user config
+//! dir). Callers
 //! resolve that directory via `config::config_dir`; legacy files in the
-//! executable directory are migrated by [`migrate_legacy_identity`].
+//! user-selected storage directory are carried over by
+//! [`migrate_legacy_identity`] on an explicit location change; the
+//! pre-`data/` executable-directory location is never migrated.
 //!
 //! The encryption uses AES-256-GCM with a key derived from the executable path
 //! and a fixed app salt. This is "encrypted at rest" (the value is not stored in
@@ -814,9 +817,11 @@ mod tests {
 
     #[test]
     fn portable_auth_path_is_exe_dir() {
+        // Portable storage is `data/` next to the executable (phase 2);
+        // the pre-`data/` executable-directory file is never consulted.
         let exe = Path::new("/some/exe");
         let dir = crate::config::config_dir(crate::config::ConfigLocation::Portable, exe);
-        assert_eq!(auth_path(&dir), Path::new("/some/exe/auth.dat"));
+        assert_eq!(auth_path(&dir), Path::new("/some/exe/data/auth.dat"));
     }
 
     // ---- local-server integration ----

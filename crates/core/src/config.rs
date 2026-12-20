@@ -450,12 +450,12 @@ impl Default for Settings {
 
 /// Resolve the directory that holds `config.json` for the given location.
 ///
-/// * `Portable` → the executable's directory.
+/// * `Portable` → `data/` inside the executable's directory.
 /// * `User` → Windows: Roaming AppData `freecamp`; Linux: XDG config dir
 ///   `freecamp`; macOS: `~/Library/Application Support/Freecamp`.
 pub fn config_dir(location: ConfigLocation, exe_dir: &Path) -> PathBuf {
     match location {
-        ConfigLocation::Portable => exe_dir.to_path_buf(),
+        ConfigLocation::Portable => exe_dir.join("data"),
         ConfigLocation::User => {
             #[cfg(target_os = "macos")]
             {
@@ -487,7 +487,9 @@ pub fn config_path(location: ConfigLocation, exe_dir: &Path) -> PathBuf {
 ///
 /// The ledger therefore lives beside the configuration actually in use,
 /// and GUI and CLI agree on it for the same profile. Portable behaviour
-/// stays explicit: a portable config next to the executable always wins.
+/// stays explicit: a portable `data/config.json` next to the executable
+/// always wins. Files from the pre-`data/` layout (in the executable
+/// directory itself) are never consulted or migrated.
 pub fn resolve_data_dir(exe_dir: &Path) -> PathBuf {
     let portable = config_dir(ConfigLocation::Portable, exe_dir);
     let user = config_dir(ConfigLocation::User, exe_dir);
@@ -1309,6 +1311,19 @@ mod tests {
         assert_eq!(out.source, LoadSource::Primary);
         assert!(out.backup_created);
         assert!(backup_path(&path).exists());
+    }
+
+    #[test]
+    fn portable_paths_live_in_data_dir() {
+        let exe = Path::new("/opt/freecamp");
+        assert_eq!(
+            config_dir(ConfigLocation::Portable, exe),
+            Path::new("/opt/freecamp/data")
+        );
+        assert_eq!(
+            config_path(ConfigLocation::Portable, exe),
+            Path::new("/opt/freecamp/data/config.json")
+        );
     }
 
     #[test]
