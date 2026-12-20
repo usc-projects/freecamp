@@ -45,7 +45,8 @@ a scriptable CLI for agents and automation.
   editable, foobar2000-style tag panel and custom `%tag%` fields.
 - **Themes & skins** — light/dark/system, custom palettes, configurable
   segmented progress bars.
-- **Portable by default** — settings live next to the executable; opt into
+- **Portable by default** — settings live in the `data/` folder next to the
+  executable; opt into
   AppData/`~/.config`/registry from Settings.
 - **Lua localisation** — translation catalogs in `i18n/<lang>.lua`
   (Russian `i18n/ru.lua` included), with English fallback.
@@ -92,7 +93,7 @@ From source (requires a recent Rust toolchain):
 git clone https://github.com/usc-projects/freecamp.git
 cd freecamp
 cargo build --release --workspace
-# binaries: target/release/freecamp (CLI), target/release/freecamp-gui (GUI)
+# binaries: target/release/freecamp (GUI), target/release/freecamp-cli (CLI)
 ```
 
 ## Usage
@@ -100,15 +101,15 @@ cargo build --release --workspace
 ### GUI
 
 ```sh
-freecamp-gui
+freecamp
 ```
 
 ### CLI
 
 ```sh
-freecamp fetch <url>...          # discover releases
-freecamp download <url>...       # download them
-freecamp --json fetch <url>      # machine-readable output
+freecamp-cli fetch <url>...          # discover releases
+freecamp-cli download <url>...       # download them
+freecamp-cli --json fetch <url>      # machine-readable output
 ```
 
 ## Documentation
@@ -133,6 +134,7 @@ or later**. See [`LICENSE`](LICENSE).
 - **Total conceptual rework** — Muse Ember 1.1 (Meta).
 - **CI and release pipeline restoration, lockfile and contribution-policy fixes** — GPT-6 (OpenAI).
 - **Original idea of MITM-proxy CAPTCHA-session** — Gemini (Google).
+- **GUI redesign implementation** — Muse Ember 1.1 Free (OpenCode).
 
 ## Icons
 

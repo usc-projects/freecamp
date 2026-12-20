@@ -1367,6 +1367,28 @@ dependencies = [
 ]
 
 [[package]]
+name = "freecamp"
+version = "0.3.1"
+dependencies = [
+ "arboard",
+ "eframe",
+ "egui",
+ "freecamp-core",
+ "ico",
+ "image",
+ "lucide-static-svg",
+ "reqwest",
+ "resvg",
+ "rfd",
+ "tempfile",
+ "tokio",
+ "tracing",
+ "tracing-subscriber",
+ "usvg",
+ "winresource",
+]
+
+[[package]]
 name = "freecamp-cli"
 version = "0.3.1"
 dependencies = [
@@ -1415,28 +1437,6 @@ dependencies = [
  "url",
  "winreg",
  "zip",
-]
-
-[[package]]
-name = "freecamp-gui"
-version = "0.3.1"
-dependencies = [
- "arboard",
- "eframe",
- "egui",
- "freecamp-core",
- "ico",
- "image",
- "lucide-static-svg",
- "reqwest",
- "resvg",
- "rfd",
- "tempfile",
- "tokio",
- "tracing",
- "tracing-subscriber",
- "usvg",
- "winresource",
 ]
 
 [[package]]

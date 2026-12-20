@@ -10,9 +10,9 @@ Cargo workspace is split into three applications/libraries:
 
 - `crates/core` — protocol, configuration, downloads, metadata, artwork,
   localization, ledger and shared application logic.
-- `crates/cli` — the `freecamp` command-line executable and stable automation
+- `crates/cli` — the `freecamp-cli` command-line executable and stable automation
   interface.
-- `crates/gui` — the `freecamp-gui` desktop application.
+- `crates/gui` — the `freecamp` desktop application.
 
 The GUI is built with egui/eframe. Long-running network, parsing and download
 operations run outside the GUI thread and communicate with it through worker
@@ -197,7 +197,7 @@ Whenever the application version changes, keep these references synchronized:
 
 - `VERSION` — full four-component version.
 - `[workspace.package].version` in `Cargo.toml` — first three components.
-- `Cargo.lock` — the `freecamp-core`, `freecamp-cli` and `freecamp-gui`
+- `Cargo.lock` — the `freecamp-core`, `freecamp-cli` and `freecamp`
   workspace package entries must all use the same first three components.
 - `README.md` version badge — full four-component version.
 - First version section in `CHANGELOG.md` — full four-component version.
@@ -232,8 +232,8 @@ GitHub Actions is the authoritative CI and release pipeline in
 - Pushing a tag matching `v*` runs the same check gate, validates that the tag
   equals `v<VERSION>`, validates the version metadata and current changelog
   section, then builds and publishes all supported release packages.
-- Release assets contain both executables: `freecamp` (CLI) and
-  `freecamp-gui` (GUI).
+- Release assets contain both executables: `freecamp` (GUI) and
+  `freecamp-cli` (CLI).
 - Linux x86_64 is built in Ubuntu 22.04 to retain the glibc 2.35 baseline.
   Windows and macOS packages use native runners.
 - Re-running a platform build uploads or replaces that platform's asset on the

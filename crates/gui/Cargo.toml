@@ -1,5 +1,5 @@
 [package]
-name = "freecamp-gui"
+name = "freecamp"
 description = "egui desktop interface for Freecamp"
 version.workspace = true
 edition.workspace = true
@@ -9,7 +9,7 @@ repository.workspace = true
 authors.workspace = true
 
 [[bin]]
-name = "freecamp-gui"
+name = "freecamp"
 path = "src/main.rs"
 
 [dependencies]

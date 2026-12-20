@@ -46,4 +46,4 @@ build:
   artifacts:
     paths:
       - target/release/freecamp
-      - target/release/freecamp-gui
+      - target/release/freecamp-cli

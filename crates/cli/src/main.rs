@@ -19,7 +19,7 @@ use freecamp_core::pipeline::{FnReporter, LogLevel, Pipeline, Progress, RunOptio
 
 #[derive(Parser)]
 #[command(
-    name = "freecamp",
+    name = "freecamp-cli",
     version,
     about = "Cross-platform Bandcamp downloader"
 )]

@@ -9,7 +9,7 @@ repository.workspace = true
 authors.workspace = true
 
 [[bin]]
-name = "freecamp"
+name = "freecamp-cli"
 path = "src/main.rs"
 
 [dependencies]

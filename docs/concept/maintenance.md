@@ -10,7 +10,7 @@ egui/reqwest/image/lofty тяжёлые. В этом документе опис
 ```sh
 cargo build            # dev-сборка (debug info только line-tables)
 cargo test             # тесты
-cargo run -p freecamp-gui
+cargo run -p freecamp
 ```
 
 Настройки dev-профиля (в `Cargo.toml` workspace):

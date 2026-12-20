@@ -5,8 +5,8 @@
 ```
 freecamp/
 ├── crates/core    # библиотека: вся логика
-├── crates/cli     # бинарь `freecamp` (агенты, --json)
-└── crates/gui     # бинарь `freecamp-gui` (egui)
+├── crates/cli     # бинарь `freecamp-cli` (агенты, --json)
+└── crates/gui     # бинарь `freecamp` (egui GUI)
 ```
 
 `core` не зависит от GUI/CLI. CLI и GUI зависят от `core`.

@@ -30,6 +30,9 @@
   untouched and are not migrated, so a portable profile starts fresh
   in `data/`. Database recovery copies left by migrations are now
   cleaned up automatically after a successful upgrade.
+- Executables renamed on all platforms: the GUI is now `freecamp`
+  and the CLI is `freecamp-cli` (update scripts and shortcuts
+  accordingly); commands, `--json` output and exit codes are unchanged.
 
 ## [0.3.0.45]
 

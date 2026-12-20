@@ -61,6 +61,10 @@ const ABOUT_CREDITS: &[(&str, &str)] = &[
         "Original idea of MITM-proxy CAPTCHA-session",
         "Gemini (Google)",
     ),
+    (
+        "GUI redesign implementation",
+        "Muse Ember 1.1 Free (OpenCode)",
+    ),
 ];
 
 const COUNTRIES: &[&str] = &[
