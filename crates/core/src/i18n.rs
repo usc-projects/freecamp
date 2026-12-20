@@ -98,6 +98,26 @@ pub fn builtin_english() -> Catalog {
     c.set("label.gradient", "Progress gradient:");
     c.set("label.preset", "Progress preset:");
     c.set("label.identity", "Identity:");
+    c.set("label.username", "Username or email");
+    c.set("label.password", "Password");
+    c.set("label.status", "Status:");
+    c.set("heading.bandcamp_account", "Bandcamp account");
+    c.set("auth.state_not_logged_in", "Not logged in");
+    c.set("auth.state_logging_in", "Logging in…");
+    c.set("auth.state_captcha_required", "CAPTCHA required");
+    c.set("auth.state_waiting_email", "Waiting for email confirmation");
+    c.set("auth.state_verifying", "Verifying session…");
+    c.set("auth.state_logged_in", "Logged in");
+    c.set("auth.state_login_failed", "Login failed");
+    c.set(
+        "auth.confirm_instructions",
+        "Bandcamp sent a confirmation email. Paste the login_confirmed link from that email here:",
+    );
+    c.set("auth.confirm_button", "Confirm");
+    c.set(
+        "auth.manual_identity",
+        "Or paste the identity cookie manually:",
+    );
     c.set("label.location", "Location:");
     c.set("heading.appearance", "Appearance");
     c.set("heading.downloads", "Downloads");
