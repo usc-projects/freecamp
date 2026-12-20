@@ -16,6 +16,14 @@
 - The default download pattern separator follows your operating system
   (`\` on Windows, `/` elsewhere); both separators are accepted when
   reading patterns.
+- Queue and Collection now share one compact table with Time, a combined
+  Audio column (e.g. `44.1/16`, exact values in the tooltip) and Format;
+  sorting by Year, Artist, Album or Time works from the column headers,
+  every column width persists, and double-clicking a column divider
+  auto-fits that column to its content.
+- Settings gained a search field at the bottom of the category list:
+  it finds individual parameters by title, description and keywords
+  (in any word order) and jumps straight to the field.
 
 ## [0.3.0.45]
 

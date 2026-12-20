@@ -105,6 +105,15 @@ pub struct WindowState {
     pub col_date_w: f32,
     pub col_artist_w: f32,
     pub col_album_w: f32,
+    /// Title column width (track titles in Queue; track counts/titles
+    /// in Collection), persistent.
+    pub col_title_w: f32,
+    /// Duration column width, persistent.
+    pub col_duration_w: f32,
+    /// Audio (sample rate/bit depth) column width, persistent.
+    pub col_audio_w: f32,
+    /// Download Format column width, persistent.
+    pub col_format_w: f32,
 }
 
 impl Default for WindowState {
@@ -121,6 +130,10 @@ impl Default for WindowState {
             col_date_w: 110.0,
             col_artist_w: 180.0,
             col_album_w: 320.0,
+            col_title_w: 220.0,
+            col_duration_w: 54.0,
+            col_audio_w: 76.0,
+            col_format_w: 84.0,
         }
     }
 }
@@ -1191,6 +1204,11 @@ mod tests {
         let s: Settings = toml::from_str("[window]\nwidth = 1200.0\n").unwrap();
         assert!((s.window.link_ratio - 0.25).abs() < f32::EPSILON);
         assert!((s.window.left_ratio - 0.25).abs() < f32::EPSILON);
+        // Newer persisted column widths default for old config files.
+        assert!((s.window.col_title_w - 220.0).abs() < f32::EPSILON);
+        assert!((s.window.col_duration_w - 54.0).abs() < f32::EPSILON);
+        assert!((s.window.col_audio_w - 76.0).abs() < f32::EPSILON);
+        assert!((s.window.col_format_w - 84.0).abs() < f32::EPSILON);
     }
 
     #[test]

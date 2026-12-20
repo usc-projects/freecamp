@@ -27,14 +27,11 @@ const SPLITTER: f32 = 9.0;
 const CHECK_W: f32 = 24.0;
 const COL_GAP: f32 = 6.0;
 const ICONS_W: f32 = 132.0;
-const DURATION_W: f32 = 54.0;
-const SAMPLE_RATE_W: f32 = 80.0;
-const BIT_DEPTH_W: f32 = 70.0;
-const FORMAT_W: f32 = 84.0;
-/// Minimum readable content width of the catalogue table (Stage 3E.1):
-/// checkbox 24 + year 58 + artist 64 + album 80 + title 110 + duration 54
-/// + sample rate 80 + bit depth 70 + format 84 + status 132 + gaps 42.
-const MIN_CONTENT_W: f32 = 798.0;
+/// Minimum readable content width of the catalogue table:
+/// checkbox 24 + year 58 + artist 64 + album 80 + title 90 + time 54
+/// + audio 58 + format 84 + status 132 + gaps 36
+///   Sum of minimums is 680; rounded up for breathing room.
+const MIN_CONTENT_W: f32 = 720.0;
 const ALBUM_ROW_H: f32 = 28.0;
 const TRACK_ROW_H: f32 = 24.0;
 const BUTTON_ROW_H: f32 = 28.0;
@@ -278,6 +275,7 @@ enum SortCol {
     Date,
     Artist,
     Title,
+    Duration,
 }
 
 /// Unified table columns for Queue and Collection (GUI redesign §4.3).
@@ -288,8 +286,7 @@ enum TableCol {
     Album,
     Title,
     Duration,
-    SampleRate,
-    BitDepth,
+    Audio,
     Format,
 }
 
@@ -299,7 +296,21 @@ impl TableCol {
             SortCol::Date => TableCol::Year,
             SortCol::Artist => TableCol::Artist,
             SortCol::Title => TableCol::Album,
+            SortCol::Duration => TableCol::Duration,
         }
+    }
+}
+
+/// Persisted width bounds per catalogue column.
+fn col_bounds(col: TableCol) -> (f32, f32) {
+    match col {
+        TableCol::Year => (58.0, 240.0),
+        TableCol::Artist => (64.0, 420.0),
+        TableCol::Album => (80.0, 640.0),
+        TableCol::Title => (90.0, 700.0),
+        TableCol::Duration => (54.0, 170.0),
+        TableCol::Audio => (58.0, 160.0),
+        TableCol::Format => (84.0, 240.0),
     }
 }
 
@@ -310,6 +321,403 @@ enum SettingsTab {
     Artwork,
     Free,
     Config,
+}
+
+fn settings_tab_label(tab: SettingsTab) -> &'static str {
+    match tab {
+        SettingsTab::Appearance => "Appearance",
+        SettingsTab::Downloads => "Downloads",
+        SettingsTab::Artwork => "Artwork",
+        SettingsTab::Free => "Free downloads",
+        SettingsTab::Config => "Configuration",
+    }
+}
+
+/// One searchable Settings parameter (redesign §7.3). `field` is the
+/// stable id used by jump-to-field scrolling in the tab contents.
+struct SettingsIndexEntry {
+    tab: SettingsTab,
+    field: &'static str,
+    title: &'static str,
+    description: &'static str,
+    keywords: &'static str,
+}
+
+const SETTINGS_INDEX: &[SettingsIndexEntry] = &[
+    SettingsIndexEntry {
+        tab: SettingsTab::Appearance,
+        field: "theme",
+        title: "Theme",
+        description: "Interface theme: system, light or dark variants.",
+        keywords: "dark light system appearance color тема тёмная светлая",
+    },
+    SettingsIndexEntry {
+        tab: SettingsTab::Appearance,
+        field: "cover_size",
+        title: "Cover size",
+        description: "Artwork thumbnail size in the release list.",
+        keywords: "cover thumbnail artwork image cover_size размер обложка",
+    },
+    SettingsIndexEntry {
+        tab: SettingsTab::Appearance,
+        field: "range_selection",
+        title: "Range selection",
+        description: "Shift-click behaviour in the release list: add or invert.",
+        keywords: "shift click selection range range_selection invert add выделение",
+    },
+    SettingsIndexEntry {
+        tab: SettingsTab::Appearance,
+        field: "palette_background",
+        title: "Palette background",
+        description: "Custom background colour of the interface.",
+        keywords: "palette background colour color фон палитра",
+    },
+    SettingsIndexEntry {
+        tab: SettingsTab::Appearance,
+        field: "palette_surface",
+        title: "Palette surface",
+        description: "Custom surface colour of panels and buttons.",
+        keywords: "palette surface colour color панель фон",
+    },
+    SettingsIndexEntry {
+        tab: SettingsTab::Appearance,
+        field: "palette_text",
+        title: "Palette text",
+        description: "Custom text colour of the interface.",
+        keywords: "palette text colour color текст",
+    },
+    SettingsIndexEntry {
+        tab: SettingsTab::Appearance,
+        field: "palette_accent",
+        title: "Palette accent",
+        description: "Custom accent colour (selection, links, progress).",
+        keywords: "palette accent highlight colour color акцент",
+    },
+    SettingsIndexEntry {
+        tab: SettingsTab::Appearance,
+        field: "palette_progress",
+        title: "Palette progress",
+        description: "Primary progress-bar colour.",
+        keywords: "palette progress bar colour color прогресс полоса",
+    },
+    SettingsIndexEntry {
+        tab: SettingsTab::Appearance,
+        field: "palette_progress_alt",
+        title: "Palette progress alt",
+        description: "Secondary progress-bar colour.",
+        keywords: "palette progress alt bar colour color прогресс",
+    },
+    SettingsIndexEntry {
+        tab: SettingsTab::Appearance,
+        field: "status_yellow",
+        title: "Status colour: yellow",
+        description: "Colour for link/paid status icons.",
+        keywords: "status icon yellow link paid цвет статус",
+    },
+    SettingsIndexEntry {
+        tab: SettingsTab::Appearance,
+        field: "status_red",
+        title: "Status colour: red",
+        description: "Colour for copyright/unavailable status icons.",
+        keywords: "status icon red copyright unavailable цвет статус",
+    },
+    SettingsIndexEntry {
+        tab: SettingsTab::Appearance,
+        field: "status_blue",
+        title: "Status colour: blue",
+        description: "Colour for Creative Commons status icons.",
+        keywords: "status icon blue creative commons cc цвет статус",
+    },
+    SettingsIndexEntry {
+        tab: SettingsTab::Appearance,
+        field: "status_green",
+        title: "Status colour: green",
+        description: "Colour for available/free status icons.",
+        keywords: "status icon green available free colour цвет статус",
+    },
+    SettingsIndexEntry {
+        tab: SettingsTab::Appearance,
+        field: "status_orange",
+        title: "Status colour: orange",
+        description: "Colour for partial status icons.",
+        keywords: "status icon orange partial colour цвет статус",
+    },
+    SettingsIndexEntry {
+        tab: SettingsTab::Appearance,
+        field: "status_purple",
+        title: "Status colour: purple",
+        description: "Colour for delegated/packages status icons.",
+        keywords: "status icon purple delegated packages colour цвет статус",
+    },
+    SettingsIndexEntry {
+        tab: SettingsTab::Appearance,
+        field: "status_pink",
+        title: "Status colour: pink",
+        description: "Colour for track-artwork status icons.",
+        keywords: "status icon pink track artwork colour цвет статус",
+    },
+    SettingsIndexEntry {
+        tab: SettingsTab::Appearance,
+        field: "status_neutral",
+        title: "Status colour: neutral",
+        description: "Colour for neutral/info status icons.",
+        keywords: "status icon neutral info colour цвет статус",
+    },
+    SettingsIndexEntry {
+        tab: SettingsTab::Appearance,
+        field: "progress_gradient",
+        title: "Progress gradient",
+        description: "Progress-bar fill style: none, horizontal or vertical.",
+        keywords: "progress gradient style fill полоса прогресс градиент",
+    },
+    SettingsIndexEntry {
+        tab: SettingsTab::Appearance,
+        field: "progress_preset",
+        title: "Progress preset",
+        description: "Named progress-bar preset selection.",
+        keywords: "progress preset style полоса прогресс",
+    },
+    SettingsIndexEntry {
+        tab: SettingsTab::Downloads,
+        field: "download_path",
+        title: "Download path",
+        description: "Folder where downloads are saved.",
+        keywords: "path folder directory save downloads download_path папка путь загрузки",
+    },
+    SettingsIndexEntry {
+        tab: SettingsTab::Downloads,
+        field: "pattern",
+        title: "Pattern",
+        description: "foobar2000 title formatting pattern for output paths.",
+        keywords: "pattern format path title formatting шаблон путь",
+    },
+    SettingsIndexEntry {
+        tab: SettingsTab::Downloads,
+        field: "concurrent_files",
+        title: "Concurrent files",
+        description: "How many files download at the same time.",
+        keywords: "concurrent parallel files threads max_concurrent_files одновременно файлов",
+    },
+    SettingsIndexEntry {
+        tab: SettingsTab::Downloads,
+        field: "connections_per_file",
+        title: "Connections per file",
+        description: "Parallel connections used for a single file.",
+        keywords: "connections segments parallel file max_connections_per_file файл соединений",
+    },
+    SettingsIndexEntry {
+        tab: SettingsTab::Downloads,
+        field: "retries",
+        title: "Retries",
+        description: "Retry count for failed transfers.",
+        keywords: "retry attempts fail max_retries повтор попытки",
+    },
+    SettingsIndexEntry {
+        tab: SettingsTab::Downloads,
+        field: "retry_cooldown",
+        title: "Retry cooldown",
+        description: "Delay between retries, in seconds.",
+        keywords: "cooldown delay seconds retry retry_cooldown_secs пауза задержка",
+    },
+    SettingsIndexEntry {
+        tab: SettingsTab::Downloads,
+        field: "resume_downloads",
+        title: "Resume downloads",
+        description: "Automatically resume interrupted downloads.",
+        keywords: "resume continue interrupted downloads продолжить",
+    },
+    SettingsIndexEntry {
+        tab: SettingsTab::Downloads,
+        field: "delete_incomplete",
+        title: "Delete incomplete on failure",
+        description: "Delete partial files when a download ultimately fails.",
+        keywords: "delete incomplete partial failure cleanup delete_incomplete_on_failure удалять незавершённые",
+    },
+    SettingsIndexEntry {
+        tab: SettingsTab::Downloads,
+        field: "tags_modify",
+        title: "Modify tags",
+        description: "Write metadata tags into downloaded audio files.",
+        keywords: "tags modify write metadata тег изменить писать",
+    },
+    SettingsIndexEntry {
+        tab: SettingsTab::Downloads,
+        field: "tags_info_txt",
+        title: "Write info.txt",
+        description: "Write the release description file info.txt next to downloads.",
+        keywords: "info txt description file write_info_txt описание файл",
+    },
+    SettingsIndexEntry {
+        tab: SettingsTab::Artwork,
+        field: "save_in_folder",
+        title: "Save cover in folder",
+        description: "Write cover art files next to the tracks.",
+        keywords: "cover folder artwork save обложка папка",
+    },
+    SettingsIndexEntry {
+        tab: SettingsTab::Artwork,
+        field: "save_in_tags",
+        title: "Embed cover in tags",
+        description: "Embed artwork into audio file tags.",
+        keywords: "cover tags embed artwork тег обложка встроить",
+    },
+    SettingsIndexEntry {
+        tab: SettingsTab::Artwork,
+        field: "save_track_covers",
+        title: "Save per-track covers",
+        description: "Save individual artwork for every track.",
+        keywords: "track covers artwork per-track обложки треков",
+    },
+    SettingsIndexEntry {
+        tab: SettingsTab::Artwork,
+        field: "save_extra_artwork",
+        title: "Save extra artwork",
+        description: "Download additional album artwork images.",
+        keywords: "extra artwork bonus images дополнительное",
+    },
+    SettingsIndexEntry {
+        tab: SettingsTab::Artwork,
+        field: "save_profile_image",
+        title: "Save profile image",
+        description: "Download artist profile pictures.",
+        keywords: "profile image avatar picture профиль",
+    },
+    SettingsIndexEntry {
+        tab: SettingsTab::Artwork,
+        field: "save_top_bar_image",
+        title: "Save top bar image",
+        description: "Download artist top-bar artwork.",
+        keywords: "top bar banner image баннер",
+    },
+    SettingsIndexEntry {
+        tab: SettingsTab::Artwork,
+        field: "strip_alpha_covers",
+        title: "Strip alpha: covers",
+        description: "Remove transparency from cover images.",
+        keywords: "alpha transparent strip png covers прозрачность",
+    },
+    SettingsIndexEntry {
+        tab: SettingsTab::Artwork,
+        field: "strip_alpha_extra",
+        title: "Strip alpha: extra",
+        description: "Remove transparency from extra artwork.",
+        keywords: "alpha transparent strip png extra прозрачность",
+    },
+    SettingsIndexEntry {
+        tab: SettingsTab::Artwork,
+        field: "strip_alpha_misc",
+        title: "Strip alpha: misc",
+        description: "Remove transparency from profile/top-bar images.",
+        keywords: "alpha transparent strip png misc profile bar прозрачность",
+    },
+    SettingsIndexEntry {
+        tab: SettingsTab::Artwork,
+        field: "alpha_background",
+        title: "Alpha background",
+        description: "Background colour behind transparent PNG artwork.",
+        keywords: "alpha background png colour transparent png_alpha_background прозрачность фон",
+    },
+    SettingsIndexEntry {
+        tab: SettingsTab::Free,
+        field: "free_format",
+        title: "Free format",
+        description: "Audio format used for free downloads.",
+        keywords: "format flac mp3 free download формат бесплатные",
+    },
+    SettingsIndexEntry {
+        tab: SettingsTab::Free,
+        field: "free_limit",
+        title: "Free List limit",
+        description: "Maximum number of unique releases in the Free List.",
+        keywords: "limit maximum releases queue list_limit лимит очередь",
+    },
+    SettingsIndexEntry {
+        tab: SettingsTab::Free,
+        field: "free_country",
+        title: "Country",
+        description: "Store country for free-download availability checks.",
+        keywords: "country store region check страна магазин",
+    },
+    SettingsIndexEntry {
+        tab: SettingsTab::Free,
+        field: "free_postcode",
+        title: "Postcode",
+        description: "Postcode used for availability checks.",
+        keywords: "postcode zip postal индекс",
+    },
+    SettingsIndexEntry {
+        tab: SettingsTab::Free,
+        field: "check_providers",
+        title: "Check mail providers",
+        description: "Check disposable mailbox availability before use.",
+        keywords: "mail check providers availability почта провайдер",
+    },
+    SettingsIndexEntry {
+        tab: SettingsTab::Free,
+        field: "mail_providers",
+        title: "Mail providers",
+        description: "Disposable mailbox providers for free downloads.",
+        keywords: "mail provider mailbox disposable guerrilla mail.tm 1secmail почта",
+    },
+    SettingsIndexEntry {
+        tab: SettingsTab::Config,
+        field: "language",
+        title: "Language",
+        description: "Interface language tag (en, ru, ...).",
+        keywords: "language locale translation язык локализация",
+    },
+    SettingsIndexEntry {
+        tab: SettingsTab::Config,
+        field: "bandcamp_login",
+        title: "Bandcamp login",
+        description:
+            "Log in with username/email and password; CAPTCHA and email confirmation are supported.",
+        keywords: "bandcamp account login sign in password username email вход аккаунт пароль",
+    },
+    SettingsIndexEntry {
+        tab: SettingsTab::Config,
+        field: "bandcamp_identity",
+        title: "Identity cookie",
+        description: "Manual Bandcamp identity cookie value (alternative to login).",
+        keywords: "identity cookie manual session кука вход",
+    },
+    SettingsIndexEntry {
+        tab: SettingsTab::Config,
+        field: "config_location",
+        title: "Data location",
+        description: "Portable (next to the executable) or per-user storage.",
+        keywords: "location portable user profile storage данные расположение профиль",
+    },
+    SettingsIndexEntry {
+        tab: SettingsTab::Config,
+        field: "remembered_confirmations",
+        title: "Remembered confirmations",
+        description: "Stored answers to removal confirmations; reset them here.",
+        keywords: "confirmations remembered reset forget подтверждение сброс",
+    },
+];
+
+/// Settings search (redesign §7.3): case-insensitive, partial matches;
+/// every whitespace-separated query token must appear somewhere in the
+/// entry text, so word order does not matter.
+fn settings_search_matches(query: &str, entry: &SettingsIndexEntry) -> bool {
+    let tokens: Vec<String> = query
+        .to_lowercase()
+        .split_whitespace()
+        .map(str::to_owned)
+        .collect();
+    if tokens.is_empty() {
+        return false;
+    }
+    let hay = format!(
+        "{} {} {} {}",
+        entry.title,
+        entry.description,
+        entry.keywords,
+        settings_tab_label(entry.tab)
+    )
+    .to_lowercase();
+    tokens.iter().all(|t| hay.contains(t.as_str()))
 }
 
 /// Canonical standard metadata fields (Stage 4C inventory).
@@ -574,6 +982,9 @@ struct Columns {
     artist: f32,
     album: f32,
     title: f32,
+    duration: f32,
+    audio: f32,
+    format: f32,
 }
 
 /// The application state.
@@ -682,6 +1093,10 @@ struct FreecampApp {
     viewing_info: Option<(String, String)>,
     confirm_remember: bool,
     settings_tab: SettingsTab,
+    /// Settings search query (empty = normal tab navigation).
+    settings_search: String,
+    /// Pending jump-to-field target after a search-result click.
+    settings_jump: Option<&'static str>,
     show_about: bool,
     icons: HashMap<String, egui::TextureHandle>,
     position_checked: bool,
@@ -810,6 +1225,8 @@ impl FreecampApp {
             file_tag_cache: std::cell::RefCell::new(std::collections::HashMap::new()),
             confirm_remember: false,
             settings_tab: SettingsTab::Appearance,
+            settings_search: String::new(),
+            settings_jump: None,
             show_about: false,
             icons: HashMap::new(),
             position_checked: false,
@@ -1265,6 +1682,7 @@ impl FreecampApp {
         self.sort_col = match snap.sort_col.as_str() {
             "artist" => SortCol::Artist,
             "title" => SortCol::Title,
+            "duration" => SortCol::Duration,
             _ => SortCol::Date,
         };
         self.sort_asc = snap.sort_asc;
@@ -1423,6 +1841,7 @@ impl FreecampApp {
             SortCol::Date => "date".into(),
             SortCol::Artist => "artist".into(),
             SortCol::Title => "title".into(),
+            SortCol::Duration => "duration".into(),
         };
         snap.sort_asc = self.sort_asc;
         snap.collection_filter = self.collection_filter.clone();
@@ -4223,6 +4642,7 @@ impl FreecampApp {
         let header_sortable: &[TableCol] = &[TableCol::Artist, TableCol::Album, TableCol::Duration];
         let mut header_toggle_all = false;
         let mut header_sort_click: Option<TableCol> = None;
+        let mut header_autosize: Option<TableCol> = None;
         let pending_coll = self.pending_scroll_collection.take();
         let mut cap_coll_y = self.scroll_collection_y;
         let divider = ui.visuals().weak_text_color().gamma_multiply(0.45);
@@ -4233,7 +4653,7 @@ impl FreecampApp {
             .scroll_bar_visibility(ScrollBarVisibility::VisibleWhenNeeded);
         h_area.show(ui, |ui| {
             ui.set_min_width(content_w);
-            let (toggle_all, sort_click) = Self::table_header_ui(
+            let (toggle_all, sort_click, autosize_click) = Self::table_header_ui(
                 ui,
                 columns,
                 &mut self.settings.window,
@@ -4247,6 +4667,9 @@ impl FreecampApp {
             }
             if let Some(c) = sort_click {
                 header_sort_click = Some(c);
+            }
+            if let Some(c) = autosize_click {
+                header_autosize = Some(c);
             }
             let mut v_area = egui::ScrollArea::vertical()
                 .id_salt("collection_scroll")
@@ -4353,7 +4776,7 @@ impl FreecampApp {
                             if dur > 0.0 {
                                 clickable_table_cell(
                                     ui,
-                                    DURATION_W,
+                                    columns.duration,
                                     COLLECTION_ROW_H,
                                     &format_duration(dur),
                                     false,
@@ -4362,7 +4785,7 @@ impl FreecampApp {
                             } else {
                                 clickable_table_cell_colored(
                                     ui,
-                                    DURATION_W,
+                                    columns.duration,
                                     COLLECTION_ROW_H,
                                     "—",
                                     false,
@@ -4373,7 +4796,7 @@ impl FreecampApp {
                             data_gap(ui, COLLECTION_ROW_H, divider);
                             clickable_table_cell_colored(
                                 ui,
-                                SAMPLE_RATE_W,
+                                columns.audio,
                                 COLLECTION_ROW_H,
                                 "—",
                                 false,
@@ -4383,17 +4806,7 @@ impl FreecampApp {
                             data_gap(ui, COLLECTION_ROW_H, divider);
                             clickable_table_cell_colored(
                                 ui,
-                                BIT_DEPTH_W,
-                                COLLECTION_ROW_H,
-                                "—",
-                                false,
-                                false,
-                                weak,
-                            );
-                            data_gap(ui, COLLECTION_ROW_H, divider);
-                            clickable_table_cell_colored(
-                                ui,
-                                FORMAT_W,
+                                columns.format,
                                 COLLECTION_ROW_H,
                                 "—",
                                 false,
@@ -4425,6 +4838,9 @@ impl FreecampApp {
                 self.collection[i].selected = target;
             }
             self.snapshot_dirty = true;
+        }
+        if let Some(col) = header_autosize {
+            self.apply_collection_column_autosize(ui, col);
         }
         if let Some(col) = header_sort_click {
             self.collection_sort = match col {
@@ -4469,10 +4885,16 @@ impl FreecampApp {
         let header_state = self.queue_select_all_state();
         let mut header_toggle_all = false;
         let mut header_sort_click: Option<SortCol> = None;
+        let mut header_autosize: Option<TableCol> = None;
         {
             let header_enabled = !self.downloading;
             let header_active = Some((TableCol::from_sort_col(self.sort_col), self.sort_asc));
-            let header_sortable: &[TableCol] = &[TableCol::Year, TableCol::Artist, TableCol::Album];
+            let header_sortable: &[TableCol] = &[
+                TableCol::Year,
+                TableCol::Artist,
+                TableCol::Album,
+                TableCol::Duration,
+            ];
             let queue_empty_message = if self.albums.is_empty() {
                 "Queue is empty. Paste Bandcamp links on the left and choose Fetch Links."
             } else {
@@ -4505,7 +4927,7 @@ impl FreecampApp {
             h_area.show(ui, |ui| {
                 cap_free_x = (ui.clip_rect().min.x - ui.cursor().min.x).max(0.0);
                 ui.set_min_width(content_w);
-                let (toggle_all, sort_click) = Self::table_header_ui(
+                let (toggle_all, sort_click, autosize_click) = Self::table_header_ui(
                     ui,
                     columns,
                     &mut self.settings.window,
@@ -4514,6 +4936,9 @@ impl FreecampApp {
                     header_active,
                     header_sortable,
                 );
+                if let Some(c) = autosize_click {
+                    header_autosize = Some(c);
+                }
                 if toggle_all {
                     header_toggle_all = true;
                 }
@@ -4521,7 +4946,8 @@ impl FreecampApp {
                     header_sort_click = Some(match c {
                         TableCol::Year => SortCol::Date,
                         TableCol::Artist => SortCol::Artist,
-                        _ => SortCol::Title,
+                        TableCol::Album => SortCol::Title,
+                        _ => SortCol::Duration,
                     });
                 }
                 let mut v_area = egui::ScrollArea::vertical()
@@ -4659,6 +5085,9 @@ impl FreecampApp {
             });
         }
 
+        if let Some(col) = header_autosize {
+            self.apply_release_column_autosize(ui, col);
+        }
         if header_toggle_all {
             self.set_all_selected(header_state != TriState::Checked);
             self.snapshot_dirty = true;
@@ -4767,10 +5196,11 @@ impl FreecampApp {
         select_enabled: bool,
         active: Option<(TableCol, bool)>,
         sortable: &[TableCol],
-    ) -> (bool, Option<TableCol>) {
+    ) -> (bool, Option<TableCol>, Option<TableCol>) {
         let h = 26.0;
         let mut toggle_all = false;
         let mut clicked_sort: Option<TableCol> = None;
+        let mut autosize_click: Option<TableCol> = None;
         let row_rect = Rect::from_min_size(ui.cursor().min, egui::vec2(ui.available_width(), h));
         ui.scope_builder(
             egui::UiBuilder::new()
@@ -4804,7 +5234,19 @@ impl FreecampApp {
                     ) {
                         clicked_sort = Some(TableCol::Year);
                     }
-                    column_resize_handle(ui, "col_date_handle", &mut window.col_date_w, 110.0, h);
+                    {
+                        let (mn, mx) = col_bounds(TableCol::Year);
+                        if column_resize_handle(
+                            ui,
+                            "col_date_handle",
+                            &mut window.col_date_w,
+                            mn,
+                            mx,
+                            h,
+                        ) {
+                            autosize_click = Some(TableCol::Year);
+                        }
+                    }
                     if Self::sortable_header_cell(
                         ui,
                         columns.artist,
@@ -4815,13 +5257,19 @@ impl FreecampApp {
                     ) {
                         clicked_sort = Some(TableCol::Artist);
                     }
-                    column_resize_handle(
-                        ui,
-                        "col_artist_handle",
-                        &mut window.col_artist_w,
-                        180.0,
-                        h,
-                    );
+                    {
+                        let (mn, mx) = col_bounds(TableCol::Artist);
+                        if column_resize_handle(
+                            ui,
+                            "col_artist_handle",
+                            &mut window.col_artist_w,
+                            mn,
+                            mx,
+                            h,
+                        ) {
+                            autosize_click = Some(TableCol::Artist);
+                        }
+                    }
                     if Self::sortable_header_cell(
                         ui,
                         columns.album,
@@ -4832,25 +5280,88 @@ impl FreecampApp {
                     ) {
                         clicked_sort = Some(TableCol::Album);
                     }
-                    column_resize_handle(ui, "col_album_handle", &mut window.col_album_w, 320.0, h);
+                    {
+                        let (mn, mx) = col_bounds(TableCol::Album);
+                        if column_resize_handle(
+                            ui,
+                            "col_album_handle",
+                            &mut window.col_album_w,
+                            mn,
+                            mx,
+                            h,
+                        ) {
+                            autosize_click = Some(TableCol::Album);
+                        }
+                    }
                     table_label_cell(ui, columns.title, h, "Title");
+                    {
+                        let (mn, mx) = col_bounds(TableCol::Title);
+                        if column_resize_handle(
+                            ui,
+                            "col_title_handle",
+                            &mut window.col_title_w,
+                            mn,
+                            mx,
+                            h,
+                        ) {
+                            autosize_click = Some(TableCol::Title);
+                        }
+                    }
                     if Self::sortable_header_cell(
                         ui,
-                        DURATION_W,
+                        columns.duration,
                         h,
-                        "Duration",
+                        "Time",
                         dir_for(TableCol::Duration),
                         sortable.contains(&TableCol::Duration),
                     ) {
                         clicked_sort = Some(TableCol::Duration);
                     }
-                    table_label_cell(ui, SAMPLE_RATE_W, h, "Sample Rate");
-                    table_label_cell(ui, BIT_DEPTH_W, h, "Bit Depth");
-                    table_label_cell(ui, FORMAT_W, h, "Download Format");
+                    {
+                        let (mn, mx) = col_bounds(TableCol::Duration);
+                        if column_resize_handle(
+                            ui,
+                            "col_duration_handle",
+                            &mut window.col_duration_w,
+                            mn,
+                            mx,
+                            h,
+                        ) {
+                            autosize_click = Some(TableCol::Duration);
+                        }
+                    }
+                    table_label_cell(ui, columns.audio, h, "Audio");
+                    {
+                        let (mn, mx) = col_bounds(TableCol::Audio);
+                        if column_resize_handle(
+                            ui,
+                            "col_audio_handle",
+                            &mut window.col_audio_w,
+                            mn,
+                            mx,
+                            h,
+                        ) {
+                            autosize_click = Some(TableCol::Audio);
+                        }
+                    }
+                    table_label_cell(ui, columns.format, h, "Format");
+                    {
+                        let (mn, mx) = col_bounds(TableCol::Format);
+                        if column_resize_handle(
+                            ui,
+                            "col_format_handle",
+                            &mut window.col_format_w,
+                            mn,
+                            mx,
+                            h,
+                        ) {
+                            autosize_click = Some(TableCol::Format);
+                        }
+                    }
                 });
             },
         );
-        (toggle_all, clicked_sort)
+        (toggle_all, clicked_sort, autosize_click)
     }
 
     /// One sortable header cell: title text plus, for the active
@@ -4919,12 +5430,144 @@ impl FreecampApp {
     }
 
     fn columns_for(&self, total: f32) -> Columns {
-        compute_columns(
-            total,
-            self.settings.window.col_date_w,
-            self.settings.window.col_artist_w,
-            self.settings.window.col_album_w,
-        )
+        compute_columns(total, &self.settings.window)
+    }
+
+    fn set_column_width(&mut self, col: TableCol, w: f32) {
+        let win = &mut self.settings.window;
+        match col {
+            TableCol::Year => win.col_date_w = w,
+            TableCol::Artist => win.col_artist_w = w,
+            TableCol::Album => win.col_album_w = w,
+            TableCol::Title => win.col_title_w = w,
+            TableCol::Duration => win.col_duration_w = w,
+            TableCol::Audio => win.col_audio_w = w,
+            TableCol::Format => win.col_format_w = w,
+        }
+        self.snapshot_dirty = true;
+    }
+
+    /// Autosize (header double-click): width fitting the widest Queue
+    /// cell or the header text, clamped to the column bounds.
+    fn apply_release_column_autosize(&mut self, ui: &mut egui::Ui, col: TableCol) {
+        let (min_w, max_w) = col_bounds(col);
+        let header = match col {
+            TableCol::Year => "Year",
+            TableCol::Artist => "Artist",
+            TableCol::Album => "Album",
+            TableCol::Title => "Title",
+            TableCol::Duration => "Time",
+            TableCol::Audio => "Audio",
+            TableCol::Format => "Download Format",
+        };
+        let mut maxw = measured_text_width(ui, header, 13.0);
+        let configured = configured_format_label(&self.settings.free.format);
+        for a in &self.albums {
+            let texts: Vec<String> = match col {
+                TableCol::Year => vec![album_year(a)],
+                TableCol::Artist => {
+                    let mut v = vec![a.artist.clone()];
+                    v.extend(a.tracks.iter().filter_map(|t| t.artist.clone()));
+                    v
+                }
+                TableCol::Album => vec![a.title.clone()],
+                TableCol::Title => a.tracks.iter().map(|t| t.title.clone()).collect(),
+                TableCol::Duration => {
+                    let mut v: Vec<String> = a
+                        .tracks
+                        .iter()
+                        .filter(|t| !t.is_placeholder)
+                        .map(|t| format_duration(t.duration_secs))
+                        .collect();
+                    v.push(format_duration(album_duration_secs(a)));
+                    v
+                }
+                TableCol::Audio => {
+                    let mut v = vec![audio_compact(
+                        &album_quality_cells(a).0 .0,
+                        &album_quality_cells(a).1 .0,
+                    )];
+                    v.extend(a.tracks.iter().map(|t| {
+                        let q = track_quality_cells(t);
+                        audio_compact(&q.0 .0, &q.1 .0)
+                    }));
+                    v
+                }
+                TableCol::Format => {
+                    let mut v = vec![album_format_label(a, &configured)];
+                    v.extend(
+                        a.tracks
+                            .iter()
+                            .map(|t| track_format_label(t, &configured, a.acquisition)),
+                    );
+                    v
+                }
+            };
+            for t in texts {
+                if !t.is_empty() {
+                    maxw = maxw.max(measured_text_width(ui, &t, 14.0));
+                }
+            }
+        }
+        let w = (maxw + 16.0).clamp(min_w, max_w);
+        self.set_column_width(col, w);
+    }
+
+    /// Autosize for Collection: widest persisted cell or header text;
+    /// columns without collection data fit the header alone.
+    fn apply_collection_column_autosize(&mut self, ui: &mut egui::Ui, col: TableCol) {
+        let (min_w, max_w) = col_bounds(col);
+        let header = match col {
+            TableCol::Year => "Year",
+            TableCol::Artist => "Artist",
+            TableCol::Album => "Album",
+            TableCol::Title => "Title",
+            TableCol::Duration => "Time",
+            TableCol::Audio => "Audio",
+            TableCol::Format => "Download Format",
+        };
+        let mut maxw = measured_text_width(ui, header, 13.0);
+        for c in &self.collection {
+            let texts: Vec<String> = match col {
+                TableCol::Year | TableCol::Audio | TableCol::Format => Vec::new(),
+                TableCol::Artist => {
+                    vec![c.artist.as_deref().unwrap_or("—").to_string()]
+                }
+                TableCol::Album => {
+                    if c.item_type == "album" {
+                        vec![c.title.clone()]
+                    } else {
+                        Vec::new()
+                    }
+                }
+                TableCol::Title => {
+                    if c.item_type == "album" {
+                        if c.tracks.is_empty() {
+                            Vec::new()
+                        } else {
+                            vec![format!("{} tracks", c.tracks.len())]
+                        }
+                    } else {
+                        vec![c.title.clone()]
+                    }
+                }
+                TableCol::Duration => {
+                    let dur = collection_item_duration(c);
+                    if dur > 0.0 {
+                        vec![format_duration(dur)]
+                    } else {
+                        Vec::new()
+                    }
+                }
+            };
+            for t in texts {
+                if !t.is_empty() {
+                    maxw = maxw.max(measured_text_width(ui, &t, 14.0));
+                }
+            }
+        }
+        let w = (maxw + 16.0).clamp(min_w, max_w);
+        self.set_column_width(col, w);
     }
 
     /// Filtered albums grouped by exact source domain. Group order is
@@ -5340,6 +5983,64 @@ impl FreecampApp {
         }
     }
 
+    /// Scroll the Settings content to a field after a search jump.
+    /// `top_left` is the cursor position captured just before the
+    /// field's row is rendered.
+    fn jump_to(&mut self, ui: &mut egui::Ui, field: &'static str, top_left: egui::Pos2) {
+        if self.settings_jump == Some(field) {
+            self.settings_jump = None;
+            let rect = Rect::from_min_size(top_left, egui::vec2(360.0, 28.0));
+            ui.scroll_to_rect(rect, Some(Align::Center));
+        }
+    }
+
+    /// Search-results pane shown instead of tab contents while the
+    /// query is non-empty (redesign §7.3). Each result names its
+    /// category; activating one jumps to that tab and field.
+    fn settings_search_results_ui(&mut self, ui: &mut egui::Ui) {
+        ui.heading("Search results");
+        ui.label(
+            RichText::new(format!("for \"{}\"", self.settings_search.trim()))
+                .weak()
+                .size(12.5),
+        );
+        ui.add_space(4.0);
+        let results: Vec<&SettingsIndexEntry> = SETTINGS_INDEX
+            .iter()
+            .filter(|e| settings_search_matches(&self.settings_search, e))
+            .collect();
+        if results.is_empty() {
+            framed_empty_state(
+                ui,
+                "No settings match",
+                "Try different words, or clear the search to browse by category.",
+            );
+            return;
+        }
+        let mut jump: Option<(&'static str, SettingsTab)> = None;
+        for e in results {
+            ui.horizontal(|ui| {
+                ui.allocate_ui_with_layout(
+                    egui::vec2(105.0, 20.0),
+                    Layout::left_to_right(Align::Center),
+                    |ui| {
+                        ui.label(RichText::new(settings_tab_label(e.tab)).weak().size(12.0));
+                    },
+                );
+                if ui.button(e.title).clicked() {
+                    jump = Some((e.field, e.tab));
+                }
+            });
+            ui.label(RichText::new(e.description).weak().size(12.5));
+            ui.separator();
+        }
+        if let Some((field, tab)) = jump {
+            self.settings_tab = tab;
+            self.settings_jump = Some(field);
+            self.settings_search.clear();
+        }
+    }
+
     fn settings_ui(&mut self, ctx: &egui::Context) {
         if !self.show_settings {
             return;
@@ -5403,6 +6104,17 @@ impl FreecampApp {
                                         }
                                     }
                                 });
+                                ui.with_layout(Layout::bottom_up(Align::Min), |ui| {
+                                    let resp = ui.add(
+                                        egui::TextEdit::singleline(&mut this.settings_search)
+                                            .desired_width(150.0)
+                                            .hint_text("Search settings..."),
+                                    );
+                                    resp.on_hover_text(
+                                        "Filters settings by title, description and keywords. Word order does not matter.",
+                                    );
+                                    ui.label("Search settings:");
+                                });
                             });
                         egui::ScrollArea::vertical()
                             .id_salt("settings_scroll")
@@ -5410,10 +6122,14 @@ impl FreecampApp {
                             .scroll_bar_visibility(ScrollBarVisibility::VisibleWhenNeeded)
                             .show(ui, |ui| {
                                 ui.add_space(8.0);
+                                if !this.settings_search.trim().is_empty() {
+                                    this.settings_search_results_ui(ui);
+                                } else {
                                 match this.settings_tab {
                                     SettingsTab::Appearance => {
                                         ui.heading(this.translator.t("heading.appearance"));
                                         ui.horizontal(|ui| {
+                                            this.jump_to(ui, "theme", ui.cursor().min);
                                             ui.label(this.translator.t("label.theme"));
                                             let mut theme = this.settings.theme;
                                             egui::ComboBox::from_id_salt("theme")
@@ -5455,6 +6171,7 @@ impl FreecampApp {
                                             this.dark = theme_is_dark(theme);
                                         });
                                         ui.horizontal(|ui| {
+                                            this.jump_to(ui, "cover_size", ui.cursor().min);
                                             ui.label(this.translator.t("label.cover_size"));
                                             let mut size = this.settings.cover_size;
                                             egui::ComboBox::from_id_salt("cover_size")
@@ -5471,6 +6188,7 @@ impl FreecampApp {
                                             this.settings.cover_size = size;
                                         });
                                         ui.add_space(6.0);
+                                        this.jump_to(ui, "range_selection", ui.cursor().min);
                                         ui.label("Range selection in release list:");
                                         ui.horizontal(|ui| {
                                             ui.selectable_value(
@@ -5493,36 +6211,42 @@ impl FreecampApp {
                                         let progress_label = this.translator.t("label.progress");
                                         let progress_alt_label =
                                             this.translator.t("label.progress_alt");
+                                        this.jump_to(ui, "palette_background", ui.cursor().min);
                                         color_row(
                                             ui,
                                             &bg_label,
                                             &mut this.settings.palette.background,
                                             Color32::from_rgb(30, 30, 30),
                                         );
+                                        this.jump_to(ui, "palette_surface", ui.cursor().min);
                                         color_row(
                                             ui,
                                             &surface_label,
                                             &mut this.settings.palette.surface,
                                             Color32::from_rgb(45, 45, 45),
                                         );
+                                        this.jump_to(ui, "palette_text", ui.cursor().min);
                                         color_row(
                                             ui,
                                             &text_label,
                                             &mut this.settings.palette.text,
                                             Color32::from_rgb(230, 230, 230),
                                         );
+                                        this.jump_to(ui, "palette_accent", ui.cursor().min);
                                         color_row(
                                             ui,
                                             &accent_label,
                                             &mut this.settings.palette.accent,
                                             Color32::from_rgb(46, 160, 90),
                                         );
+                                        this.jump_to(ui, "palette_progress", ui.cursor().min);
                                         color_row(
                                             ui,
                                             &progress_label,
                                             &mut this.settings.palette.progress,
                                             Color32::from_rgb(46, 160, 90),
                                         );
+                                        this.jump_to(ui, "palette_progress_alt", ui.cursor().min);
                                         color_row(
                                             ui,
                                             &progress_alt_label,
@@ -5534,41 +6258,49 @@ impl FreecampApp {
                                         }
                                         ui.add_space(6.0);
                                         ui.label("Status icon colours");
+                                        this.jump_to(ui, "status_yellow", ui.cursor().min);
                                         status_color_row(
                                             ui,
                                             "Yellow (link / paid)",
                                             &mut this.settings.status_colors.yellow,
                                         );
+                                        this.jump_to(ui, "status_red", ui.cursor().min);
                                         status_color_row(
                                             ui,
                                             "Red (copyright / unavailable)",
                                             &mut this.settings.status_colors.red,
                                         );
+                                        this.jump_to(ui, "status_blue", ui.cursor().min);
                                         status_color_row(
                                             ui,
                                             "Blue (Creative Commons)",
                                             &mut this.settings.status_colors.blue,
                                         );
+                                        this.jump_to(ui, "status_green", ui.cursor().min);
                                         status_color_row(
                                             ui,
                                             "Green (available / free)",
                                             &mut this.settings.status_colors.green,
                                         );
+                                        this.jump_to(ui, "status_orange", ui.cursor().min);
                                         status_color_row(
                                             ui,
                                             "Orange (partial)",
                                             &mut this.settings.status_colors.orange,
                                         );
+                                        this.jump_to(ui, "status_purple", ui.cursor().min);
                                         status_color_row(
                                             ui,
                                             "Purple (delegated / packages)",
                                             &mut this.settings.status_colors.purple,
                                         );
+                                        this.jump_to(ui, "status_pink", ui.cursor().min);
                                         status_color_row(
                                             ui,
                                             "Pink (track artwork)",
                                             &mut this.settings.status_colors.pink,
                                         );
+                                        this.jump_to(ui, "status_neutral", ui.cursor().min);
                                         status_color_row(
                                             ui,
                                             "Neutral (info)",
@@ -5578,6 +6310,7 @@ impl FreecampApp {
                                             this.settings.status_colors = Default::default();
                                         }
                                         ui.horizontal(|ui| {
+                                            this.jump_to(ui, "progress_gradient", ui.cursor().min);
                                             ui.label(this.translator.t("label.gradient"));
                                             let mut g =
                                                 this.settings.progress_style.gradient.clone();
@@ -5599,6 +6332,7 @@ impl FreecampApp {
                                             this.settings.progress_style.gradient = g;
                                         });
                                         ui.horizontal(|ui| {
+                                            this.jump_to(ui, "progress_preset", ui.cursor().min);
                                             ui.label(this.translator.t("label.preset"));
                                             ui.add(
                                                 egui::TextEdit::singleline(
@@ -5612,6 +6346,7 @@ impl FreecampApp {
                                         ui.heading(this.translator.t("heading.downloads"));
                                         ui.horizontal(|ui| {
                                             ui.label(this.translator.t("label.path"));
+                                            this.jump_to(ui, "download_path", ui.cursor().min);
                                             ui.add(
                                                 egui::TextEdit::singleline(
                                                     &mut this.settings.download_path,
@@ -5636,6 +6371,7 @@ impl FreecampApp {
                                         });
                                         ui.horizontal(|ui| {
                                             ui.label(this.translator.t("label.pattern"));
+                                            this.jump_to(ui, "pattern", ui.cursor().min);
                                             ui.add(
                                                 egui::TextEdit::singleline(
                                                     &mut this.settings.pattern,
@@ -5644,6 +6380,8 @@ impl FreecampApp {
                                             );
                                         });
                                         ui.horizontal(|ui| {
+                                            this.jump_to(ui, "concurrent_files", ui.cursor().min);
+                                            this.jump_to(ui, "connections_per_file", ui.cursor().min);
                                             ui.label("Concurrent files:");
                                             ui.add(
                                                 egui::DragValue::new(
@@ -5666,6 +6404,9 @@ impl FreecampApp {
                                             );
                                         });
                                         ui.horizontal(|ui| {
+                                            this.jump_to(ui, "retries", ui.cursor().min);
+                                            this.jump_to(ui, "retry_cooldown", ui.cursor().min);
+                                            this.jump_to(ui, "resume_downloads", ui.cursor().min);
                                             ui.label("Retries:");
                                             ui.add(
                                                 egui::DragValue::new(
@@ -5685,48 +6426,75 @@ impl FreecampApp {
                                                 "Resume",
                                             );
                                         });
+                                        this.jump_to(ui, "delete_incomplete", ui.cursor().min);
+                                        ui.checkbox(
+                                            &mut this.settings.download.delete_incomplete_on_failure,
+                                            "Delete incomplete on failure",
+                                        );
+                                        ui.add_space(6.0);
+                                        ui.label("Tags:");
+                                        this.jump_to(ui, "tags_modify", ui.cursor().min);
+                                        ui.checkbox(
+                                            &mut this.settings.tags.modify_tags,
+                                            "Modify tags",
+                                        );
+                                        this.jump_to(ui, "tags_info_txt", ui.cursor().min);
+                                        ui.checkbox(
+                                            &mut this.settings.tags.write_info_txt,
+                                            "Write info.txt",
+                                        );
                                     }
                                     SettingsTab::Artwork => {
                                         ui.heading(this.translator.t("heading.artwork"));
+                                        this.jump_to(ui, "save_in_folder", ui.cursor().min);
                                         ui.checkbox(
                                             &mut this.settings.artwork.save_in_folder,
                                             "Save cover in folder",
                                         );
+                                        this.jump_to(ui, "save_in_tags", ui.cursor().min);
                                         ui.checkbox(
                                             &mut this.settings.artwork.save_in_tags,
                                             "Embed cover in tags",
                                         );
+                                        this.jump_to(ui, "save_track_covers", ui.cursor().min);
                                         ui.checkbox(
                                             &mut this.settings.artwork.save_track_covers,
                                             "Save per-track covers",
                                         );
+                                        this.jump_to(ui, "save_extra_artwork", ui.cursor().min);
                                         ui.checkbox(
                                             &mut this.settings.artwork.save_extra_artwork,
                                             "Save extra artwork",
                                         );
+                                        this.jump_to(ui, "save_profile_image", ui.cursor().min);
                                         ui.checkbox(
                                             &mut this.settings.artwork.save_profile_image,
                                             "Save profile image",
                                         );
+                                        this.jump_to(ui, "save_top_bar_image", ui.cursor().min);
                                         ui.checkbox(
                                             &mut this.settings.artwork.save_top_bar_image,
                                             "Save top bar image",
                                         );
                                         ui.add_space(6.0);
+                                        this.jump_to(ui, "strip_alpha_covers", ui.cursor().min);
                                         ui.checkbox(
                                             &mut this.settings.artwork.strip_alpha_covers,
                                             "Strip alpha: covers",
                                         );
+                                        this.jump_to(ui, "strip_alpha_extra", ui.cursor().min);
                                         ui.checkbox(
                                             &mut this.settings.artwork.strip_alpha_extra,
                                             "Strip alpha: extra",
                                         );
+                                        this.jump_to(ui, "strip_alpha_misc", ui.cursor().min);
                                         ui.checkbox(
                                             &mut this.settings.artwork.strip_alpha_misc,
                                             "Strip alpha: misc (profile/bar)",
                                         );
                                         let bg = this.settings.artwork.png_alpha_background;
                                         ui.horizontal(|ui| {
+                                            this.jump_to(ui, "alpha_background", ui.cursor().min);
                                             ui.label("Alpha background:");
                                             let mut rgb =
                                                 egui::Color32::from_rgb(bg[0], bg[1], bg[2]);
@@ -5740,6 +6508,7 @@ impl FreecampApp {
                                         ui.horizontal(|ui| {
                                             ui.label("Format:");
                                             let mut fmt = this.settings.free.format.clone();
+                                            this.jump_to(ui, "free_format", ui.cursor().min);
                                             egui::ComboBox::from_id_salt("free_format")
                                                 .selected_text(if fmt.is_empty() {
                                                     "FLAC"
@@ -5761,6 +6530,7 @@ impl FreecampApp {
                                             this.settings.free.format = fmt;
                                         });
                                         ui.horizontal(|ui| {
+                                            this.jump_to(ui, "free_limit", ui.cursor().min);
                                             ui.label("Free List limit:");
                                             let mut limit = this.settings.free.list_limit;
                                             ui.add(
@@ -5774,6 +6544,7 @@ impl FreecampApp {
                                         ui.horizontal(|ui| {
                                             ui.label("Country:");
                                             let mut country = this.settings.free.country.clone();
+                                            this.jump_to(ui, "free_country", ui.cursor().min);
                                             egui::ComboBox::from_id_salt("free_country")
                                                 .selected_text(if country.is_empty() {
                                                     "United States"
@@ -5793,17 +6564,20 @@ impl FreecampApp {
                                         });
                                         ui.horizontal(|ui| {
                                             ui.label("Postcode:");
+                                            this.jump_to(ui, "free_postcode", ui.cursor().min);
                                             ui.add(
                                                 egui::TextEdit::singleline(
                                                     &mut this.settings.free.postcode,
                                                 )
                                                 .desired_width(120.0),
                                             );
+                                            this.jump_to(ui, "check_providers", ui.cursor().min);
                                             ui.checkbox(
                                                 &mut this.settings.free.check_providers,
                                                 "Check mail providers",
                                             );
                                         });
+                                        this.jump_to(ui, "mail_providers", ui.cursor().min);
                                         ui.label("Mail providers:");
                                         let mut provider_changed = false;
                                         for (key, label) in [
@@ -5853,6 +6627,7 @@ impl FreecampApp {
                                         ui.heading(this.translator.t("heading.configuration"));
                                         ui.horizontal(|ui| {
                                             ui.label("Language:");
+                                            this.jump_to(ui, "language", ui.cursor().min);
                                             ui.add(
                                                 egui::TextEdit::singleline(
                                                     &mut this.settings.language,
@@ -5869,6 +6644,7 @@ impl FreecampApp {
                                             }
                                         });
                                         ui.horizontal(|ui| {
+                                            this.jump_to(ui, "bandcamp_login", ui.cursor().min);
                                             ui.add_enabled(
                                                 !this.auth_busy(),
                                                 egui::TextEdit::singleline(
@@ -5949,6 +6725,7 @@ impl FreecampApp {
                                         );
                                         ui.horizontal(|ui| {
                                             ui.label(this.translator.t("label.identity"));
+                                            this.jump_to(ui, "bandcamp_identity", ui.cursor().min);
                                             ui.add(
                                                 egui::TextEdit::singleline(
                                                     &mut this.identity_input,
@@ -5997,6 +6774,7 @@ impl FreecampApp {
                                         ui.horizontal(|ui| {
                                             ui.label(this.translator.t("label.location"));
                                             let mut loc = this.settings.location;
+                                            this.jump_to(ui, "config_location", ui.cursor().min);
                                             egui::ComboBox::from_id_salt("config_location")
                                                 .selected_text(format!("{loc:?}"))
                                                 .show_ui(ui, |ui| {
@@ -6020,6 +6798,7 @@ impl FreecampApp {
                                                 .color(ui.visuals().weak_text_color()),
                                         );
                                         ui.add_space(10.0);
+                                        this.jump_to(ui, "remembered_confirmations", ui.cursor().min);
                                         ui.heading("Remembered confirmations");
                                         let confirms = this
                                             .ledger
@@ -6055,6 +6834,7 @@ impl FreecampApp {
                                             }
                                         }
                                     }
+                                }
                                 }
                                 ui.add_space(10.0);
                                 ui.horizontal(|ui| {
@@ -6367,6 +7147,37 @@ fn track_quality_cells(t: &TrackRow) -> ((String, String), (String, String)) {
 /// rows: value only when every real track's value is known and agrees;
 /// Mixed when >=2 known values differ; blank otherwise. Tooltip always
 /// names provenance (mixed sources are called out, never homogenised).
+/// Compact Audio column value: sample rate in kHz (`44.1`) and bit
+/// depth (`16`) joined by `/`, e.g. `44.1/16`. Unknown parts show the
+/// shared placeholder; `Mixed` aggregates pass through. Full values
+/// stay available in the cell tooltip.
+fn audio_compact(sr_text: &str, bd_text: &str) -> String {
+    fn part_sr(s: &str) -> String {
+        if s.is_empty() {
+            return "—".to_string();
+        }
+        if s == "Mixed" {
+            return "Mixed".to_string();
+        }
+        let num = s.trim_end_matches(" kHz").trim();
+        match num.parse::<f32>() {
+            Ok(v) if v.fract() == 0.0 => format!("{}", v as i32),
+            Ok(v) => format!("{v}"),
+            Err(_) => num.to_string(),
+        }
+    }
+    fn part_bd(s: &str) -> String {
+        if s.is_empty() {
+            "—".to_string()
+        } else if s == "Mixed" {
+            "Mixed".to_string()
+        } else {
+            s.trim_end_matches(" bit").trim().to_string()
+        }
+    }
+    format!("{}/{}", part_sr(sr_text), part_bd(bd_text))
+}
+
 fn album_quality_cells(a: &AlbumRow) -> ((String, String), (String, String)) {
     use freecamp_core::model::QualitySource as QS;
     let real: Vec<&TrackRow> = a.tracks.iter().filter(|t| !t.is_placeholder).collect();
@@ -6609,19 +7420,14 @@ fn album_row_ui(
             );
             data_gap(ui, ALBUM_ROW_H, divider);
             // Duration: sum over real tracks.
-            let total_dur: f64 = album
-                .tracks
-                .iter()
-                .filter(|t| !t.is_placeholder)
-                .map(|t| t.duration_secs)
-                .sum();
+            let total_dur: f64 = album_duration_secs(album);
             let dur_text = if total_dur > 0.0 {
                 format_duration(total_dur)
             } else {
                 String::new()
             };
             ui.allocate_ui_with_layout(
-                egui::vec2(DURATION_W, ALBUM_ROW_H),
+                egui::vec2(columns.duration, ALBUM_ROW_H),
                 Layout::right_to_left(Align::Center),
                 |ui| {
                     ui.add_space(4.0);
@@ -6634,37 +7440,25 @@ fn album_row_ui(
             );
             data_gap(ui, ALBUM_ROW_H, divider);
             let ((sr_text, sr_tip), (bd_text, bd_tip)) = album_quality_cells(album);
-            let sr_resp = ui.allocate_ui_with_layout(
-                egui::vec2(SAMPLE_RATE_W, ALBUM_ROW_H),
+            let audio_resp = ui.allocate_ui_with_layout(
+                egui::vec2(columns.audio, ALBUM_ROW_H),
                 Layout::left_to_right(Align::Center),
                 |ui| {
                     ui.add_space(4.0);
                     ui.label(
-                        RichText::new(sr_text)
+                        RichText::new(audio_compact(&sr_text, &bd_text))
                             .small()
                             .color(ui.visuals().weak_text_color()),
                     );
                 },
             );
-            sr_resp.response.on_hover_text(sr_tip);
-            data_gap(ui, ALBUM_ROW_H, divider);
-            let bd_resp = ui.allocate_ui_with_layout(
-                egui::vec2(BIT_DEPTH_W, ALBUM_ROW_H),
-                Layout::left_to_right(Align::Center),
-                |ui| {
-                    ui.add_space(4.0);
-                    ui.label(
-                        RichText::new(bd_text)
-                            .small()
-                            .color(ui.visuals().weak_text_color()),
-                    );
-                },
-            );
-            bd_resp.response.on_hover_text(bd_tip);
+            audio_resp
+                .response
+                .on_hover_text(format!("{sr_tip}\n{bd_tip}"));
             data_gap(ui, ALBUM_ROW_H, divider);
             let fmt_text = album_format_label(album, configured_format);
             let fmt_resp = ui.allocate_ui_with_layout(
-                egui::vec2(FORMAT_W, ALBUM_ROW_H),
+                egui::vec2(columns.format, ALBUM_ROW_H),
                 Layout::left_to_right(Align::Center),
                 |ui| {
                     ui.add_space(4.0);
@@ -6947,7 +7741,7 @@ fn track_row_ui(
             }
             data_gap(ui, TRACK_ROW_H, divider);
             ui.allocate_ui_with_layout(
-                egui::vec2(DURATION_W, TRACK_ROW_H),
+                egui::vec2(columns.duration, TRACK_ROW_H),
                 Layout::right_to_left(Align::Center),
                 |ui| {
                     ui.add_space(4.0);
@@ -6960,37 +7754,25 @@ fn track_row_ui(
             );
             data_gap(ui, TRACK_ROW_H, divider);
             let ((sr_text, sr_tip), (bd_text, bd_tip)) = track_quality_cells(track);
-            let sr_resp = ui.allocate_ui_with_layout(
-                egui::vec2(SAMPLE_RATE_W, TRACK_ROW_H),
+            let audio_resp = ui.allocate_ui_with_layout(
+                egui::vec2(columns.audio, TRACK_ROW_H),
                 Layout::left_to_right(Align::Center),
                 |ui| {
                     ui.add_space(4.0);
                     ui.label(
-                        RichText::new(sr_text)
+                        RichText::new(audio_compact(&sr_text, &bd_text))
                             .small()
                             .color(ui.visuals().weak_text_color()),
                     );
                 },
             );
-            sr_resp.response.on_hover_text(sr_tip);
-            data_gap(ui, TRACK_ROW_H, divider);
-            let bd_resp = ui.allocate_ui_with_layout(
-                egui::vec2(BIT_DEPTH_W, TRACK_ROW_H),
-                Layout::left_to_right(Align::Center),
-                |ui| {
-                    ui.add_space(4.0);
-                    ui.label(
-                        RichText::new(bd_text)
-                            .small()
-                            .color(ui.visuals().weak_text_color()),
-                    );
-                },
-            );
-            bd_resp.response.on_hover_text(bd_tip);
+            audio_resp
+                .response
+                .on_hover_text(format!("{sr_tip}\n{bd_tip}"));
             data_gap(ui, TRACK_ROW_H, divider);
             let fmt_text = track_format_label(track, configured_format, album.acquisition);
             let fmt_resp = ui.allocate_ui_with_layout(
-                egui::vec2(FORMAT_W, TRACK_ROW_H),
+                egui::vec2(columns.format, TRACK_ROW_H),
                 Layout::left_to_right(Align::Center),
                 |ui| {
                     ui.add_space(4.0);
@@ -7295,9 +8077,10 @@ fn column_resize_handle(
     ui: &mut egui::Ui,
     id: &'static str,
     width: &mut f32,
-    default: f32,
+    min_w: f32,
+    max_w: f32,
     height: f32,
-) {
+) -> bool {
     let (rect, response) =
         ui.allocate_exact_size(egui::vec2(COL_GAP, height), Sense::click_and_drag());
     if response.hovered() || response.dragged() {
@@ -7305,11 +8088,9 @@ fn column_resize_handle(
     }
     if response.dragged() {
         let dx = ui.input(|i| i.pointer.delta().x);
-        *width = (*width + dx).clamp(60.0, 700.0);
+        *width = (*width + dx).clamp(min_w, max_w);
     }
-    if response.double_clicked() {
-        *width = default;
-    }
+    let double_clicked = response.double_clicked();
     let active = response.hovered() || response.dragged();
     let color = if active {
         ui.visuals().selection.bg_fill
@@ -7322,6 +8103,7 @@ fn column_resize_handle(
         egui::Stroke::new(1.0_f32, color),
     );
     let _ = id;
+    double_clicked
 }
 
 fn tri_checkbox(ui: &mut egui::Ui, state: TriState, enabled: bool) -> egui::Response {
@@ -7562,59 +8344,98 @@ fn fit_aspect(width: f32, height: f32, max_w: f32, max_h: f32) -> Vec2 {
     egui::vec2((width * scale).max(1.0), (height * scale).max(1.0))
 }
 
-fn compute_columns(total: f32, date_w: f32, artist_w: f32, album_w: f32) -> Columns {
-    // Budget: checkbox + Year + Artist + Album + Title + Duration +
-    // Sample Rate + Bit Depth + Download Format + status icons.
-    // Year/Artist/Album keep persisted preferences (shrunk toward
-    // minimums under pressure); Title takes the remainder.
-    let available = (total
-        - CHECK_W
-        - DURATION_W
-        - SAMPLE_RATE_W
-        - BIT_DEPTH_W
-        - FORMAT_W
-        - ICONS_W
-        - COL_GAP * 7.0)
-        .max(120.0);
-    let mut year = date_w.clamp(58.0, 240.0);
-    let mut artist = artist_w.clamp(64.0, 420.0);
-    let mut album = album_w.clamp(80.0, 640.0);
-    let mut excess = (year + artist + album - (available - 110.0).max(0.0)).max(0.0);
+fn measured_text_width(ui: &mut egui::Ui, text: &str, size: f32) -> f32 {
+    ui.fonts(|f| {
+        f.layout_no_wrap(
+            text.to_owned(),
+            egui::FontId::proportional(size),
+            Color32::BLACK,
+        )
+        .size()
+        .x
+    })
+}
+
+fn compute_columns(total: f32, window: &freecamp_core::config::WindowState) -> Columns {
+    // Budget: checkbox + Year + Artist + Album + Title + Time +
+    // Audio + Format + status icons.
+    // All eight data columns keep persisted preferences (shrunk toward
+    // minimums under pressure, in a fixed order); leftover slack goes
+    // to Title (up to its maximum) so the table fills the pane.
+    let fixed = CHECK_W + ICONS_W + COL_GAP * 6.0;
+    let available = (total - fixed).max(120.0);
+    let mut year = window.col_date_w.clamp(58.0, 240.0);
+    let mut artist = window.col_artist_w.clamp(64.0, 420.0);
+    let mut album = window.col_album_w.clamp(80.0, 640.0);
+    let mut title = window.col_title_w.clamp(90.0, 700.0);
+    let mut duration = window.col_duration_w.clamp(54.0, 170.0);
+    let mut audio = window.col_audio_w.clamp(58.0, 160.0);
+    let mut format = window.col_format_w.clamp(84.0, 240.0);
+    let mut excess =
+        (year + artist + album + title + duration + audio + format - available).max(0.0);
     for (value, min) in [
         (&mut artist, 64.0f32),
         (&mut year, 58.0),
         (&mut album, 80.0),
+        (&mut title, 90.0),
+        (&mut audio, 58.0),
+        (&mut format, 84.0),
+        (&mut duration, 54.0),
     ] {
         let take = (*value - min).min(excess);
         *value -= take;
         excess -= take;
     }
-    let title = (available - year - artist - album).max(40.0);
+    let used = year + artist + album + title + duration + audio + format;
+    let slack = (available - used).max(0.0);
+    title += slack.min(700.0 - title);
     Columns {
         year,
         artist,
         album,
         title,
+        duration,
+        audio,
+        format,
     }
 }
 
+/// Total duration over real (non-placeholder) tracks.
+fn album_duration_secs(a: &AlbumRow) -> f64 {
+    a.tracks
+        .iter()
+        .filter(|t| !t.is_placeholder)
+        .map(|t| t.duration_secs.max(0.0))
+        .sum()
+}
+
 fn compare_albums(a: &AlbumRow, b: &AlbumRow, col: SortCol, asc: bool) -> std::cmp::Ordering {
+    use std::cmp::Ordering;
     let ord = match col {
         SortCol::Date => match (a.release_date.is_empty(), b.release_date.is_empty()) {
-            (true, false) => std::cmp::Ordering::Greater,
-            (false, true) => std::cmp::Ordering::Less,
+            (true, false) => Ordering::Greater,
+            (false, true) => Ordering::Less,
             _ => a.release_date.cmp(&b.release_date),
         },
         SortCol::Artist => match (a.artist.is_empty(), b.artist.is_empty()) {
-            (true, false) => std::cmp::Ordering::Greater,
-            (false, true) => std::cmp::Ordering::Less,
+            (true, false) => Ordering::Greater,
+            (false, true) => Ordering::Less,
             _ => a.artist.to_lowercase().cmp(&b.artist.to_lowercase()),
         },
         SortCol::Title => match (a.title.is_empty(), b.title.is_empty()) {
-            (true, false) => std::cmp::Ordering::Greater,
-            (false, true) => std::cmp::Ordering::Less,
+            (true, false) => Ordering::Greater,
+            (false, true) => Ordering::Less,
             _ => a.title.to_lowercase().cmp(&b.title.to_lowercase()),
         },
+        SortCol::Duration => {
+            let da = album_duration_secs(a);
+            let db = album_duration_secs(b);
+            match (da > 0.0, db > 0.0) {
+                (false, true) => Ordering::Greater,
+                (true, false) => Ordering::Less,
+                _ => da.partial_cmp(&db).unwrap_or(Ordering::Equal),
+            }
+        }
     };
     if asc {
         ord
@@ -8331,24 +9152,24 @@ mod tests {
 
     #[test]
     fn columns_fit_the_minimum_release_pane() {
-        // At the 1020 px minimum window the centre pane is ~414 px and the
-        // full Stage 3E column set cannot fit: fixed columns keep their
-        // widths and flexible columns bottom out (cells clip gracefully).
-        // At a realistic 760 px pane the whole set must fit exactly.
-        let columns = compute_columns(760.0, 110.0, 180.0, 320.0);
+        // At the 720 px minimum content width every column bottoms out
+        // at its minimum (Title absorbs the last slack) and the whole
+        // set fits exactly.
+        let win = freecamp_core::config::WindowState::default();
+        let columns = compute_columns(720.0, &win);
         let used = CHECK_W
-            + DURATION_W
-            + SAMPLE_RATE_W
-            + BIT_DEPTH_W
-            + FORMAT_W
             + ICONS_W
-            + COL_GAP * 7.0
+            + COL_GAP * 6.0
             + columns.year
             + columns.artist
             + columns.album
-            + columns.title;
-        assert!(used <= 760.5, "columns use {used} px");
-        assert!(columns.title >= 40.0);
+            + columns.title
+            + columns.duration
+            + columns.audio
+            + columns.format;
+        assert!((used - 720.0).abs() < 0.5, "columns use {used} px");
+        assert!(columns.title >= 90.0);
+        assert!(columns.duration >= 54.0);
     }
 
     #[test]
@@ -8822,18 +9643,12 @@ mod tests {
 
     #[test]
     fn title_column_widths_sum_to_available() {
-        let c = compute_columns(1200.0, 110.0, 180.0, 320.0);
+        let win = freecamp_core::config::WindowState::default();
+        let c = compute_columns(1200.0, &win);
         assert!(c.title > 50.0, "title column has usable width: {}", c.title);
         assert!(c.album > 50.0);
-        let total = c.year + c.artist + c.album + c.title;
-        let available = 1200.0
-            - CHECK_W
-            - DURATION_W
-            - SAMPLE_RATE_W
-            - BIT_DEPTH_W
-            - FORMAT_W
-            - ICONS_W
-            - COL_GAP * 7.0;
+        let total = c.year + c.artist + c.album + c.title + c.duration + c.audio + c.format;
+        let available = 1200.0 - CHECK_W - ICONS_W - COL_GAP * 6.0;
         assert!(
             (total - available).abs() < 1.0,
             "columns sum {total} vs {available}"
@@ -11321,6 +12136,132 @@ mod tests {
         assert!(
             !app.maybe_auto_fetch_collection(),
             "no fetch while downloading"
+        );
+    }
+
+    #[test]
+    fn numeric_column_sorts_are_numeric_not_lexicographic() {
+        use std::cmp::Ordering;
+        let mut t1 = test_track(1, "Long");
+        t1.duration_secs = 300.0;
+        let mut t2 = test_track(2, "Second");
+        t2.duration_secs = 300.0;
+        let a = test_album(
+            "A",
+            "Artist",
+            "https://a.example.com/album/a",
+            "https://a.example.com/music",
+            "2024-01-01",
+            vec![t1, t2],
+        );
+        let mut t3 = test_track(1, "Alpha");
+        t3.duration_secs = 60.0;
+        let b = test_album(
+            "B",
+            "Artist",
+            "https://b.example.com/album/b",
+            "https://b.example.com/music",
+            "2024-01-01",
+            vec![t3],
+        );
+        // Time totals: 600 vs 60 seconds (not mm:ss strings).
+        assert_eq!(
+            compare_albums(&a, &b, SortCol::Duration, true),
+            Ordering::Greater
+        );
+        assert_eq!(
+            compare_albums(&a, &b, SortCol::Duration, false),
+            Ordering::Less
+        );
+        // Unknown duration sorts last ascending.
+        let mut t4 = test_track(1, "NoTime");
+        t4.duration_secs = 0.0;
+        let c = test_album(
+            "C",
+            "Artist",
+            "https://c.example.com/album/c",
+            "https://c.example.com/music",
+            "2024-01-01",
+            vec![t4],
+        );
+        assert_eq!(
+            compare_albums(&c, &b, SortCol::Duration, true),
+            Ordering::Greater
+        );
+    }
+
+    #[test]
+    fn audio_compact_formats_sample_rate_and_bit_depth() {
+        assert_eq!(audio_compact("44.1 kHz", "16 bit"), "44.1/16");
+        assert_eq!(audio_compact("48 kHz", "24 bit"), "48/24");
+        assert_eq!(audio_compact("44.1 kHz", ""), "44.1/—");
+        assert_eq!(audio_compact("", "16 bit"), "—/16");
+        assert_eq!(audio_compact("", ""), "—/—");
+        assert_eq!(audio_compact("Mixed", "Mixed"), "Mixed/Mixed");
+    }
+
+    #[test]
+    fn settings_search_is_order_independent_partial_and_case_insensitive() {
+        let entry = SETTINGS_INDEX.iter().find(|e| e.field == "theme").unwrap();
+        assert!(settings_search_matches("dark theme", entry));
+        assert!(settings_search_matches("THEME Dark", entry));
+        assert!(settings_search_matches("them", entry), "partial match");
+        assert!(!settings_search_matches("theme nonexistentword", entry));
+        assert!(!settings_search_matches("", entry));
+        assert!(!settings_search_matches("   ", entry));
+        let mail = SETTINGS_INDEX
+            .iter()
+            .find(|e| e.field == "mail_providers")
+            .unwrap();
+        assert!(settings_search_matches("guerrilla mail", mail));
+        let concurrent = SETTINGS_INDEX
+            .iter()
+            .find(|e| e.field == "concurrent_files")
+            .unwrap();
+        assert!(
+            settings_search_matches("max_concurrent_files", concurrent),
+            "search by real config key"
+        );
+        let limit = SETTINGS_INDEX
+            .iter()
+            .find(|e| e.field == "free_limit")
+            .unwrap();
+        assert!(settings_search_matches("list_limit", limit));
+        let path = SETTINGS_INDEX
+            .iter()
+            .find(|e| e.field == "download_path")
+            .unwrap();
+        assert!(
+            settings_search_matches("папка загрузки", path),
+            "russian keywords"
+        );
+    }
+
+    #[test]
+    fn settings_index_is_unique_and_covers_every_tab() {
+        let mut seen = std::collections::HashSet::new();
+        for e in SETTINGS_INDEX {
+            assert!(
+                seen.insert(e.field),
+                "duplicate settings field id: {}",
+                e.field
+            );
+        }
+        for tab in [
+            SettingsTab::Appearance,
+            SettingsTab::Downloads,
+            SettingsTab::Artwork,
+            SettingsTab::Free,
+            SettingsTab::Config,
+        ] {
+            assert!(
+                SETTINGS_INDEX.iter().any(|e| e.tab == tab),
+                "tab {tab:?} has searchable settings"
+            );
+        }
+        assert!(
+            SETTINGS_INDEX.len() >= 40,
+            "index covers the full settings inventory"
         );
     }
 }

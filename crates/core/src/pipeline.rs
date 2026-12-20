@@ -1442,7 +1442,12 @@ impl Pipeline {
             .await
             .map_err(|e| Error::io(&tmp, e))?;
         let fmt = ImageFormat::detect(&bytes);
-        let bytes = if fmt == ImageFormat::Png && self.opts.settings.artwork.png_strip_alpha {
+        // Reachable callers are album/track covers: honour both the
+        // legacy master switch and the per-category cover toggle.
+        let bytes = if fmt == ImageFormat::Png
+            && (self.opts.settings.artwork.png_strip_alpha
+                || self.opts.settings.artwork.strip_alpha_covers)
+        {
             artwork::png_strip_alpha(&bytes, self.opts.settings.artwork.png_alpha_background)
         } else {
             bytes
