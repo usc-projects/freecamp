@@ -95,7 +95,7 @@ pub struct WindowState {
     pub width: f32,
     pub height: f32,
     pub maximized: bool,
-    /// Left pane fraction of the main window width (default 30%).
+    /// Left pane fraction of the main window width (default 25%).
     pub left_ratio: f32,
     /// Right pane fraction of the main window width (default 30%).
     pub right_ratio: f32,
@@ -115,7 +115,7 @@ impl Default for WindowState {
             width: 1280.0,
             height: 820.0,
             maximized: false,
-            left_ratio: 0.30,
+            left_ratio: 0.25,
             right_ratio: 0.30,
             link_ratio: 0.25,
             col_date_w: 110.0,
@@ -416,7 +416,12 @@ impl Default for Settings {
             status_colors: StatusColors::default(),
             progress_style: ProgressStyle::default(),
             download_path: String::new(),
-            pattern: "%artist%/%album%/%tracknumber% - %title%".to_string(),
+            // Default separator follows the OS (`\` on Windows, `/`
+            // elsewhere); parsing accepts both on every platform.
+            pattern: format!(
+                "%artist%{sep}%album%{sep}%tracknumber% - %title%",
+                sep = std::path::MAIN_SEPARATOR_STR
+            ),
             cover_size: 250,
             range_selection: RangeSelection::default(),
             download: DownloadSettings::default(),
@@ -1185,7 +1190,21 @@ mod tests {
     fn old_configs_get_default_window_split_ratios() {
         let s: Settings = toml::from_str("[window]\nwidth = 1200.0\n").unwrap();
         assert!((s.window.link_ratio - 0.25).abs() < f32::EPSILON);
-        assert!((s.window.left_ratio - 0.30).abs() < f32::EPSILON);
+        assert!((s.window.left_ratio - 0.25).abs() < f32::EPSILON);
+    }
+
+    #[test]
+    fn default_pattern_uses_os_separator() {
+        let sep = std::path::MAIN_SEPARATOR_STR;
+        assert_eq!(
+            Settings::default().pattern,
+            format!("%artist%{sep}%album%{sep}%tracknumber% - %title%")
+        );
+        if cfg!(windows) {
+            assert!(Settings::default().pattern.contains('\\'));
+        } else {
+            assert!(Settings::default().pattern.contains('/'));
+        }
     }
 
     #[test]

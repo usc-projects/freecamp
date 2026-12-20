@@ -1580,7 +1580,7 @@ impl Pipeline {
         let p = self.opts.settings.pattern.trim();
         match p.find(['/', '\\']) {
             Some(idx) if idx > 0 => p[..idx].to_string(),
-            _ => "%artist%/%album%".to_string(),
+            _ => format!("%artist%{sep}%album%", sep = std::path::MAIN_SEPARATOR_STR),
         }
     }
 

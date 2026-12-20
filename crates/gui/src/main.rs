@@ -23,7 +23,7 @@ use freecamp_core::bandcamp::url::{classify_url, UrlKind};
 use freecamp_core::config::RangeSelection;
 use freecamp_core::sanitize::sanitize_text;
 
-const SPLITTER: f32 = 7.0;
+const SPLITTER: f32 = 9.0;
 const CHECK_W: f32 = 24.0;
 const COL_GAP: f32 = 6.0;
 const ICONS_W: f32 = 132.0;
@@ -38,6 +38,33 @@ const MIN_CONTENT_W: f32 = 798.0;
 const ALBUM_ROW_H: f32 = 28.0;
 const TRACK_ROW_H: f32 = 24.0;
 const BUTTON_ROW_H: f32 = 28.0;
+/// Inner padding inside framed panels/cards (GUI redesign design tokens).
+const PANEL_PAD: f32 = 10.0;
+/// Sort-direction triangle drawn in table headers (logical px).
+const SORT_TRI_W: f32 = 8.0;
+const SORT_TRI_H: f32 = 4.5;
+const COLLECTION_ROW_H: f32 = 28.0;
+
+/// About-dialog credits: single source mirrored from README `## Authors`.
+/// A test asserts every entry matches README.md verbatim, so the two
+/// lists cannot silently drift apart.
+const ABOUT_CREDITS: &[(&str, &str)] = &[
+    ("Concept and management", "Peter Sølvert"),
+    ("Initial architecture coding", "ERNIE-5.5-Flash (Baidu)"),
+    (
+        "Comprehensive GUI overhaul",
+        "Tinsel Alpha (Stealth), Particle-1 (Particle AI)",
+    ),
+    ("Total conceptual rework", "Muse Ember 1.1 (Meta)"),
+    (
+        "CI and release pipeline restoration, lockfile and contribution-policy fixes",
+        "GPT-6 (OpenAI)",
+    ),
+    (
+        "Original idea of MITM-proxy CAPTCHA-session",
+        "Gemini (Google)",
+    ),
+];
 
 const COUNTRIES: &[&str] = &[
     "United States",
@@ -253,6 +280,29 @@ enum SortCol {
     Title,
 }
 
+/// Unified table columns for Queue and Collection (GUI redesign §4.3).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum TableCol {
+    Year,
+    Artist,
+    Album,
+    Title,
+    Duration,
+    SampleRate,
+    BitDepth,
+    Format,
+}
+
+impl TableCol {
+    fn from_sort_col(c: SortCol) -> Self {
+        match c {
+            SortCol::Date => TableCol::Year,
+            SortCol::Artist => TableCol::Artist,
+            SortCol::Title => TableCol::Album,
+        }
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum SettingsTab {
     Appearance,
@@ -349,6 +399,9 @@ enum CollectionSort {
     TitleAsc,
     TitleDesc,
     ArtistAsc,
+    ArtistDesc,
+    DurationAsc,
+    DurationDesc,
 }
 
 /// A purchased item in the user's collection.
@@ -389,6 +442,12 @@ fn upsert_collection_row(rows: &mut Vec<CollectionRow>, row: CollectionRow) {
 /// `Bandcamp` order is the rows' persisted order. Sorting is stable
 /// and deterministic (ties keep persisted order), so the result is
 /// always a permutation of the matching set — no loss, no duplicates.
+/// Total known duration of a collection item (sum of its persisted
+/// tracklist; 0.0 when no tracklist/durations are known).
+fn collection_item_duration(row: &CollectionRow) -> f64 {
+    row.tracks.iter().map(|t| t.duration_secs.max(0.0)).sum()
+}
+
 fn collection_view_indices(
     rows: &[CollectionRow],
     filter: &str,
@@ -442,6 +501,37 @@ fn collection_view_indices(
                     b,
                 );
                 ka.cmp(&kb)
+            });
+        }
+        CollectionSort::ArtistDesc => {
+            idx.sort_by(|&a, &b| {
+                let ka = (
+                    rows[a].artist.as_deref().unwrap_or("").to_lowercase(),
+                    rows[a].title.to_lowercase(),
+                    a,
+                );
+                let kb = (
+                    rows[b].artist.as_deref().unwrap_or("").to_lowercase(),
+                    rows[b].title.to_lowercase(),
+                    b,
+                );
+                kb.cmp(&ka)
+            });
+        }
+        CollectionSort::DurationAsc => {
+            idx.sort_by(|&a, &b| {
+                collection_item_duration(&rows[a])
+                    .partial_cmp(&collection_item_duration(&rows[b]))
+                    .unwrap_or(std::cmp::Ordering::Equal)
+                    .then(a.cmp(&b))
+            });
+        }
+        CollectionSort::DurationDesc => {
+            idx.sort_by(|&a, &b| {
+                collection_item_duration(&rows[b])
+                    .partial_cmp(&collection_item_duration(&rows[a]))
+                    .unwrap_or(std::cmp::Ordering::Equal)
+                    .then(a.cmp(&b))
             });
         }
     }
@@ -595,6 +685,14 @@ struct FreecampApp {
     show_about: bool,
     icons: HashMap<String, egui::TextureHandle>,
     position_checked: bool,
+    /// A collection enumeration is running on the worker (auto-fetch
+    /// after sign-in must never spawn parallel duplicates).
+    collection_fetch_in_flight: bool,
+    /// Smoothed download speed for the bottom-panel ring indicator.
+    display_speed_bps: f64,
+    /// Last on-screen rect of the Pattern help popup, kept so the
+    /// popup stays open while the pointer is inside it (scroll/drag).
+    pattern_tip_rect: Option<Rect>,
 }
 
 impl FreecampApp {
@@ -715,6 +813,9 @@ impl FreecampApp {
             show_about: false,
             icons: HashMap::new(),
             position_checked: false,
+            collection_fetch_in_flight: false,
+            display_speed_bps: 0.0,
+            pattern_tip_rect: None,
         };
         let mut app = app;
         // Pending Windows replacement recovery for ledger-known files
@@ -854,6 +955,23 @@ impl FreecampApp {
         self.push_log(LogLevel::Info, "logged out of Bandcamp".to_string());
     }
 
+    /// Start collection enumeration after sign-in data was saved
+    /// (credential login or manual identity). Event-driven only:
+    /// guarded against parallel duplicates and missing identity.
+    /// Returns true when a fetch was actually started.
+    fn maybe_auto_fetch_collection(&mut self) -> bool {
+        if self.collection_fetch_in_flight || self.downloading || self.shutting_down {
+            return false;
+        }
+        if self.identity_input.trim().is_empty() {
+            return false;
+        }
+        self.collection_fetch_in_flight = true;
+        self.push_log(LogLevel::Info, "fetching collection".to_string());
+        self.worker.send(Command::FetchCollection);
+        true
+    }
+
     /// Apply a worker auth-state event. On success the password and
     /// confirmation fields are cleared.
     fn apply_auth_state(
@@ -874,6 +992,9 @@ impl FreecampApp {
                 if let Some(id) = freecamp_core::auth::load_identity_with_legacy(&storage, &exe) {
                     self.identity_input = id;
                 }
+                // Saved sign-in data now refreshes the collection
+                // automatically (no manual Fetch step).
+                self.maybe_auto_fetch_collection();
             }
             worker::AuthState::NotLoggedIn => {
                 self.auth_username = None;
@@ -1152,6 +1273,9 @@ impl FreecampApp {
             "title-asc" => CollectionSort::TitleAsc,
             "title-desc" => CollectionSort::TitleDesc,
             "artist-asc" => CollectionSort::ArtistAsc,
+            "artist-desc" => CollectionSort::ArtistDesc,
+            "duration-asc" => CollectionSort::DurationAsc,
+            "duration-desc" => CollectionSort::DurationDesc,
             _ => CollectionSort::Bandcamp,
         };
         // Collection view state only: entries/tracklists come from
@@ -1307,6 +1431,9 @@ impl FreecampApp {
             CollectionSort::TitleAsc => "title-asc".into(),
             CollectionSort::TitleDesc => "title-desc".into(),
             CollectionSort::ArtistAsc => "artist-asc".into(),
+            CollectionSort::ArtistDesc => "artist-desc".into(),
+            CollectionSort::DurationAsc => "duration-asc".into(),
+            CollectionSort::DurationDesc => "duration-desc".into(),
         };
         snap.collection_selection = self
             .collection
@@ -1976,8 +2103,12 @@ impl FreecampApp {
                     account,
                     known_total,
                 } => {
+                    self.collection_fetch_in_flight = false;
                     self.push_log(LogLevel::Info, format!("collection: {known_total} item(s)"));
                     self.reload_collection_rows(&account);
+                }
+                Event::CollectionFetchFinished => {
+                    self.collection_fetch_in_flight = false;
                 }
                 Event::AuthState {
                     state,
@@ -2203,6 +2334,9 @@ impl FreecampApp {
                 CollectionSort::TitleAsc => "title-asc".into(),
                 CollectionSort::TitleDesc => "title-desc".into(),
                 CollectionSort::ArtistAsc => "artist-asc".into(),
+                CollectionSort::ArtistDesc => "artist-desc".into(),
+                CollectionSort::DurationAsc => "duration-asc".into(),
+                CollectionSort::DurationDesc => "duration-desc".into(),
             },
             scroll_y: self.scroll_collection_y,
             selection: self
@@ -2252,6 +2386,9 @@ impl FreecampApp {
             "title-asc" => CollectionSort::TitleAsc,
             "title-desc" => CollectionSort::TitleDesc,
             "artist-asc" => CollectionSort::ArtistAsc,
+            "artist-desc" => CollectionSort::ArtistDesc,
+            "duration-asc" => CollectionSort::DurationAsc,
+            "duration-desc" => CollectionSort::DurationDesc,
             _ => CollectionSort::Bandcamp,
         };
         self.pending_scroll_collection = Some(state.scroll_y.max(0.0));
@@ -2598,6 +2735,22 @@ impl FreecampApp {
             if !available.is_empty() {
                 a.selected = available.iter().all(|s| *s);
             }
+        }
+    }
+
+    /// Tri-state for the Queue table header checkbox.
+    fn queue_select_all_state(&self) -> TriState {
+        let all = !self.albums.is_empty() && self.albums.iter().all(|a| a.selected);
+        let any = self
+            .albums
+            .iter()
+            .any(|a| a.selected || a.tracks.iter().any(|t| t.selected));
+        if all {
+            TriState::Checked
+        } else if any {
+            TriState::Partial
+        } else {
+            TriState::Unchecked
         }
     }
 
@@ -3191,6 +3344,12 @@ impl eframe::App for FreecampApp {
             }
             let cutoff = now - std::time::Duration::from_millis(2500);
             self.speed_samples.retain(|(t, _)| *t >= cutoff);
+            let raw = self.current_speed_bps();
+            self.display_speed_bps = smooth_speed_bps(self.display_speed_bps, raw);
+            ctx.request_repaint_after(std::time::Duration::from_millis(120));
+        }
+        if !self.downloading {
+            self.display_speed_bps = smooth_speed_bps(self.display_speed_bps, 0.0);
         }
         self.update_window_state(ctx);
 
@@ -3246,8 +3405,10 @@ impl eframe::App for FreecampApp {
             .map(theme_color)
             .unwrap_or(visuals.widgets.inactive.bg_fill);
         visuals.widgets.inactive.bg_fill = surface;
-        visuals.widgets.hovered.bg_fill = shade(surface, if dark { 1.18 } else { 0.92 });
-        visuals.widgets.active.bg_fill = shade(surface, if dark { 1.34 } else { 0.84 });
+        // Hover lightens slightly; pressed darkens slightly. Neither
+        // changes widget geometry.
+        visuals.widgets.hovered.bg_fill = shade(surface, if dark { 1.16 } else { 1.08 });
+        visuals.widgets.active.bg_fill = shade(surface, if dark { 0.86 } else { 0.88 });
         if let Some(c) = palette.text {
             let c = theme_color(c);
             visuals.widgets.inactive.fg_stroke.color = c;
@@ -3278,10 +3439,20 @@ impl eframe::App for FreecampApp {
             s.spacing.indent = 12.0;
             s.spacing.interact_size = egui::vec2(14.0, 14.0).max(s.spacing.interact_size);
             s.spacing.scroll = egui::style::ScrollStyle::solid();
-            s.spacing.scroll.bar_width = 9.0;
+            s.spacing.scroll.bar_width = 8.0;
             s.spacing.scroll.bar_inner_margin = 3.0;
             s.spacing.scroll.bar_outer_margin = 2.0;
-            s.spacing.scroll.handle_min_length = 24.0;
+            s.spacing.scroll.handle_min_length = 28.0;
+            s.text_styles
+                .insert(egui::TextStyle::Body, egui::FontId::proportional(14.0));
+            s.text_styles
+                .insert(egui::TextStyle::Button, egui::FontId::proportional(14.0));
+            s.text_styles
+                .insert(egui::TextStyle::Heading, egui::FontId::proportional(19.0));
+            s.text_styles
+                .insert(egui::TextStyle::Monospace, egui::FontId::monospace(13.5));
+            s.text_styles
+                .insert(egui::TextStyle::Small, egui::FontId::proportional(12.5));
             s.interaction.tooltip_delay = 0.5;
             s.interaction.selectable_labels = true;
         });
@@ -3371,7 +3542,11 @@ impl FreecampApp {
             // In-memory only; persisted on normal exit (never per-frame).
             self.settings.window.maximized = maximized;
         }
-        if !maximized {
+        // Only an explicit non-maximized report may overwrite the
+        // stored normal bounds; `None` at startup (before the first
+        // viewport report) must not clobber them with maximized
+        // geometry.
+        if should_update_normal_bounds(viewport.maximized) {
             if let Some(rect) = viewport.outer_rect {
                 self.settings.window.x = rect.min.x;
                 self.settings.window.y = rect.min.y;
@@ -3409,19 +3584,9 @@ impl FreecampApp {
     }
 
     fn download_status_text(&self) -> String {
-        let speed = self.current_speed_bps();
-        let speed_s = if speed > 1024.0 * 1024.0 {
-            format!("{:.1} MB/s", speed / 1048576.0)
-        } else if speed >= 1024.0 {
-            format!("{:.0} KB/s", speed / 1024.0)
-        } else if speed > 0.5 {
-            format!("{speed:.0} B/s")
-        } else {
-            "—".to_string()
-        };
         if self.downloading || self.dl_files_total > 0 {
             format!(
-                "↓ {speed_s} · albums {}/{} · tracks {}/{} · ✕{}",
+                "Albums {}/{} · tracks {}/{} · failed {}",
                 self.dl_albums_done,
                 self.dl_albums_total,
                 self.dl_files_done,
@@ -3429,93 +3594,187 @@ impl FreecampApp {
                 self.dl_failed
             )
         } else {
-            format!("↓ {speed_s}")
+            "Idle".to_string()
         }
     }
 
     fn bottom_panel_ui(&mut self, ctx: &Context, accent: Color32, danger: Color32) {
         let default_path = default_download_dir();
         let default_pattern = freecamp_core::config::Settings::default().pattern;
-        egui::TopBottomPanel::bottom("bottom").show(ctx, |ui| {
-            ui.add_space(4.0);
-            ui.horizontal(|ui| {
-                ui.label(self.download_status_text());
-                ui.label(self.translator.t("label.path"));
-                let reserve = buttons_reserve(ui, &["Browse"]);
-                let width = (ui.available_width() - reserve).max(120.0);
-                let path_response = ui.add(
-                    egui::TextEdit::singleline(&mut self.edit_settings().download_path)
-                        .desired_width(width),
-                );
-                text_context_menu_with_default(
-                    ui,
-                    &path_response,
-                    &mut self.edit_settings().download_path,
-                    Some(&default_path),
-                );
-                if ui.button("Browse").clicked() {
-                    if let Some(p) = rfd::FileDialog::new().pick_folder() {
-                        self.edit_settings().download_path = p.display().to_string();
-                    }
-                }
-            });
-            ui.horizontal(|ui| {
-                ui.label(self.translator.t("label.pattern"));
-                let download_label = format!("⬇ {}", self.translator.t("button.download"));
-                let settings_label = format!("⚙ {}", self.translator.t("button.settings"));
-                let about_label = format!("? {}", self.translator.t("button.about"));
-                let reserve =
-                    buttons_reserve(ui, &[&download_label, &settings_label, &about_label]);
-                let width = (ui.available_width() - reserve).max(100.0);
-                let pattern_response = ui.add(
-                    egui::TextEdit::singleline(&mut self.edit_settings().pattern)
-                        .desired_width(width),
-                );
-                text_context_menu_with_default(
-                    ui,
-                    &pattern_response,
-                    &mut self.edit_settings().pattern,
-                    Some(&default_pattern),
-                );
-                pattern_response.on_hover_ui(pattern_help_ui);
-                if self.downloading {
-                    let (label, fill) = if self.paused {
-                        ("▶ Resume".to_string(), accent)
-                    } else {
-                        ("❚❚ Pause".to_string(), danger)
-                    };
-                    if ui
-                        .add(egui::Button::new(RichText::new(label).strong()).fill(fill))
-                        .clicked()
-                    {
-                        if self.paused {
-                            self.worker.send(Command::Resume);
-                            self.paused = false;
-                            self.push_log(LogLevel::Info, "resumed");
-                        } else {
-                            self.worker.send(Command::Pause);
-                            self.paused = true;
-                            self.push_log(LogLevel::Warn, "paused");
+        let mut pattern_rect: Option<Rect> = None;
+        let mut pattern_hovered = false;
+        let mut pattern_dragged = false;
+        egui::TopBottomPanel::bottom("bottom")
+            .frame(
+                egui::Frame::none()
+                    .fill(ctx.style().visuals.panel_fill)
+                    .inner_margin(egui::Margin::symmetric(16.0, 8.0)),
+            )
+            .show(ctx, |ui| {
+                ui.horizontal(|ui| {
+                    let total_w = ui.available_width();
+                    let left_w = (total_w * 0.44).clamp(300.0, 620.0);
+                    ui.vertical(|ui| {
+                        ui.set_width(left_w);
+                        ui.horizontal(|ui| {
+                            ui.label(self.translator.t("label.path"));
+                            let width = (left_w - 150.0).max(120.0);
+                            let path_response = ui.add(
+                                egui::TextEdit::singleline(&mut self.edit_settings().download_path)
+                                    .desired_width(width),
+                            );
+                            text_context_menu_with_default(
+                                ui,
+                                &path_response,
+                                &mut self.edit_settings().download_path,
+                                Some(&default_path),
+                            );
+                            if ui.button("Browse").clicked() {
+                                if let Some(p) = rfd::FileDialog::new().pick_folder() {
+                                    self.edit_settings().download_path = p.display().to_string();
+                                }
+                            }
+                        });
+                        ui.horizontal(|ui| {
+                            ui.label(self.translator.t("label.pattern"));
+                            let width = (left_w - 72.0).max(120.0);
+                            let pattern_response = ui.add(
+                                egui::TextEdit::singleline(&mut self.edit_settings().pattern)
+                                    .desired_width(width),
+                            );
+                            text_context_menu_with_default(
+                                ui,
+                                &pattern_response,
+                                &mut self.edit_settings().pattern,
+                                Some(&default_pattern),
+                            );
+                            pattern_rect = Some(pattern_response.rect);
+                            pattern_hovered = pattern_response.hovered();
+                            pattern_dragged = pattern_response.dragged();
+                        });
+                    });
+                    ui.add_space(12.0);
+                    Self::speed_ring_ui(ui, self.display_speed_bps, accent);
+                    ui.add_space(10.0);
+                    ui.vertical(|ui| {
+                        ui.add_space(6.0);
+                        ui.label(self.download_status_text());
+                        ui.label(
+                            RichText::new(format_speed(self.display_speed_bps))
+                                .weak()
+                                .size(12.0),
+                        );
+                    });
+                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                        if ui.button(self.translator.t("button.about")).clicked() {
+                            self.show_about = true;
                         }
-                    }
-                } else if ui
-                    .add(egui::Button::new(RichText::new(download_label).strong()).fill(accent))
-                    .clicked()
-                {
-                    match self.view {
-                        CatalogueView::FreeList => self.start_download(),
-                        CatalogueView::Collection => self.start_collection_download(),
-                    }
-                }
-                if ui.button(settings_label).clicked() {
-                    self.show_settings = true;
-                }
-                if ui.button(about_label).clicked() {
-                    self.show_about = true;
-                }
+                        if ui.button(self.translator.t("button.settings")).clicked() {
+                            self.show_settings = true;
+                        }
+                        if self.downloading {
+                            let (label, fill) = if self.paused {
+                                (self.translator.t("button.resume"), accent)
+                            } else {
+                                (self.translator.t("button.pause"), danger)
+                            };
+                            if ui
+                                .add(egui::Button::new(RichText::new(label).strong()).fill(fill))
+                                .clicked()
+                            {
+                                if self.paused {
+                                    self.worker.send(Command::Resume);
+                                    self.paused = false;
+                                    self.push_log(LogLevel::Info, "resumed");
+                                } else {
+                                    self.worker.send(Command::Pause);
+                                    self.paused = true;
+                                    self.push_log(LogLevel::Warn, "paused");
+                                }
+                            }
+                        } else if ui
+                            .add(
+                                egui::Button::new(
+                                    RichText::new(self.translator.t("button.download")).strong(),
+                                )
+                                .fill(accent),
+                            )
+                            .clicked()
+                        {
+                            match self.view {
+                                CatalogueView::FreeList => self.start_download(),
+                                CatalogueView::Collection => self.start_collection_download(),
+                            }
+                        }
+                    });
+                });
             });
-            ui.add_space(4.0);
-        });
+        // Pattern help popup (redesign §5.2): stays open while the field
+        // is hovered/dragged or the pointer is inside the popup itself
+        // (scrolling wheel / scrollbar drag never dismisses it).
+        let pointer_pos = ctx.input(|i| i.pointer.hover_pos());
+        let pointer_in_tip = self
+            .pattern_tip_rect
+            .is_some_and(|r| pointer_pos.is_some_and(|p| r.contains(p)));
+        if pattern_tip_should_show(pattern_hovered, pattern_dragged, pointer_in_tip) {
+            if let Some(rect) = pattern_rect {
+                let tip_y = (rect.top() - 458.0).max(8.0);
+                let resp = egui::Area::new(egui::Id::new("pattern_help_area"))
+                    .order(egui::Order::Foreground)
+                    .fixed_pos(egui::pos2(rect.left(), tip_y))
+                    .show(ctx, |ui| {
+                        egui::Frame::popup(ui.style()).show(ui, |ui| {
+                            pattern_help_ui(ui);
+                        })
+                    });
+                self.pattern_tip_rect = Some(resp.response.rect);
+            }
+        } else {
+            self.pattern_tip_rect = None;
+        }
+    }
+
+    /// Circular download-speed indicator: arc fraction is relative to
+    /// 8 MiB/s (clamped); the numeric value in the centre is the real,
+    /// smoothed speed. Idle shows an explicit zero.
+    fn speed_ring_ui(ui: &mut egui::Ui, bps: f64, accent: Color32) {
+        let size = 56.0;
+        let (rect, _) = ui.allocate_exact_size(egui::vec2(size, size), Sense::hover());
+        let center = rect.center();
+        let r = size / 2.0 - 4.0;
+        let painter = ui.painter();
+        let track = ui.visuals().weak_text_color().gamma_multiply(0.35);
+        painter.circle_stroke(center, r, egui::Stroke::new(5.0_f32, track));
+        let frac = if bps > 0.5 {
+            (bps / (8.0 * 1024.0 * 1024.0)).clamp(0.03, 1.0)
+        } else {
+            0.0
+        };
+        if frac > 0.0 {
+            let steps = 48usize;
+            let mut pts = Vec::with_capacity(steps + 1);
+            for i in 0..=steps {
+                let a = -std::f32::consts::PI / 2.0
+                    + (std::f32::consts::TAU * frac as f32) * (i as f32 / steps as f32);
+                pts.push(center + egui::vec2(a.cos() * r, a.sin() * r));
+            }
+            painter.add(egui::Shape::line(pts, egui::Stroke::new(5.0_f32, accent)));
+        }
+        let (value, unit) = format_speed_parts(bps);
+        painter.text(
+            center + egui::vec2(0.0, -6.0),
+            egui::Align2::CENTER_CENTER,
+            value,
+            egui::FontId::proportional(13.0),
+            ui.visuals().strong_text_color(),
+        );
+        painter.text(
+            center + egui::vec2(0.0, 8.0),
+            egui::Align2::CENTER_CENTER,
+            unit,
+            egui::FontId::proportional(8.5),
+            ui.visuals().weak_text_color(),
+        );
     }
 
     fn main_workspace_ui(&mut self, ctx: &Context, accent: Color32) {
@@ -3524,6 +3783,13 @@ impl FreecampApp {
             if rect.width().max(rect.height()) < 1.0 {
                 return;
             }
+            // Outer window margin (redesign §2.1): at least 25 logical
+            // px at standard widths, tighter on small windows.
+            let pad = outer_pad(rect.width());
+            let rect = Rect::from_min_max(
+                egui::pos2(rect.left() + pad, rect.top() + pad),
+                egui::pos2(rect.right() - pad, rect.bottom() - 8.0),
+            );
             let total_w = rect.width();
             let total_h = rect.height();
             let avail_w = (total_w - 2.0 * SPLITTER).max(1.0);
@@ -3550,7 +3816,7 @@ impl FreecampApp {
             let r1 = splitter_interaction(ui, "main_left_split", s1, true);
             let r2 = splitter_interaction(ui, "main_right_split", s2, true);
             if r1.double_clicked() {
-                self.settings.window.left_ratio = 0.30;
+                self.settings.window.left_ratio = 0.25;
             } else if r1.dragged() {
                 if let Some(p) = ui.input(|i| i.pointer.interact_pos()) {
                     let new = (p.x - rect.left()).clamp(left_min, avail_w - center_min - right_w);
@@ -3608,6 +3874,7 @@ impl FreecampApp {
                 |ui| {
                     ui.set_clip_rect(center_rect.intersect(ui.clip_rect()));
                     ui.set_min_size(center_rect.size());
+                    self.center_top_bar_ui(ui);
                     match self.view {
                         CatalogueView::FreeList => self.release_list_ui(ui, center_rect, accent),
                         CatalogueView::Collection => {
@@ -3640,6 +3907,7 @@ impl FreecampApp {
     }
 
     fn left_panel_ui(&mut self, ui: &mut egui::Ui, rect: Rect) {
+        let rect = rect.shrink(PANEL_PAD);
         let avail_h = rect.height();
         let min_link = 108.0;
         let min_log = 78.0;
@@ -3665,7 +3933,7 @@ impl FreecampApp {
             egui::pos2(rect.left(), rect.top() + link_h),
             egui::vec2(rect.width(), SPLITTER),
         );
-        let input_h = (link_h - BUTTON_ROW_H - 6.0).max(48.0);
+        let input_h = link_h.max(48.0);
 
         // Link editor: fixed height, no wrapping, own scroll state.
         let input_rect =
@@ -3682,7 +3950,7 @@ impl FreecampApp {
                     .max_width(input_rect.width())
                     .max_height(input_rect.height())
                     .auto_shrink([false, false])
-                    .scroll_bar_visibility(ScrollBarVisibility::AlwaysVisible)
+                    .scroll_bar_visibility(ScrollBarVisibility::VisibleWhenNeeded)
                     .drag_to_scroll(false)
                     .show(ui, |ui| {
                         let width = ui.available_width().max(80.0);
@@ -3709,47 +3977,12 @@ impl FreecampApp {
             },
         );
 
-        // Actions directly below the link field, right-aligned.
-        let button_rect = Rect::from_min_size(
-            egui::pos2(rect.left(), input_rect.bottom() + 2.0),
-            egui::vec2(rect.width(), BUTTON_ROW_H),
+        // Full frame around the link editor (redesign §2.2).
+        ui.painter().rect_stroke(
+            input_rect.shrink(0.5),
+            6.0,
+            egui::Stroke::new(1.0_f32, ui.visuals().widgets.noninteractive.bg_stroke.color),
         );
-        let mut fetch = false;
-        let mut collection = false;
-        ui.scope_builder(
-            egui::UiBuilder::new()
-                .id_salt("link_actions")
-                .max_rect(button_rect),
-            |ui| {
-                ui.set_clip_rect(button_rect.intersect(ui.clip_rect()));
-                ui.set_min_size(button_rect.size());
-                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                    fetch = ui
-                        .add_enabled(
-                            !self.downloading,
-                            egui::Button::new(self.translator.t("button.fetch")),
-                        )
-                        .clicked();
-                    collection = ui
-                        .add_enabled(
-                            !self.downloading,
-                            egui::Button::new(self.translator.t("button.collection")),
-                        )
-                        .clicked();
-                });
-            },
-        );
-        if fetch {
-            self.do_fetch();
-        }
-        if collection {
-            if self.identity_input.trim().is_empty() {
-                self.push_log(LogLevel::Warn, "no identity: enter it in Settings");
-            } else {
-                self.push_log(LogLevel::Info, "fetching collection");
-                self.worker.send(Command::FetchCollection);
-            }
-        }
 
         // Log.
         let log_rect = Rect::from_min_max(
@@ -3782,7 +4015,7 @@ impl FreecampApp {
                 egui::ScrollArea::vertical()
                     .id_salt("log_scroll")
                     .auto_shrink([false, false])
-                    .scroll_bar_visibility(ScrollBarVisibility::AlwaysVisible)
+                    .scroll_bar_visibility(ScrollBarVisibility::VisibleWhenNeeded)
                     .drag_to_scroll(false)
                     .stick_to_bottom(autoscroll)
                     .show(ui, |ui| {
@@ -3817,50 +4050,88 @@ impl FreecampApp {
         if clear_log {
             self.log.clear();
         }
+        // Full frame around the log, including its bottom edge.
+        ui.painter().rect_stroke(
+            log_rect.shrink(0.5),
+            6.0,
+            egui::Stroke::new(1.0_f32, ui.visuals().widgets.noninteractive.bg_stroke.color),
+        );
         paint_h_splitter(ui, split_rect, split_resp.hovered() || split_resp.dragged());
     }
 
-    fn view_switch_ui(&mut self, ui: &mut egui::Ui) {
-        ui.horizontal(|ui| {
-            if ui
-                .selectable_label(self.view == CatalogueView::FreeList, "Free List")
-                .clicked()
-            {
-                self.view = CatalogueView::FreeList;
-                self.snapshot_dirty = true;
-            }
-            let coll_label = format!("Collection ({})", self.collection.len());
-            if ui
-                .selectable_label(self.view == CatalogueView::Collection, coll_label)
-                .clicked()
-            {
-                self.view = CatalogueView::Collection;
-                self.snapshot_dirty = true;
-            }
+    /// Centre-pane top bar (redesign §4.2): Fetch Links on the left,
+    /// Queue/Collection tabs on the right. One shared bar for both
+    /// catalogues; per-table filters live above their own tables.
+    fn center_top_bar_ui(&mut self, ui: &mut egui::Ui) {
+        let mut fetch = false;
+        let mut switch: Option<CatalogueView> = None;
+        let mut clear_queue = false;
+        let frame = egui::Frame::none()
+            .fill(ui.visuals().faint_bg_color)
+            .stroke(ui.visuals().widgets.noninteractive.bg_stroke)
+            .rounding(egui::Rounding::same(6.0))
+            .inner_margin(egui::Margin::symmetric(PANEL_PAD, 6.0));
+        frame.show(ui, |ui| {
+            ui.horizontal(|ui| {
+                fetch = ui
+                    .add_enabled(
+                        !self.downloading,
+                        egui::Button::new(self.translator.t("button.fetch_links")),
+                    )
+                    .clicked();
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    let coll_fill = if self.view == CatalogueView::Collection {
+                        ui.visuals().selection.bg_fill.gamma_multiply(0.45)
+                    } else {
+                        Color32::TRANSPARENT
+                    };
+                    if ui
+                        .add(egui::Button::new(self.translator.t("tab.collection")).fill(coll_fill))
+                        .clicked()
+                    {
+                        switch = Some(CatalogueView::Collection);
+                    }
+                    let queue_fill = if self.view == CatalogueView::FreeList {
+                        ui.visuals().selection.bg_fill.gamma_multiply(0.45)
+                    } else {
+                        Color32::TRANSPARENT
+                    };
+                    let queue_label = self
+                        .translator
+                        .t("tab.queue")
+                        .replace("{}", &self.albums.len().to_string());
+                    let qresp = ui.add(egui::Button::new(queue_label).fill(queue_fill));
+                    if qresp.clicked() {
+                        switch = Some(CatalogueView::FreeList);
+                    }
+                    qresp.context_menu(|ui| {
+                        if ui.button("Clear list").clicked() {
+                            clear_queue = true;
+                            ui.close_menu();
+                        }
+                    });
+                });
+            });
         });
-        ui.add_space(4.0);
+        ui.add_space(6.0);
+        if fetch {
+            self.do_fetch();
+        }
+        if clear_queue {
+            self.request_clear_free_list();
+        }
+        if let Some(v) = switch {
+            if self.view != v {
+                self.view = v;
+                self.snapshot_dirty = true;
+            }
+        }
     }
 
     fn collection_list_ui(&mut self, ui: &mut egui::Ui, rect: Rect, _accent: Color32) {
         ui.set_clip_rect(rect.intersect(ui.clip_rect()));
-        self.view_switch_ui(ui);
-        ui.label(
-            RichText::new("Bandcamp Collection — purchased items")
-                .strong()
-                .small()
-                .color(ui.visuals().weak_text_color()),
-        );
-        if self.collection_incomplete {
-            ui.label(
-                RichText::new(
-                    "Incomplete collection — run Fetch collection to finish enumeration.",
-                )
-                .small()
-                .color(ui.visuals().weak_text_color()),
-            );
-        }
-        // Local filter + sort over the full persisted Collection.
         let indices = self.collection_indices();
+        let mut retry = false;
         ui.horizontal(|ui| {
             ui.label("Filter:");
             let filter_resp = ui
@@ -3868,118 +4139,325 @@ impl FreecampApp {
             if filter_resp.changed() {
                 self.snapshot_dirty = true;
             }
-            ui.label("Sort:");
-            let modes = [
-                (CollectionSort::Bandcamp, "Bandcamp order"),
-                (CollectionSort::TitleAsc, "Title A-Z"),
-                (CollectionSort::TitleDesc, "Title Z-A"),
-                (CollectionSort::ArtistAsc, "Artist A-Z"),
-            ];
-            for (mode, label) in modes {
-                if ui
-                    .selectable_label(self.collection_sort == mode, label)
-                    .clicked()
-                {
-                    self.collection_sort = mode;
-                    self.snapshot_dirty = true;
-                }
+            if (self.collection_incomplete || self.collection.is_empty())
+                && !self.identity_input.trim().is_empty()
+            {
+                retry = ui
+                    .add_enabled(
+                        !self.collection_fetch_in_flight && !self.downloading,
+                        egui::Button::new("Retry"),
+                    )
+                    .clicked();
+            }
+            if self.collection_fetch_in_flight {
+                ui.label("Updating collection…");
             }
         });
+        if retry {
+            self.maybe_auto_fetch_collection();
+        }
+        if self.collection_incomplete {
+            ui.label(
+                RichText::new(
+                    "Incomplete collection — enumeration did not finish. Retry to complete it.",
+                )
+                .weak()
+                .size(12.5),
+            );
+        }
         ui.add_space(4.0);
         if self.collection.is_empty() {
             if self.collection_incomplete {
-                ui.label(
-                    "Collection enumeration was interrupted before completion. Use the collection fetch in the left pane to finish it.",
+                framed_empty_state(
+                    ui,
+                    "Collection is incomplete",
+                    "Enumeration was interrupted before completion. Use Retry above to finish it.",
+                );
+            } else if self.identity_input.trim().is_empty() {
+                framed_empty_state(
+                    ui,
+                    "Collection",
+                    "Sign in with Bandcamp in Settings → Configuration; the collection then refreshes automatically.",
                 );
             } else {
-                ui.label(
-                    "No collection items fetched yet. Use the collection fetch in the left pane.",
+                framed_empty_state(
+                    ui,
+                    "Collection",
+                    "No purchased items yet. The collection refreshes automatically after sign-in; use Retry to fetch now.",
                 );
             }
             return;
         }
         if indices.is_empty() {
-            ui.label("No collection items match the filter.");
+            framed_empty_state(ui, "Collection", "No collection items match the filter.");
             return;
         }
-        // Virtualized like the Free List: selection lives on the complete
-        // dataset (self.collection); only the visible window is rendered.
-        // Filtering/sorting/paging are purely local over SQLite data.
-        const ROW_H: f32 = 24.0;
-        let pending_coll = self.pending_scroll_collection.take();
-        let mut coll_area = egui::ScrollArea::vertical()
-            .id_salt("collection_scroll")
-            .auto_shrink([false, false])
-            .scroll_bar_visibility(ScrollBarVisibility::AlwaysVisible)
-            .drag_to_scroll(false);
-        if let Some(y) = pending_coll {
-            coll_area = coll_area.vertical_scroll_offset(y);
-        }
-        let mut cap_coll_y = self.scroll_collection_y;
-        coll_area.show(ui, |ui| {
-            ui.spacing_mut().item_spacing.y = 0.0;
-            let content_top = ui.cursor().min.y;
-            let clip = ui.clip_rect();
-            let offset = (clip.min.y - content_top).max(0.0);
-            cap_coll_y = offset;
-            let total = indices.len();
-            let (start, end) = visible_range_uniform(total, ROW_H, offset, clip.height());
-            let top_h = start as f32 * ROW_H;
-            if top_h > 0.0 {
-                ui.allocate_space(egui::vec2(1.0, top_h));
+        // Same shared table component as Queue (redesign §4.3): same
+        // column widths, header checkbox, header sorting and column
+        // dividers. Metadata the collection never exposed (Year,
+        // Sample Rate, Bit Depth, Download Format) shows an explicit
+        // placeholder; Duration is summed from the persisted tracklist.
+        let pane_w = (ui.available_width() - 16.0).max(120.0);
+        let content_w = pane_w.max(MIN_CONTENT_W);
+        let columns = self.columns_for(content_w);
+        let header_state = {
+            let all = indices.iter().all(|&i| self.collection[i].selected);
+            let any = indices.iter().any(|&i| self.collection[i].selected);
+            if all {
+                TriState::Checked
+            } else if any {
+                TriState::Partial
+            } else {
+                TriState::Unchecked
             }
-            for &idx in &indices[start..end] {
-                let c = &mut self.collection[idx];
-                let mut toggled = false;
-                ui.allocate_ui_with_layout(
-                    egui::vec2(ui.available_width(), ROW_H),
-                    Layout::left_to_right(Align::Center),
-                    |ui| {
-                        ui.spacing_mut().item_spacing.y = 0.0;
-                        if ui.checkbox(&mut c.selected, "").changed() {
-                            toggled = true;
-                        }
-                        ui.label(&c.title);
-                        if let Some(artist) = &c.artist {
-                            ui.label(
-                                RichText::new(artist)
-                                    .small()
-                                    .color(ui.visuals().weak_text_color()),
+        };
+        let header_active = match self.collection_sort {
+            CollectionSort::Bandcamp => None,
+            CollectionSort::TitleAsc => Some((TableCol::Album, true)),
+            CollectionSort::TitleDesc => Some((TableCol::Album, false)),
+            CollectionSort::ArtistAsc => Some((TableCol::Artist, true)),
+            CollectionSort::ArtistDesc => Some((TableCol::Artist, false)),
+            CollectionSort::DurationAsc => Some((TableCol::Duration, true)),
+            CollectionSort::DurationDesc => Some((TableCol::Duration, false)),
+        };
+        let header_sortable: &[TableCol] = &[TableCol::Artist, TableCol::Album, TableCol::Duration];
+        let mut header_toggle_all = false;
+        let mut header_sort_click: Option<TableCol> = None;
+        let pending_coll = self.pending_scroll_collection.take();
+        let mut cap_coll_y = self.scroll_collection_y;
+        let divider = ui.visuals().weak_text_color().gamma_multiply(0.45);
+        let weak = ui.visuals().weak_text_color();
+        let h_area = egui::ScrollArea::horizontal()
+            .id_salt("collection_hscroll")
+            .auto_shrink([false, false])
+            .scroll_bar_visibility(ScrollBarVisibility::VisibleWhenNeeded);
+        h_area.show(ui, |ui| {
+            ui.set_min_width(content_w);
+            let (toggle_all, sort_click) = Self::table_header_ui(
+                ui,
+                columns,
+                &mut self.settings.window,
+                header_state,
+                !self.downloading,
+                header_active,
+                header_sortable,
+            );
+            if toggle_all {
+                header_toggle_all = true;
+            }
+            if let Some(c) = sort_click {
+                header_sort_click = Some(c);
+            }
+            let mut v_area = egui::ScrollArea::vertical()
+                .id_salt("collection_scroll")
+                .auto_shrink([false, false])
+                .scroll_bar_visibility(ScrollBarVisibility::VisibleWhenNeeded)
+                .drag_to_scroll(false);
+            if let Some(y) = pending_coll {
+                v_area = v_area.vertical_scroll_offset(y);
+            }
+            v_area.show(ui, |ui| {
+                ui.spacing_mut().item_spacing.y = 0.0;
+                let content_top = ui.cursor().min.y;
+                let clip = ui.clip_rect();
+                let offset = (clip.min.y - content_top).max(0.0);
+                cap_coll_y = offset;
+                let total = indices.len();
+                let (start, end) =
+                    visible_range_uniform(total, COLLECTION_ROW_H, offset, clip.height());
+                let top_h = start as f32 * COLLECTION_ROW_H;
+                if top_h > 0.0 {
+                    ui.allocate_space(egui::vec2(1.0, top_h));
+                }
+                let mut toggled_any = false;
+                for &idx in &indices[start..end] {
+                    let c = &mut self.collection[idx];
+                    let mut toggled = false;
+                    ui.allocate_ui_with_layout(
+                        egui::vec2(ui.available_width(), COLLECTION_ROW_H),
+                        Layout::left_to_right(Align::Center),
+                        |ui| {
+                            ui.spacing_mut().item_spacing.y = 0.0;
+                            ui.spacing_mut().item_spacing.x = 0.0;
+                            ui.allocate_ui_with_layout(
+                                egui::vec2(CHECK_W, COLLECTION_ROW_H),
+                                Layout::left_to_right(Align::Center),
+                                |ui| {
+                                    ui.add_space(3.0);
+                                    if ui.checkbox(&mut c.selected, "").changed() {
+                                        toggled = true;
+                                    }
+                                },
                             );
-                        }
-                        ui.label(
-                            RichText::new(&c.item_type)
-                                .small()
-                                .color(ui.visuals().weak_text_color()),
-                        );
-                        if !c.tracks.is_empty() {
-                            ui.label(
-                                RichText::new(format!("{} tracks", c.tracks.len()))
-                                    .small()
-                                    .color(ui.visuals().weak_text_color()),
+                            clickable_table_cell_colored(
+                                ui,
+                                columns.year,
+                                COLLECTION_ROW_H,
+                                "—",
+                                false,
+                                false,
+                                weak,
                             );
-                        }
-                    },
-                );
-                if toggled {
+                            data_gap(ui, COLLECTION_ROW_H, divider);
+                            let artist = c.artist.as_deref().unwrap_or("—");
+                            clickable_table_cell(
+                                ui,
+                                columns.artist,
+                                COLLECTION_ROW_H,
+                                artist,
+                                false,
+                                false,
+                            );
+                            data_gap(ui, COLLECTION_ROW_H, divider);
+                            let is_album = c.item_type == "album";
+                            if is_album {
+                                clickable_table_cell(
+                                    ui,
+                                    columns.album,
+                                    COLLECTION_ROW_H,
+                                    &c.title,
+                                    true,
+                                    false,
+                                );
+                            } else {
+                                clickable_table_cell_colored(
+                                    ui,
+                                    columns.album,
+                                    COLLECTION_ROW_H,
+                                    "—",
+                                    false,
+                                    false,
+                                    weak,
+                                );
+                            }
+                            data_gap(ui, COLLECTION_ROW_H, divider);
+                            let title_text = if is_album {
+                                if c.tracks.is_empty() {
+                                    "—".to_string()
+                                } else {
+                                    format!("{} tracks", c.tracks.len())
+                                }
+                            } else {
+                                c.title.clone()
+                            };
+                            clickable_table_cell(
+                                ui,
+                                columns.title,
+                                COLLECTION_ROW_H,
+                                &title_text,
+                                false,
+                                false,
+                            );
+                            data_gap(ui, COLLECTION_ROW_H, divider);
+                            let dur = collection_item_duration(c);
+                            if dur > 0.0 {
+                                clickable_table_cell(
+                                    ui,
+                                    DURATION_W,
+                                    COLLECTION_ROW_H,
+                                    &format_duration(dur),
+                                    false,
+                                    false,
+                                );
+                            } else {
+                                clickable_table_cell_colored(
+                                    ui,
+                                    DURATION_W,
+                                    COLLECTION_ROW_H,
+                                    "—",
+                                    false,
+                                    false,
+                                    weak,
+                                );
+                            }
+                            data_gap(ui, COLLECTION_ROW_H, divider);
+                            clickable_table_cell_colored(
+                                ui,
+                                SAMPLE_RATE_W,
+                                COLLECTION_ROW_H,
+                                "—",
+                                false,
+                                false,
+                                weak,
+                            );
+                            data_gap(ui, COLLECTION_ROW_H, divider);
+                            clickable_table_cell_colored(
+                                ui,
+                                BIT_DEPTH_W,
+                                COLLECTION_ROW_H,
+                                "—",
+                                false,
+                                false,
+                                weak,
+                            );
+                            data_gap(ui, COLLECTION_ROW_H, divider);
+                            clickable_table_cell_colored(
+                                ui,
+                                FORMAT_W,
+                                COLLECTION_ROW_H,
+                                "—",
+                                false,
+                                false,
+                                weak,
+                            );
+                        },
+                    );
+                    if toggled {
+                        toggled_any = true;
+                    }
+                }
+                let bottom_h = (total - end) as f32 * COLLECTION_ROW_H;
+                if bottom_h > 0.0 {
+                    ui.allocate_space(egui::vec2(1.0, bottom_h));
+                }
+                if toggled_any {
                     self.snapshot_dirty = true;
                 }
-            }
-            let bottom_h = (total - end) as f32 * ROW_H;
-            if bottom_h > 0.0 {
-                ui.allocate_space(egui::vec2(1.0, bottom_h));
-            }
+            });
         });
         if (cap_coll_y - self.scroll_collection_y).abs() > 0.5 {
             self.scroll_collection_y = cap_coll_y;
+            self.snapshot_dirty = true;
+        }
+        if header_toggle_all {
+            let target = header_state != TriState::Checked;
+            for &i in &indices {
+                self.collection[i].selected = target;
+            }
+            self.snapshot_dirty = true;
+        }
+        if let Some(col) = header_sort_click {
+            self.collection_sort = match col {
+                TableCol::Artist => {
+                    if self.collection_sort == CollectionSort::ArtistAsc {
+                        CollectionSort::ArtistDesc
+                    } else {
+                        CollectionSort::ArtistAsc
+                    }
+                }
+                TableCol::Album => {
+                    if self.collection_sort == CollectionSort::TitleAsc {
+                        CollectionSort::TitleDesc
+                    } else {
+                        CollectionSort::TitleAsc
+                    }
+                }
+                TableCol::Duration => {
+                    if self.collection_sort == CollectionSort::DurationAsc {
+                        CollectionSort::DurationDesc
+                    } else {
+                        CollectionSort::DurationAsc
+                    }
+                }
+                _ => self.collection_sort,
+            };
             self.snapshot_dirty = true;
         }
     }
 
     fn release_list_ui(&mut self, ui: &mut egui::Ui, rect: Rect, accent: Color32) {
         ui.set_clip_rect(rect.intersect(ui.clip_rect()));
-        self.view_switch_ui(ui);
-        self.control_bar_ui(ui);
+        self.queue_filter_row_ui(ui);
         let pane_w = (ui.available_width() - 16.0).max(120.0);
         let content_w = pane_w.max(MIN_CONTENT_W);
         let columns = self.columns_for(content_w);
@@ -3988,7 +4466,18 @@ impl FreecampApp {
         let pending_free = self.pending_scroll_free.take();
         let mut cap_free_x = self.scroll_free_x;
         let mut cap_free_y = self.scroll_free_y;
+        let header_state = self.queue_select_all_state();
+        let mut header_toggle_all = false;
+        let mut header_sort_click: Option<SortCol> = None;
         {
+            let header_enabled = !self.downloading;
+            let header_active = Some((TableCol::from_sort_col(self.sort_col), self.sort_asc));
+            let header_sortable: &[TableCol] = &[TableCol::Year, TableCol::Artist, TableCol::Album];
+            let queue_empty_message = if self.albums.is_empty() {
+                "Queue is empty. Paste Bandcamp links on the left and choose Fetch Links."
+            } else {
+                "No albums match the filter."
+            };
             let albums = &self.albums;
             let focused = &self.focused_rows;
             let collapsed = &self.collapsed_groups;
@@ -4009,18 +4498,36 @@ impl FreecampApp {
             let mut h_area = egui::ScrollArea::horizontal()
                 .id_salt("release_hscroll")
                 .auto_shrink([false, false])
-                .scroll_bar_visibility(ScrollBarVisibility::AlwaysVisible);
+                .scroll_bar_visibility(ScrollBarVisibility::VisibleWhenNeeded);
             if let Some((px, _)) = pending_free {
                 h_area = h_area.horizontal_scroll_offset(px);
             }
             h_area.show(ui, |ui| {
                 cap_free_x = (ui.clip_rect().min.x - ui.cursor().min.x).max(0.0);
                 ui.set_min_width(content_w);
-                Self::header_ui(ui, columns, &mut self.settings.window);
+                let (toggle_all, sort_click) = Self::table_header_ui(
+                    ui,
+                    columns,
+                    &mut self.settings.window,
+                    header_state,
+                    header_enabled,
+                    header_active,
+                    header_sortable,
+                );
+                if toggle_all {
+                    header_toggle_all = true;
+                }
+                if let Some(c) = sort_click {
+                    header_sort_click = Some(match c {
+                        TableCol::Year => SortCol::Date,
+                        TableCol::Artist => SortCol::Artist,
+                        _ => SortCol::Title,
+                    });
+                }
                 let mut v_area = egui::ScrollArea::vertical()
                     .id_salt("release_list_scroll")
                     .auto_shrink([false, false])
-                    .scroll_bar_visibility(ScrollBarVisibility::AlwaysVisible)
+                    .scroll_bar_visibility(ScrollBarVisibility::VisibleWhenNeeded)
                     .drag_to_scroll(false);
                 if let Some((_, py)) = pending_free {
                     v_area = v_area.vertical_scroll_offset(py);
@@ -4035,6 +4542,9 @@ impl FreecampApp {
                     let top_h = row_prefix[start];
                     if top_h > 0.0 {
                         ui.allocate_space(egui::vec2(1.0, top_h));
+                    }
+                    if row_cache.is_empty() {
+                        framed_empty_state(ui, "Queue", queue_empty_message);
                     }
                     for flat in &row_cache[start..end] {
                         match flat {
@@ -4149,6 +4659,16 @@ impl FreecampApp {
             });
         }
 
+        if header_toggle_all {
+            self.set_all_selected(header_state != TriState::Checked);
+            self.snapshot_dirty = true;
+        }
+        if let Some(clicked) = header_sort_click {
+            let (col, asc) = next_sort(self.sort_col, self.sort_asc, clicked);
+            self.sort_col = col;
+            self.sort_asc = asc;
+            self.snapshot_dirty = true;
+        }
         if (cap_free_x - self.scroll_free_x).abs() > 0.5
             || (cap_free_y - self.scroll_free_y).abs() > 0.5
         {
@@ -4201,86 +4721,24 @@ impl FreecampApp {
         let _ = accent;
     }
 
-    fn control_bar_ui(&mut self, ui: &mut egui::Ui) {
-        let frame = egui::Frame::none()
-            .fill(ui.visuals().faint_bg_color)
-            .stroke(ui.visuals().widgets.noninteractive.bg_stroke)
-            .rounding(egui::Rounding::same(4.0))
-            .inner_margin(egui::Margin::symmetric(8.0, 4.0));
-        frame.show(ui, |ui| {
-            let wide = ui.available_width() >= 470.0;
-            if wide {
-                ui.horizontal(|ui| {
-                    self.select_all_ui(ui);
-                    if ui.button("Clear list").clicked() {
-                        self.request_clear_free_list();
-                    }
-                    ui.add_space(10.0);
-                    self.sort_controls_ui(ui);
-                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                        self.filter_ui(ui);
-                    });
-                });
-            } else {
-                ui.horizontal(|ui| {
-                    self.select_all_ui(ui);
-                    if ui.button("Clear list").clicked() {
-                        self.request_clear_free_list();
-                    }
-                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                        self.filter_ui(ui);
-                    });
-                });
-                ui.horizontal(|ui| self.sort_controls_ui(ui));
-            }
+    /// Filter row above the Queue table (redesign §4.2): only the
+    /// filter and list clearing remain here; selection and sorting
+    /// live in the table header itself.
+    fn queue_filter_row_ui(&mut self, ui: &mut egui::Ui) {
+        let mut clear = false;
+        ui.horizontal(|ui| {
+            ui.label("Filter:");
+            self.filter_ui(ui);
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                if ui.button("Clear list").clicked() {
+                    clear = true;
+                }
+            });
         });
-    }
-
-    fn select_all_ui(&mut self, ui: &mut egui::Ui) {
-        let all = !self.albums.is_empty() && self.albums.iter().all(|a| a.selected);
-        let any = self
-            .albums
-            .iter()
-            .any(|a| a.selected || a.tracks.iter().any(|t| t.selected));
-        let state = if all {
-            TriState::Checked
-        } else if any {
-            TriState::Partial
-        } else {
-            TriState::Unchecked
-        };
-        let response = tri_checkbox(ui, state, !self.downloading);
-        let label = ui.add(egui::Label::new("Select all").sense(Sense::click()));
-        if response.clicked() || label.clicked() {
-            self.set_all_selected(!all);
+        if clear {
+            self.request_clear_free_list();
         }
-    }
-
-    fn sort_controls_ui(&mut self, ui: &mut egui::Ui) {
-        ui.label("Sort By:");
-        for (col, text) in [
-            (SortCol::Date, "Date"),
-            (SortCol::Artist, "Artist"),
-            (SortCol::Title, "Album"),
-        ] {
-            if ui.selectable_label(self.sort_col == col, text).clicked() {
-                self.sort_col = col;
-                self.snapshot_dirty = true;
-            }
-        }
-        let arrow = if self.sort_asc { "↑" } else { "↓" };
-        if ui
-            .add(egui::Button::new(arrow).frame(false))
-            .on_hover_text(if self.sort_asc {
-                "Ascending"
-            } else {
-                "Descending"
-            })
-            .clicked()
-        {
-            self.sort_asc = !self.sort_asc;
-            self.snapshot_dirty = true;
-        }
+        ui.add_space(4.0);
     }
 
     fn filter_ui(&mut self, ui: &mut egui::Ui) {
@@ -4296,31 +4754,67 @@ impl FreecampApp {
         text_context_menu(ui, &response, &mut self.filter);
     }
 
-    fn header_ui(
+    /// Shared catalogue table header (redesign §4.3): tri-state
+    /// select-all checkbox in the first column, clickable sortable
+    /// column titles with a drawn direction triangle, and draggable
+    /// resizers for the Year/Artist/Album columns. Returns
+    /// `(toggle_select_all, clicked_sort_column)`.
+    fn table_header_ui(
         ui: &mut egui::Ui,
         columns: Columns,
         window: &mut freecamp_core::config::WindowState,
-    ) {
-        let h = 22.0;
+        select_state: TriState,
+        select_enabled: bool,
+        active: Option<(TableCol, bool)>,
+        sortable: &[TableCol],
+    ) -> (bool, Option<TableCol>) {
+        let h = 26.0;
+        let mut toggle_all = false;
+        let mut clicked_sort: Option<TableCol> = None;
         let row_rect = Rect::from_min_size(ui.cursor().min, egui::vec2(ui.available_width(), h));
         ui.scope_builder(
             egui::UiBuilder::new()
-                .id_salt("release_header")
+                .id_salt("catalogue_header")
                 .max_rect(row_rect),
             |ui| {
                 ui.set_clip_rect(row_rect.intersect(ui.clip_rect()));
                 ui.set_min_size(row_rect.size());
                 ui.spacing_mut().item_spacing.x = 0.0;
+                let dir_for = |col: TableCol| {
+                    active.and_then(|(c, asc)| if c == col { Some(asc) } else { None })
+                };
                 ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
-                    ui.add_space(2.0);
                     ui.allocate_ui_with_layout(
                         egui::vec2(CHECK_W, h),
                         Layout::left_to_right(Align::Center),
-                        |_ui| {},
+                        |ui| {
+                            ui.add_space(2.0);
+                            if tri_checkbox(ui, select_state, select_enabled).clicked() {
+                                toggle_all = true;
+                            }
+                        },
                     );
-                    table_label_cell(ui, columns.year, h, "Year");
+                    if Self::sortable_header_cell(
+                        ui,
+                        columns.year,
+                        h,
+                        "Year",
+                        dir_for(TableCol::Year),
+                        sortable.contains(&TableCol::Year),
+                    ) {
+                        clicked_sort = Some(TableCol::Year);
+                    }
                     column_resize_handle(ui, "col_date_handle", &mut window.col_date_w, 110.0, h);
-                    table_label_cell(ui, columns.artist, h, "Artist");
+                    if Self::sortable_header_cell(
+                        ui,
+                        columns.artist,
+                        h,
+                        "Artist",
+                        dir_for(TableCol::Artist),
+                        sortable.contains(&TableCol::Artist),
+                    ) {
+                        clicked_sort = Some(TableCol::Artist);
+                    }
                     column_resize_handle(
                         ui,
                         "col_artist_handle",
@@ -4328,16 +4822,100 @@ impl FreecampApp {
                         180.0,
                         h,
                     );
-                    table_label_cell(ui, columns.album, h, "Album");
+                    if Self::sortable_header_cell(
+                        ui,
+                        columns.album,
+                        h,
+                        "Album",
+                        dir_for(TableCol::Album),
+                        sortable.contains(&TableCol::Album),
+                    ) {
+                        clicked_sort = Some(TableCol::Album);
+                    }
                     column_resize_handle(ui, "col_album_handle", &mut window.col_album_w, 320.0, h);
                     table_label_cell(ui, columns.title, h, "Title");
-                    table_label_cell(ui, DURATION_W, h, "Duration");
+                    if Self::sortable_header_cell(
+                        ui,
+                        DURATION_W,
+                        h,
+                        "Duration",
+                        dir_for(TableCol::Duration),
+                        sortable.contains(&TableCol::Duration),
+                    ) {
+                        clicked_sort = Some(TableCol::Duration);
+                    }
                     table_label_cell(ui, SAMPLE_RATE_W, h, "Sample Rate");
                     table_label_cell(ui, BIT_DEPTH_W, h, "Bit Depth");
                     table_label_cell(ui, FORMAT_W, h, "Download Format");
                 });
             },
         );
+        (toggle_all, clicked_sort)
+    }
+
+    /// One sortable header cell: title text plus, for the active
+    /// column, a small filled triangle drawn with egui shapes
+    /// (8 x 4.5 logical px, never a Unicode glyph).
+    fn sortable_header_cell(
+        ui: &mut egui::Ui,
+        width: f32,
+        height: f32,
+        text: &str,
+        dir: Option<bool>,
+        sortable: bool,
+    ) -> bool {
+        let sense = if sortable {
+            Sense::click()
+        } else {
+            Sense::hover()
+        };
+        let (rect, response) = ui.allocate_exact_size(egui::vec2(width, height), sense);
+        let font = egui::FontId::proportional(13.0);
+        let color = ui.visuals().weak_text_color();
+        let text_w = if dir.is_some() {
+            ui.fonts(|f| {
+                f.layout_no_wrap(text.to_owned(), font.clone(), color)
+                    .size()
+                    .x
+            })
+        } else {
+            0.0
+        };
+        let painter = ui.painter();
+        painter.text(
+            egui::pos2(rect.left() + 4.0, rect.center().y),
+            egui::Align2::LEFT_CENTER,
+            text,
+            font,
+            color,
+        );
+        if let Some(asc) = dir {
+            let cx = rect.left() + 4.0 + text_w + 4.0 + SORT_TRI_W / 2.0;
+            let cy = rect.center().y;
+            let left = cx - SORT_TRI_W / 2.0;
+            let right = cx + SORT_TRI_W / 2.0;
+            let top = cy - SORT_TRI_H / 2.0;
+            let bottom = cy + SORT_TRI_H / 2.0;
+            let pts = if asc {
+                vec![
+                    egui::pos2(cx, top),
+                    egui::pos2(right, bottom),
+                    egui::pos2(left, bottom),
+                ]
+            } else {
+                vec![
+                    egui::pos2(left, top),
+                    egui::pos2(right, top),
+                    egui::pos2(cx, bottom),
+                ]
+            };
+            painter.add(egui::Shape::convex_polygon(
+                pts,
+                ui.visuals().strong_text_color(),
+                egui::Stroke::NONE,
+            ));
+        }
+        sortable && response.clicked()
     }
 
     fn columns_for(&self, total: f32) -> Columns {
@@ -4451,9 +5029,16 @@ impl FreecampApp {
     fn right_panel_ui(&mut self, ui: &mut egui::Ui) {
         let rect = ui.max_rect();
         ui.set_clip_rect(rect.intersect(ui.clip_rect()));
-        self.cover_ui(ui);
-        ui.add_space(4.0);
-        self.tag_ui(ui);
+        let frame = egui::Frame::none()
+            .fill(ui.visuals().panel_fill)
+            .stroke(ui.visuals().widgets.noninteractive.bg_stroke)
+            .rounding(egui::Rounding::same(6.0))
+            .inner_margin(egui::Margin::same(PANEL_PAD));
+        frame.show(ui, |ui| {
+            self.cover_ui(ui);
+            ui.add_space(6.0);
+            self.tag_ui(ui);
+        });
     }
 
     fn cover_ui(&mut self, ui: &mut egui::Ui) {
@@ -4527,9 +5112,6 @@ impl FreecampApp {
     fn tag_ui(&mut self, ui: &mut egui::Ui) {
         self.refresh_metadata_values();
         let remaining = ui.available_height();
-        ui.horizontal(|ui| {
-            ui.label(RichText::new("Metadata").strong());
-        });
         let frame = egui::Frame::none()
             .fill(ui.visuals().faint_bg_color)
             .stroke(ui.visuals().widgets.noninteractive.bg_stroke)
@@ -4539,9 +5121,9 @@ impl FreecampApp {
         frame.show(ui, |ui| {
             egui::ScrollArea::vertical()
                 .id_salt("metadata_scroll")
-                .max_height((remaining - 56.0).max(60.0))
+                .max_height((remaining - 12.0).max(60.0))
                 .auto_shrink([false, false])
-                .scroll_bar_visibility(ScrollBarVisibility::AlwaysVisible)
+                .scroll_bar_visibility(ScrollBarVisibility::VisibleWhenNeeded)
                 .drag_to_scroll(false)
                 .show(ui, |ui| {
                     egui::Grid::new("metadata_table")
@@ -4564,7 +5146,7 @@ impl FreecampApp {
                                                     } else {
                                                         name.clone()
                                                     })
-                                                    .small()
+                                                    .size(13.0)
                                                         .strong()
                                                         .color(ui.visuals().weak_text_color()),
                                                 )
@@ -4639,7 +5221,7 @@ impl FreecampApp {
                                     let value = self.metadata[i].value.clone();
                                     let mut job = egui::text::LayoutJob::simple(
                                         value,
-                                        egui::FontId::proportional(13.0),
+                                        egui::FontId::proportional(14.0),
                                         ui.visuals().text_color(),
                                         f32::INFINITY,
                                     );
@@ -4775,14 +5357,25 @@ impl FreecampApp {
         }
         self.settings_decision = None;
         let this = self;
+        let settings_parent = ctx.input(|i| i.viewport().outer_rect);
+        let settings_pos = match settings_parent {
+            Some(r) => r.center() - egui::vec2(380.0, 260.0),
+            None => egui::pos2(100.0, 100.0),
+        };
         ctx.show_viewport_immediate(
             egui::ViewportId::from_hash_of("freecamp_settings"),
             egui::ViewportBuilder::default()
                 .with_title("Settings")
                 .with_inner_size([760.0, 520.0])
                 .with_min_inner_size([640.0, 420.0])
-                .with_resizable(true),
+                .with_resizable(true)
+                .with_taskbar(false)
+                .with_position(settings_pos),
             |child_ctx, _class| {
+                if child_ctx.input(|i| i.key_pressed(Key::Escape)) {
+                    this.show_settings = false;
+                    return;
+                }
                 if child_ctx.input(|i| i.viewport().close_requested()) {
                     this.show_settings = false;
                     return;
@@ -4814,7 +5407,7 @@ impl FreecampApp {
                         egui::ScrollArea::vertical()
                             .id_salt("settings_scroll")
                             .auto_shrink([false, false])
-                            .scroll_bar_visibility(ScrollBarVisibility::AlwaysVisible)
+                            .scroll_bar_visibility(ScrollBarVisibility::VisibleWhenNeeded)
                             .show(ui, |ui| {
                                 ui.add_space(8.0);
                                 match this.settings_tab {
@@ -5390,6 +5983,9 @@ impl FreecampApp {
                                                             this.translator
                                                                 .t("status.identity_saved"),
                                                         );
+                                                        if !value.is_empty() {
+                                                            this.maybe_auto_fetch_collection();
+                                                        }
                                                     }
                                                     Err(e) => this.push_log(
                                                         LogLevel::Error,
@@ -5517,15 +6113,29 @@ impl FreecampApp {
         if !self.show_about {
             return;
         }
+        // Center on the parent window at (re)open time; the builder
+        // position is applied when the child viewport is created.
+        let parent_rect = ctx.input(|i| i.viewport().outer_rect);
+        let center_pos = match parent_rect {
+            Some(r) => r.center() - egui::vec2(200.0, 240.0),
+            None => egui::pos2(100.0, 100.0),
+        };
         let this = self;
         ctx.show_viewport_immediate(
             egui::ViewportId::from_hash_of("freecamp_about"),
             egui::ViewportBuilder::default()
                 .with_title("About")
-                .with_inner_size([360.0, 440.0])
-                .with_min_inner_size([320.0, 360.0])
-                .with_resizable(true),
+                .with_inner_size([400.0, 480.0])
+                .with_min_inner_size([400.0, 480.0])
+                .with_max_inner_size([400.0, 480.0])
+                .with_resizable(false)
+                .with_taskbar(false)
+                .with_position(center_pos),
             |child_ctx, _class| {
+                if child_ctx.input(|i| i.key_pressed(Key::Escape)) {
+                    this.show_about = false;
+                    return;
+                }
                 if child_ctx.input(|i| i.viewport().close_requested()) {
                     this.show_about = false;
                     return;
@@ -5535,23 +6145,27 @@ impl FreecampApp {
                     ui.add_space(12.0);
                     ui.vertical_centered(|ui| {
                         let logo = freecamp_logo_texture(ui.ctx(), &mut this.icons);
-                        ui.add(egui::Image::new(&logo).fit_to_exact_size(egui::vec2(72.0, 96.0)));
+                        let logo_size = logo.size();
+                        let target =
+                            fit_aspect(logo_size[0] as f32, logo_size[1] as f32, 200.0, 150.0);
+                        ui.add(egui::Image::new(&logo).fit_to_exact_size(target));
                         ui.add_space(8.0);
                         ui.heading(format!("Freecamp v{}", freecamp_core::VERSION));
                         ui.add_space(8.0);
                         ui.label(
                             "A fast, compact, cross-platform Bandcamp downloader in pure Rust.",
                         );
-                        ui.add_space(8.0);
-                        ui.label("Concept: Peter Sølvert");
-                        ui.label("Code: Baidu ERNIE-5.5-Flash");
-                        ui.label("Comprehensive GUI overhaul: Particle-1 (Particle AI)");
-                        ui.label("Local TLS MITM interception concept: Gemini");
+                        ui.add_space(10.0);
+                        // Credits mirror README `## Authors` (ABOUT_CREDITS
+                        // is verified against it by a test).
+                        for (role, name) in ABOUT_CREDITS {
+                            ui.label(format!("{role}: {name}"));
+                        }
                         ui.add_space(8.0);
                         ui.label(
                             RichText::new(
                                 "Logo: concept Ideogram; sketch-to-SVG conversion ChatGPT; \
-                             final design and execution Peter Sølvert (Inkscape). CC BY 4.0.",
+                                 final design and execution Peter Sølvert (Inkscape). CC BY 4.0.",
                             )
                             .small()
                             .color(ui.visuals().weak_text_color()),
@@ -6592,6 +7206,24 @@ fn group_header_ui(
     (toggled, remove)
 }
 
+/// Framed empty state for catalogue tables (redesign §4.3): explicit
+/// panel with title + hint, no fake rows or stray scrollbars.
+fn framed_empty_state(ui: &mut egui::Ui, title: &str, hint: &str) {
+    let frame = egui::Frame::none()
+        .fill(ui.visuals().faint_bg_color)
+        .stroke(ui.visuals().widgets.noninteractive.bg_stroke)
+        .rounding(egui::Rounding::same(6.0))
+        .inner_margin(egui::Margin::same(16.0));
+    frame.show(ui, |ui| {
+        ui.vertical_centered(|ui| {
+            ui.add_space(10.0);
+            ui.label(RichText::new(title).strong());
+            ui.label(hint);
+            ui.add_space(10.0);
+        });
+    });
+}
+
 fn table_label_cell(ui: &mut egui::Ui, width: f32, height: f32, text: &str) {
     ui.allocate_ui_with_layout(
         egui::vec2(width, height),
@@ -6600,7 +7232,7 @@ fn table_label_cell(ui: &mut egui::Ui, width: f32, height: f32, text: &str) {
             ui.add_space(4.0);
             ui.label(
                 RichText::new(text)
-                    .small()
+                    .size(13.0)
                     .strong()
                     .color(ui.visuals().weak_text_color()),
             );
@@ -6791,28 +7423,42 @@ fn paint_v_splitter(ui: &egui::Ui, rect: Rect, active: bool) {
     let y0 = rect.top() + 4.0;
     let y1 = rect.bottom() - 4.0;
     let mid = rect.center().x;
-    let base = ui.visuals().weak_text_color().gamma_multiply(0.45);
+    let base = ui.visuals().weak_text_color().gamma_multiply(0.6);
     let color = if active {
         ui.visuals().selection.bg_fill
     } else {
         base
     };
+    if active {
+        ui.painter().rect_filled(
+            rect,
+            2.0,
+            ui.visuals().selection.bg_fill.gamma_multiply(0.22),
+        );
+    }
     ui.painter()
-        .vline(mid, y0..=y1, egui::Stroke::new(1.0_f32, color));
+        .vline(mid, y0..=y1, egui::Stroke::new(1.5_f32, color));
 }
 
 fn paint_h_splitter(ui: &egui::Ui, rect: Rect, active: bool) {
     let x0 = rect.left() + 4.0;
     let x1 = rect.right() - 4.0;
     let mid = rect.center().y;
-    let base = ui.visuals().weak_text_color().gamma_multiply(0.45);
+    let base = ui.visuals().weak_text_color().gamma_multiply(0.6);
     let color = if active {
         ui.visuals().selection.bg_fill
     } else {
         base
     };
+    if active {
+        ui.painter().rect_filled(
+            rect,
+            2.0,
+            ui.visuals().selection.bg_fill.gamma_multiply(0.22),
+        );
+    }
     ui.painter()
-        .hline(x0..=x1, mid, egui::Stroke::new(1.0_f32, color));
+        .hline(x0..=x1, mid, egui::Stroke::new(1.5_f32, color));
 }
 
 fn log_color(level: LogLevel, visuals: &egui::Visuals) -> Color32 {
@@ -6820,6 +7466,71 @@ fn log_color(level: LogLevel, visuals: &egui::Visuals) -> Color32 {
         LogLevel::Info => visuals.text_color(),
         LogLevel::Warn => Color32::from_rgb(210, 160, 40),
         LogLevel::Error => Color32::from_rgb(220, 80, 80),
+    }
+}
+
+/// Exponential smoothing for the displayed download speed. Snaps to
+/// exactly zero instead of decaying asymptotically forever.
+fn smooth_speed_bps(current: f64, raw: f64) -> f64 {
+    let raw = raw.max(0.0);
+    let v = current + (raw - current) * 0.18;
+    if v < 0.5 {
+        0.0
+    } else {
+        v
+    }
+}
+
+/// `(value, unit)` for a speed in bytes/sec, e.g. `("1.2", "MiB/s")`.
+fn format_speed_parts(bps: f64) -> (String, String) {
+    if bps >= 1024.0 * 1024.0 {
+        (format!("{:.1}", bps / 1048576.0), "MiB/s".to_string())
+    } else if bps >= 1024.0 * 100.0 {
+        (format!("{:.0}", bps / 1024.0), "KiB/s".to_string())
+    } else if bps >= 1024.0 {
+        (format!("{:.1}", bps / 1024.0), "KiB/s".to_string())
+    } else if bps > 0.5 {
+        (format!("{bps:.0}"), "B/s".to_string())
+    } else {
+        ("0".to_string(), "B/s".to_string())
+    }
+}
+
+fn format_speed(bps: f64) -> String {
+    let (v, u) = format_speed_parts(bps);
+    format!("{v} {u}")
+}
+
+/// Normal (non-maximized) window bounds may only be overwritten when
+/// the viewport explicitly reports non-maximized state.
+fn should_update_normal_bounds(maximized: Option<bool>) -> bool {
+    maximized == Some(false)
+}
+
+/// Outer window margin: at least 25 logical px at standard widths,
+/// tighter on small windows so the panes keep their minimum sizes.
+fn outer_pad(total_w: f32) -> f32 {
+    if total_w >= 1150.0 {
+        25.0
+    } else {
+        12.0
+    }
+}
+
+/// Pattern-help visibility across hover / drag / inside-popup states.
+/// Scrolling or dragging never dismisses the popup by itself.
+fn pattern_tip_should_show(field_hovered: bool, field_dragged: bool, pointer_in_tip: bool) -> bool {
+    field_hovered || field_dragged || pointer_in_tip
+}
+
+/// Header-click sort transition (foobar2000 style): clicking the
+/// active column flips direction; a new column starts ascending,
+/// except Year which starts descending (newest first).
+fn next_sort(current: SortCol, asc: bool, clicked: SortCol) -> (SortCol, bool) {
+    if clicked == current {
+        (clicked, !asc)
+    } else {
+        (clicked, clicked != SortCol::Date)
     }
 }
 
@@ -7135,7 +7846,7 @@ fn pattern_help_ui(ui: &mut egui::Ui) {
         .id_salt("pattern_help_scroll")
         .max_height(430.0)
         .auto_shrink([false, false])
-        .scroll_bar_visibility(ScrollBarVisibility::AlwaysVisible)
+        .scroll_bar_visibility(ScrollBarVisibility::VisibleWhenNeeded)
         .show(ui, |ui| {
             ui.heading("Pattern reference");
             ui.label(
@@ -7199,7 +7910,7 @@ fn pattern_help_ui(ui: &mut egui::Ui) {
                 });
             ui.add_space(6.0);
             ui.heading("Usage examples");
-            ui.label(RichText::new("%artist%/%album%/%tracknumber% - %title%").monospace());
+            ui.label(RichText::new(freecamp_core::config::Settings::default().pattern).monospace());
             ui.label(RichText::new("$num(%tracknumber%,2) - $caps(%title%)").monospace());
             ui.label(RichText::new("%album artist%/%date-YYYY%/%album%").monospace());
             ui.add_space(6.0);
@@ -10480,5 +11191,136 @@ mod tests {
         app.auth_state = worker::AuthState::WaitingEmailConfirmation;
         assert!(app.try_confirm_login_link());
         assert_eq!(app.auth_state, worker::AuthState::VerifyingSession);
+    }
+
+    // ---- GUI redesign tranche 1 (design tokens, top bar, windows) ----
+
+    #[test]
+    fn outer_pad_is_at_least_25_at_standard_width() {
+        assert_eq!(outer_pad(1280.0), 25.0);
+        assert_eq!(outer_pad(1150.0), 25.0);
+        assert_eq!(outer_pad(1050.0), 12.0);
+    }
+
+    #[test]
+    fn speed_smoothing_tracks_and_snaps_to_zero() {
+        assert_eq!(smooth_speed_bps(0.0, 1000.0), 180.0);
+        let mut v = 1000.0f64;
+        for _ in 0..500 {
+            v = smooth_speed_bps(v, 0.0);
+        }
+        assert_eq!(v, 0.0, "idle decay snaps to exact zero");
+    }
+
+    #[test]
+    fn speed_formatting_units() {
+        assert_eq!(format_speed(0.0), "0 B/s");
+        assert_eq!(format_speed(512.0), "512 B/s");
+        assert_eq!(format_speed(2048.0), "2.0 KiB/s");
+        assert_eq!(format_speed(200.0 * 1024.0), "200 KiB/s");
+        assert_eq!(format_speed(1.5 * 1024.0 * 1024.0), "1.5 MiB/s");
+    }
+
+    #[test]
+    fn header_sort_transitions_are_predictable() {
+        // New column: ascending, except Year which is newest-first.
+        assert_eq!(
+            next_sort(SortCol::Date, false, SortCol::Artist),
+            (SortCol::Artist, true)
+        );
+        assert_eq!(
+            next_sort(SortCol::Artist, true, SortCol::Date),
+            (SortCol::Date, false)
+        );
+        // Same column flips.
+        assert_eq!(
+            next_sort(SortCol::Artist, true, SortCol::Artist),
+            (SortCol::Artist, false)
+        );
+    }
+
+    #[test]
+    fn normal_bounds_only_update_when_explicitly_not_maximized() {
+        assert!(should_update_normal_bounds(Some(false)));
+        assert!(!should_update_normal_bounds(Some(true)));
+        assert!(!should_update_normal_bounds(None));
+    }
+
+    #[test]
+    fn pattern_tip_survives_hover_drag_and_inside_pointer() {
+        assert!(pattern_tip_should_show(true, false, false));
+        assert!(pattern_tip_should_show(false, true, false));
+        assert!(pattern_tip_should_show(false, false, true));
+        assert!(!pattern_tip_should_show(false, false, false));
+    }
+
+    #[test]
+    fn collection_duration_sort_uses_tracklist_sums() {
+        let mut a = collection_row("acct", 1, "Long");
+        a.tracks = vec![
+            CollectionTrackRow {
+                track_id: 1,
+                number: 1,
+                title: "one".into(),
+                artist: String::new(),
+                duration_secs: 200.0,
+                formats: vec![],
+            },
+            CollectionTrackRow {
+                track_id: 2,
+                number: 2,
+                title: "two".into(),
+                artist: String::new(),
+                duration_secs: 100.0,
+                formats: vec![],
+            },
+        ];
+        let mut b = collection_row("acct", 2, "Short");
+        b.tracks = vec![CollectionTrackRow {
+            track_id: 3,
+            number: 1,
+            title: "one".into(),
+            artist: String::new(),
+            duration_secs: 60.0,
+            formats: vec![],
+        }];
+        let c = collection_row("acct", 3, "Unknown");
+        let rows = vec![a, b, c];
+        assert_eq!(
+            collection_view_indices(&rows, "", CollectionSort::DurationAsc),
+            vec![2, 1, 0]
+        );
+        assert_eq!(
+            collection_view_indices(&rows, "", CollectionSort::DurationDesc),
+            vec![0, 1, 2]
+        );
+    }
+
+    #[test]
+    fn about_credits_match_readme_authors() {
+        let readme_path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../README.md");
+        let readme = std::fs::read_to_string(&readme_path)
+            .unwrap_or_else(|e| panic!("read {}: {e}", readme_path.display()));
+        for (role, name) in ABOUT_CREDITS {
+            assert!(
+                readme.contains(&format!("**{role}** — {name}")),
+                "README Authors must contain About credit: {role} — {name}"
+            );
+        }
+    }
+
+    #[test]
+    fn auto_collection_fetch_is_guarded() {
+        let mut app = test_app();
+        assert!(!app.maybe_auto_fetch_collection(), "no identity, no fetch");
+        app.identity_input = "saved".into();
+        app.collection_fetch_in_flight = true;
+        assert!(!app.maybe_auto_fetch_collection(), "no parallel fetch");
+        app.collection_fetch_in_flight = false;
+        app.downloading = true;
+        assert!(
+            !app.maybe_auto_fetch_collection(),
+            "no fetch while downloading"
+        );
     }
 }

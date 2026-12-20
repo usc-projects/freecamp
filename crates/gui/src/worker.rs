@@ -196,6 +196,10 @@ pub enum Event {
     /// The GUI reloads its rows from the ledger (signed download
     /// URLs are never carried by collection rows).
     CollectionFetchDone { account: String, known_total: i64 },
+    /// A collection fetch attempt ended (success or failure). Always
+    /// sent after `CollectionFetchDone` when applicable, so the GUI
+    /// can clear its in-flight guard on error paths too.
+    CollectionFetchFinished,
     /// Fetch finished.
     FetchDone,
     /// Graceful shutdown completed; worker terminates after this.
@@ -355,6 +359,7 @@ async fn run_worker(
     let pending_login: Arc<Mutex<Option<Arc<freecamp_core::auth::LoginSession>>>> =
         Arc::new(Mutex::new(None));
     let login_inflight = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let collection_inflight = Arc::new(std::sync::atomic::AtomicBool::new(false));
     let mut tasks: tokio::task::JoinSet<()> = tokio::task::JoinSet::new();
     while let Some(cmd) = cmd_rx.recv().await {
         // Reap finished tasks so the set does not grow without bound.
@@ -454,12 +459,23 @@ async fn run_worker(
                     });
                 }
                 Command::FetchCollection => {
-                    let st = Arc::clone(&settings);
-                    let ev = ev_tx.clone();
-                    tasks.spawn(async move {
-                        let snapshot = st.lock().map(|s| s.clone()).unwrap_or_default();
-                        handle_fetch_collection(&snapshot, &ev).await;
-                    });
+                    use std::sync::atomic::Ordering;
+                    if collection_inflight.swap(true, Ordering::SeqCst) {
+                        let _ = ev_tx.send(Event::Log {
+                            level: LogLevel::Warn,
+                            message: "collection fetch already in progress".into(),
+                        });
+                    } else {
+                        let st = Arc::clone(&settings);
+                        let ev = ev_tx.clone();
+                        let inflight = Arc::clone(&collection_inflight);
+                        tasks.spawn(async move {
+                            let snapshot = st.lock().map(|s| s.clone()).unwrap_or_default();
+                            handle_fetch_collection(&snapshot, &ev).await;
+                            inflight.store(false, Ordering::SeqCst);
+                            let _ = ev.send(Event::CollectionFetchFinished);
+                        });
+                    }
                 }
                 Command::Download {
                     items,

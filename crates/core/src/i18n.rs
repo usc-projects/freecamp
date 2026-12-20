@@ -66,6 +66,11 @@ pub fn builtin_english() -> Catalog {
     let mut c = Catalog::new("en");
     c.set("app.title", "Freecamp");
     c.set("button.fetch", "Fetch releases");
+    c.set("button.fetch_links", "Fetch Links");
+    c.set("button.pause", "Pause");
+    c.set("button.resume", "Resume");
+    c.set("tab.queue", "Queue ({})");
+    c.set("tab.collection", "Collection");
     c.set("button.collection", "Collection");
     c.set("button.download", "Download");
     c.set("button.stop", "Stop");

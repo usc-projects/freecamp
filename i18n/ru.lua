@@ -4,6 +4,11 @@ local M = {}
 
 M["app.title"] = "Freecamp"
 M["button.fetch"] = "Загрузить релизы"
+M["button.fetch_links"] = "Загрузить ссылки"
+M["button.pause"] = "Пауза"
+M["button.resume"] = "Продолжить"
+M["tab.queue"] = "Очередь ({})"
+M["tab.collection"] = "Коллекция"
 M["button.collection"] = "Коллекция"
 M["button.download"] = "Скачать"
 M["button.stop"] = "Стоп"

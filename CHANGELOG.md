@@ -1,5 +1,22 @@
 # Changelog
 
+## [0.3.1.46]
+
+### Changed
+
+- Redesigned main window layout: consistent outer spacing and panel
+  frames, **Fetch Links** and **Queue / Collection** tabs in the centre
+  top bar, sortable table headers with a select-all checkbox, and a
+  compact bottom panel with a circular download-speed indicator.
+- The collection now refreshes automatically after you save Bandcamp
+  sign-in data in Settings (no manual fetch step), with a Retry action
+  when an enumeration is incomplete.
+- About is now a fixed-size, centred dialog showing the logo without
+  distortion, and Settings opens centred as an owned window.
+- The default download pattern separator follows your operating system
+  (`\` on Windows, `/` elsewhere); both separators are accepted when
+  reading patterns.
+
 ## [0.3.0.45]
 
 ### Added

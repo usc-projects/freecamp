@@ -1368,7 +1368,7 @@ dependencies = [
 
 [[package]]
 name = "freecamp-cli"
-version = "0.3.0"
+version = "0.3.1"
 dependencies = [
  "clap",
  "freecamp-core",
@@ -1382,7 +1382,7 @@ dependencies = [
 
 [[package]]
 name = "freecamp-core"
-version = "0.3.0"
+version = "0.3.1"
 dependencies = [
  "aes-gcm",
  "async-trait",
@@ -1419,7 +1419,7 @@ dependencies = [
 
 [[package]]
 name = "freecamp-gui"
-version = "0.3.0"
+version = "0.3.1"
 dependencies = [
  "arboard",
  "eframe",
