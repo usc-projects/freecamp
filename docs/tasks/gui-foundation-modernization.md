@@ -15,60 +15,163 @@ egui, а затем выстроить интерфейс на штатных и
 контрольной реализацией. Работать только в новой ветке
 `feat/gui-foundation-modernization`.
 
-## 2. Актуальный toolchain и зависимости
+## 2. Переход на самые свежие стабильные версии toolchain и зависимостей
 
-Состояние проверено 2026-12-21:
+### Правило актуальности
 
-- последний стабильный Rust: `1.100.1`;
-- минимальный Rust для выбранной линейки egui 0.38: `1.95.0`;
-- `egui`: `0.38.1`;
-- `eframe`: `0.38.1`;
-- `egui_extras`: `0.38.1`;
-- `egui_kittest`: `0.38.1`;
-- `egui_dock`: `0.23.0`, совместим с egui 0.38.
+Цель — не просто обновить egui, а привести **весь workspace** к последним
+стабильным версиям Rust, прямых зависимостей и их транзитивного графа,
+доступным на момент начала реализации.
 
-Источники версий:
+Версии ниже — проверенный baseline на 2026-12-21. Перед фактическим upgrade
+агент обязан перепроверить crates.io и Rust release channel: если к тому
+моменту появился более новый stable, использовать его после проверки
+совместимости. Не закрепляться за цифрами из этого документа, если они уже
+устарели. Не использовать beta/nightly как замену последнему stable.
+
+Baseline на дату подготовки задания:
+
+- Rust stable: `1.100.1` (минимум для egui 0.38 — Rust `1.95.0`);
+- `egui`, `eframe`, `egui_extras`, `egui_kittest`: `0.38.1`;
+- `egui_dock`: `0.23.0`;
+- отдельный кандидат для docking evaluation — `egui_dockspace` `0.9.0`;
+- `reqwest` уже имеет stable `0.13.5`, поэтому constraint workspace
+  `0.12` подлежит отдельной миграции и проверке;
+- прочие зависимости не перечисляются здесь как застывший список версий:
+  их реальные latest stable releases нужно снять непосредственно перед
+  обновлением.
+
+Источники baseline:
 - https://blog.rust-lang.org/releases/latest/
-- https://crates.io/crates/egui/0.38.1
-- https://crates.io/crates/eframe/0.38.1
-- https://crates.io/crates/egui_extras/0.38.1
-- https://crates.io/crates/egui_kittest/0.38.1
-- https://crates.io/crates/egui_dock/0.23.0
+- https://crates.io/crates/egui
+- https://crates.io/crates/eframe
+- https://crates.io/crates/egui_extras
+- https://crates.io/crates/egui_kittest
+- https://crates.io/crates/egui_dock
+- https://crates.io/crates/egui_dockspace
+- https://crates.io/crates/reqwest
 
-### Обязательные действия
+### Полный аудит прямых зависимостей
 
-1. Поднять workspace `rust-version` с `1.82` до `1.95` или более высокой
-   обоснованной минимальной версии. Не заявлять MSRV ниже требований любого
-   production-зависимого crate.
-2. Обновить семейство `egui` / `eframe` согласованно до `0.38.1`.
-   Добавить `egui_extras 0.38.1` для прототипа `TableBuilder`.
-3. Добавить `egui_kittest 0.38.1` как dev-dependency для UI interaction и
-   screenshot/regression tests, если crate и выбранные feature flags подходят
-   текущей архитектуре.
-4. Проверить feature flags `eframe` 0.38.1 и сохранить выбранный renderer
-   (сейчас glow) и необходимые default fonts. Не включать тяжёлые renderer
-   features без отдельного решения.
-5. Обновить `Cargo.lock` командой Cargo, а не ручным редактированием.
-   Сборки и CI используют `--locked`, поэтому lockfile должен соответствовать
-   manifests в том же коммите.
-6. Обновить инструкции разработки, CI toolchain и локальные команды так,
-   чтобы версия Rust была известна и воспроизводима. CI может использовать
-   актуальный stable, но минимально поддерживаемая версия должна быть
-   зафиксирована в `rust-version`.
-7. Выполнить инвентаризацию остальных прямых зависимостей workspace.
-   Проверить устаревшие major/minor constraints и обновить их до актуальных
-   стабильных версий, когда это оправдано и совместимость подтверждена.
-   Не делать бездумный массовый upgrade: breaking changes группировать и
-   проверять отдельно, не смешивать их с GUI-рефакторингом.
+Проверить все зависимости во всех manifests workspace, а не только GUI:
 
-### Обновление API
+- `crates/core/Cargo.toml`;
+- `crates/gui/Cargo.toml`;
+- `crates/cli/Cargo.toml`;
+- root `Cargo.toml`;
+- build-dependencies, dev-dependencies, target-specific dependencies,
+  optional dependencies и feature flags.
 
-Переход с egui 0.29 на 0.38 — отдельная миграция, не простая смена цифр.
-Изучить changelog каждого промежуточного релиза и устранять breaking changes
-последовательно. Не маскировать несовместимости хаками и не сохранять
-устаревшие самодельные реализации только ради минимального diff.
+Для каждой прямой зависимости составить таблицу:
 
-Официальные changelog:
+| Поле | Что зафиксировать |
+|---|---|
+| Crate | Имя и назначение в проекте |
+| Current | Текущий manifest constraint и lockfile version |
+| Latest stable | Последняя стабильная версия на дату проверки |
+| MSRV | Минимальная версия Rust |
+| Compatibility | API/feature/target breaking changes |
+| Decision | Upgrade / temporary exception |
+| Evidence | Changelog, docs, release notes, security advisory |
+
+Обновить до последней стабильной версии **каждую прямую зависимость**, если
+нет конкретного воспроизводимого блокера. В том числе отдельно проверить
+следующие текущие workspace dependencies:
+
+- async/runtime/network: `tokio`, `reqwest`, `futures`, `async-trait`;
+- serialization/config: `serde`, `serde_json`, `toml`;
+- parsing/media: `html-escape`, `lofty`, `image`;
+- CLI/UI: `clap`, `eframe`, `egui`, `egui_extras`, `egui_kittest`,
+  `egui_dock` и/или `egui_dockspace`, `lucide-static-svg`, `usvg`,
+  `resvg`, `ico`, `arboard`, `rfd`;
+- localization: `mlua`;
+- utilities/crypto/storage/observability: `thiserror`, `tracing`,
+  `tracing-subscriber`, `url`, `parking_lot`, `directories`, `rand`,
+  `sha2`, `aes-gcm`, `zip`, `rusqlite`, `rustls`, `rcgen`, `ring`,
+  `time`, `base64`, `sysinfo`, `fs2`;
+- all existing build and test dependencies, including `winresource` and
+  `tempfile`.
+
+Список нужен для аудита, а не как ограничение: обнаруженные в manifests
+дополнительные зависимости также проверяются. Проверить все устаревшие
+major-version constraints, даже если Cargo при текущем constraint уже
+разрешает новый minor/patch.
+
+### Политика обновления
+
+1. Использовать последний stable Rust, доступный на момент начала реализации.
+   Создать `rust-toolchain.toml` с зафиксированным точным stable release и
+   нужными components/targets. Не использовать плавающий `stable` локально
+   без фиксации фактической версии.
+2. Поднять workspace `rust-version` до максимального MSRV, требуемого
+   выбранными latest stable dependencies. Не занижать MSRV ради декларации.
+3. `egui`, `eframe`, `egui_extras` и связанные официальные crates должны
+   использовать согласованную актуальную линейку. Не смешивать несовместимые
+   версии одного семейства.
+4. Проверить renderer features для `eframe`; сохранить native Windows/Linux/
+   macOS и текущий glow-путь, если он всё ещё поддерживается и подходит.
+   Не включать второй renderer и необязательные тяжёлые features без причины.
+5. Для зависимостей с новым major version выполнить отдельную миграцию API,
+   если latest stable release исправлен, поддерживается и подходит проекту.
+   Не оставлять старый major только потому, что upgrade требует работы.
+6. Если latest stable dependency несовместима с текущими target platforms,
+   MSRV или обязательным поведением, это оформить как временное исключение:
+   причина, issue/changelog, тест или доказательство, версия для повторной
+   оценки. Формулировка «так было раньше» не является основанием.
+7. Использовать поддерживаемые диапазоны версий в manifests; не добавлять
+   wildcard `*` и не фиксировать точную patch-версию библиотеки без
+   документированной необходимости. Повторяемость конкретной сборки
+   обеспечивает committed `Cargo.lock`.
+8. Обновить все direct dependencies, затем разрешённый граф транзитивных
+   зависимостей. Проверить, что lockfile не содержит старых версий из-за
+   сохранённых constraints.
+9. Не применять один огромный набор механических API-правок вслепую.
+   Разбить миграцию на логические группы, но итоговая цель — полный актуальный
+   граф, а не бессрочное сохранение старых crates.
+10. Проверять лицензии, известные security advisories, поддерживаемые
+    платформы, maintenance status, yanked releases и несовместимые feature
+    combinations. При наличии подходящих инструментов использовать
+    `cargo audit` и/или `cargo deny`.
+11. Не обновлять зависимости на beta, nightly, prerelease или yanked release,
+    даже если они имеют более высокий номер версии.
+12. Зафиксировать актуальные версии и аудит в документе с датой проверки.
+    Список должен отражать фактически выбранные версии, а не просто latest
+    release notes.
+
+### Cargo.lock и CI
+
+- Пересоздать и проверить `Cargo.lock` средствами Cargo; ручное редактирование
+  lockfile запрещено.
+- Все команды CI используют committed lockfile и `--locked`.
+- CI устанавливает версию из `rust-toolchain.toml` или явно проверяет
+  совпадение версии; не должно быть расхождения локального и CI toolchain.
+- Проверить все пять release targets: Linux x64, Windows x64, Windows ARM64,
+  macOS x64 и macOS ARM64.
+- Сохранить Linux glibc 2.35 baseline, если новая связка его поддерживает.
+- Проверить target-specific сборочные зависимости и native system libraries.
+- Обновить CONTRIBUTING, README и любые инструкции со старыми MSRV/версиями.
+
+### Порядок API-миграции
+
+Обновление зависимостей — отдельная compile-and-test миграция до нового
+дизайна. Выполнить её этапами:
+
+1. Зафиксировать baseline: тесты, сборки, существующие команды и поведение.
+2. Обновить toolchain, manifests и lockfile.
+3. Обновить GUI family и устранить breaking changes egui/eframe.
+4. Обновить network/runtime crates, включая reqwest 0.12 → latest stable
+   0.13.x или последующую стабильную линейку, если она доступна.
+5. Обновить serialization/config, media, crypto, storage и remaining crates.
+6. Запустить fmt, clippy, полный test suite и пять release targets после
+   каждой значимой группы.
+7. Только после чистой миграции начинать компонентный редизайн.
+
+Изучить changelog всех затронутых major/minor releases, начиная с версии,
+которая используется сейчас. Не маскировать несовместимости хаками, не
+удалять функциональность ради простоты upgrade и не подменять regression
+tests проверкой компиляции.
+
+Официальные changelog egui:
 - https://github.com/emilk/egui/blob/main/crates/egui/CHANGELOG.md
 - https://github.com/emilk/egui/blob/main/crates/eframe/CHANGELOG.md
 - https://github.com/emilk/egui/blob/main/crates/egui_extras/CHANGELOG.md
@@ -245,11 +348,12 @@ egui, а затем выстроить интерфейс на штатных и
 
 ## 8. Порядок реализации
 
-1. Инвентаризация зависимостей и API breaking changes, подтверждение выбранных
-   версий и MSRV.
-2. Обновление Rust/MSRV, egui/eframe, egui_extras, lockfile; отдельная
-   компиляционная миграция без редизайна.
-3. Восстановить fmt/clippy/test и сборку всех пяти release targets.
+1. Полный аудит всех прямых и транзитивных зависимостей; сверка latest stable,
+   MSRV, feature flags, target compatibility, лицензий и advisories.
+2. Обновление toolchain и всего dependency graph до актуальных stable releases;
+   зафиксировать версии, MSRV и Cargo.lock.
+3. Выполнить compile/API migration по группам зависимостей, без редизайна.
+4. Восстановить fmt/clippy/test и сборку всех пяти release targets.
 4. Прототип стандартной модальности и проверить её на Windows.
 5. Прототип splitter/docking, выбрать минимально сложную подходящую систему.
 6. Прототип TableBuilder на существующей модели, сравнение с текущей таблицей.
@@ -265,10 +369,16 @@ egui, а затем выстроить интерфейс на штатных и
 
 ## 9. Definition of Done
 
-- Rust toolchain и MSRV соответствуют актуальному GUI-стеку.
-- `egui` / `eframe` согласованно обновлены до выбранной версии 0.38.x;
-  `Cargo.lock` корректен и committed.
-- Прямые зависимости проверены; нет необоснованно старых ограничений.
+- Rust toolchain — последний stable на момент выполнения, точная версия
+  зафиксирована в `rust-toolchain.toml`; MSRV соответствует всему workspace.
+- Все прямые зависимости и resolved dependency graph проверены на latest
+  stable releases; нет необоснованно старых major/minor constraints.
+- GUI crates обновлены согласованно до самой свежей совместимой стабильной
+  линейки egui/eframe; все manifests и `Cargo.lock` согласованы и committed.
+- Есть датированный dependency audit с current/latest/MSRV/решением для каждой
+  прямой зависимости и объяснением каждого временного исключения.
+- Нет известных нерассмотренных security advisories, yanked crates или
+  необъяснённых platform/MSRV incompatibilities.
 - Нет самодельной имитации модальности, если есть штатный компонент.
 - Диалоги не теряются, не меняют размеры/позиции самопроизвольно и ведут себя
   предсказуемо при сворачивании, восстановлении и Alt+Tab.
