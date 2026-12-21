@@ -1,5 +1,9 @@
 # GUI foundation modernization
 
+> **Статус:** аудит зависимостей выполнен 2026-12-21, см.
+> [gui-foundation-modernization-audit.md](gui-foundation-modernization-audit.md).
+> Следующий шаг — этап 2 (toolchain и manifests).
+
 ## 1. Цель
 
 Продолжить работу над GUI Freecamp от состояния `cbb10fc`, не переписывая

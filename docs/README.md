@@ -40,6 +40,9 @@
   переход на последние стабильные версии Rust и всего workspace, штатные
   модальные окна, готовые компоненты, проверка TableBuilder и сохранение
   функций Queue/Collection.
+- [Аудит зависимостей модернизации GUI](tasks/gui-foundation-modernization-audit.md) —
+  датированный снимок current/latest/MSRV по всем прямым зависимостям,
+  OSV advisories и решения по группам миграции.
 
 ### Обслуживание
 
