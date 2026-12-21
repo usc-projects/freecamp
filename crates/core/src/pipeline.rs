@@ -1683,7 +1683,8 @@ impl Pipeline {
                 if dl.is_ok() {
                     if let Ok(bytes) = tokio::fs::read(&tmp).await {
                         let _ = tokio::fs::remove_file(&tmp).await;
-                        let mime = lofty::MimeType::from_str(ImageFormat::detect(&bytes).mime());
+                        let mime =
+                            lofty::picture::MimeType::from_str(ImageFormat::detect(&bytes).mime());
                         Some((bytes, mime))
                     } else {
                         None

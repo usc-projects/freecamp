@@ -413,8 +413,9 @@ fn tls_config(host: &str) -> Result<TlsMaterial> {
     srv.not_before = now - time::Duration::days(1);
     srv.not_after = now + time::Duration::days(365);
     let srv_key = KeyPair::generate().map_err(|e| Error::other(format!("srv key: {e}")))?;
+    let issuer = rcgen::Issuer::from_params(&ca, &ca_key);
     let srv_cert = srv
-        .signed_by(&srv_key, &ca_cert, &ca_key)
+        .signed_by(&srv_key, &issuer)
         .map_err(|e| Error::other(format!("srv sign: {e}")))?;
 
     let cert_der = srv_cert.der().to_vec();

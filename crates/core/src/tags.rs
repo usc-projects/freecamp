@@ -21,10 +21,10 @@ use std::fs::OpenOptions;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 
-use lofty::{
-    Accessor, BoundTaggedFile, ItemKey, ItemValue, MimeType, ParseOptions, Picture, PictureType,
-    Tag, TagItem, TagType, TaggedFileExt,
-};
+use lofty::config::ParseOptions;
+use lofty::file::{BoundTaggedFile, TaggedFileExt};
+use lofty::picture::{MimeType, Picture, PictureType};
+use lofty::tag::{Accessor, ItemKey, Tag, TagType};
 
 use crate::error::{Error, Result};
 
@@ -179,11 +179,141 @@ fn set_text(tag: &mut Tag, key: ItemKey, value: &str) {
     }
 }
 
-fn apply(tag: &mut Tag, data: &TagData) {
+/// Custom fields the unified lofty `Tag` cannot represent (closed
+/// `ItemKey` enum in lofty 0.26): applied through the format-specific
+/// VorbisComments API for Vorbis-based files. On other formats they
+/// stay unsupported and tag verification fails explicitly.
+#[derive(Default)]
+struct VorbisCustoms {
+    sets: Vec<(String, String)>,
+    removes: Vec<String>,
+}
+
+fn vorbis_custom_items(path: &Path, ft: lofty::file::FileType) -> Vec<(String, String)> {
+    use lofty::file::AudioFile as _;
+    let mut file = match std::fs::File::open(path) {
+        Ok(f) => f,
+        Err(_) => return Vec::new(),
+    };
+    let raw: Vec<(String, String)> = match ft {
+        lofty::file::FileType::Flac => {
+            match lofty::flac::FlacFile::read_from(&mut file, ParseOptions::new()) {
+                Ok(f) => f
+                    .vorbis_comments()
+                    .map(|vc| {
+                        vc.items()
+                            .map(|(k, v)| (k.to_string(), v.to_string()))
+                            .collect()
+                    })
+                    .unwrap_or_default(),
+                Err(_) => Vec::new(),
+            }
+        }
+        lofty::file::FileType::Vorbis => {
+            match lofty::ogg::VorbisFile::read_from(&mut file, ParseOptions::new()) {
+                Ok(f) => f
+                    .vorbis_comments()
+                    .items()
+                    .map(|(k, v)| (k.to_string(), v.to_string()))
+                    .collect(),
+                Err(_) => Vec::new(),
+            }
+        }
+        lofty::file::FileType::Opus => {
+            match lofty::ogg::OpusFile::read_from(&mut file, ParseOptions::new()) {
+                Ok(f) => f
+                    .vorbis_comments()
+                    .items()
+                    .map(|(k, v)| (k.to_string(), v.to_string()))
+                    .collect(),
+                Err(_) => Vec::new(),
+            }
+        }
+        _ => Vec::new(),
+    };
+    raw.into_iter()
+        .filter(|(k, _)| ItemKey::from_key(TagType::VorbisComments, k).is_none())
+        .collect()
+}
+
+fn apply_vorbis_customs(
+    path: &Path,
+    ft: lofty::file::FileType,
+    customs: &VorbisCustoms,
+) -> Result<()> {
+    if customs.sets.is_empty() && customs.removes.is_empty() {
+        return Ok(());
+    }
+    use lofty::config::WriteOptions;
+    use lofty::file::AudioFile as _;
+    use lofty::ogg::tag::VorbisComments;
+    fn apply_to(vc: &mut VorbisComments, customs: &VorbisCustoms) {
+        for name in &customs.removes {
+            vc.remove(name.as_str()).count();
+        }
+        for (k, v) in &customs.sets {
+            vc.insert(k.clone(), v.clone());
+        }
+    }
+    match ft {
+        lofty::file::FileType::Flac => {
+            let mut file = OpenOptions::new()
+                .read(true)
+                .open(path)
+                .map_err(|e| Error::io(path, e))?;
+            let mut f = lofty::flac::FlacFile::read_from(&mut file, ParseOptions::new())
+                .map_err(|e| Error::other(format!("vorbis customs read: {e}")))?;
+            match f.vorbis_comments_mut() {
+                Some(vc) => apply_to(vc, customs),
+                None => {
+                    let mut vc = VorbisComments::default();
+                    apply_to(&mut vc, customs);
+                    f.set_vorbis_comments(vc);
+                }
+            }
+            f.save_to_path(path, WriteOptions::default())
+                .map_err(|e| Error::other(format!("vorbis customs write: {e}")))?;
+        }
+        lofty::file::FileType::Vorbis => {
+            let mut file = OpenOptions::new()
+                .read(true)
+                .open(path)
+                .map_err(|e| Error::io(path, e))?;
+            let mut f = lofty::ogg::VorbisFile::read_from(&mut file, ParseOptions::new())
+                .map_err(|e| Error::other(format!("vorbis customs read: {e}")))?;
+            apply_to(f.vorbis_comments_mut(), customs);
+            f.save_to_path(path, WriteOptions::default())
+                .map_err(|e| Error::other(format!("vorbis customs write: {e}")))?;
+        }
+        lofty::file::FileType::Opus => {
+            let mut file = OpenOptions::new()
+                .read(true)
+                .open(path)
+                .map_err(|e| Error::io(path, e))?;
+            let mut f = lofty::ogg::OpusFile::read_from(&mut file, ParseOptions::new())
+                .map_err(|e| Error::other(format!("vorbis customs read: {e}")))?;
+            apply_to(f.vorbis_comments_mut(), customs);
+            f.save_to_path(path, WriteOptions::default())
+                .map_err(|e| Error::other(format!("vorbis customs write: {e}")))?;
+        }
+        _ => {}
+    }
+    Ok(())
+}
+
+fn apply(tag: &mut Tag, data: &TagData) -> VorbisCustoms {
+    let mut out = VorbisCustoms::default();
     // Explicit removals first (clear list wins over sets for same field).
     for name in &data.clear {
-        let key = item_key_for_field(name).unwrap_or_else(|| ItemKey::Unknown(name.clone()));
-        tag.remove_key(&key);
+        let key = item_key_for_field(name).or_else(|| ItemKey::from_key(tag.tag_type(), name));
+        match key {
+            Some(key) => tag.remove_key(key),
+            None => {
+                if tag.tag_type() == TagType::VorbisComments {
+                    out.removes.push(name.clone());
+                }
+            }
+        }
     }
     macro_rules! set_str {
         ($field:ident, $key:expr) => {
@@ -232,7 +362,7 @@ fn apply(tag: &mut Tag, data: &TagData) {
         tag.set_disk_total(v);
     }
     if let Some(v) = data.year {
-        tag.set_year(v);
+        set_text(tag, ItemKey::Year, &v.to_string());
     }
     set_str!(album_artist, ItemKey::AlbumArtist);
     set_str!(subtitle, ItemKey::TrackSubtitle);
@@ -249,30 +379,38 @@ fn apply(tag: &mut Tag, data: &TagData) {
     // structured UnsupportedField error instead of silent loss).
     if let Some(v) = &data.collection {
         if !v.is_empty() {
-            tag.insert_unchecked(TagItem::new(
-                ItemKey::Unknown("Collection".to_string()),
-                ItemValue::Text(v.clone()),
-            ));
+            match ItemKey::from_key(tag.tag_type(), "Collection") {
+                Some(key) => set_text(tag, key, v),
+                None => {
+                    if tag.tag_type() == TagType::VorbisComments {
+                        out.sets.push(("Collection".to_string(), v.clone()));
+                    }
+                }
+            }
         }
     }
     for (k, v) in &data.custom {
         if !v.is_empty() {
-            tag.insert_unchecked(TagItem::new(
-                ItemKey::Unknown(k.clone()),
-                ItemValue::Text(v.clone()),
-            ));
+            match ItemKey::from_key(tag.tag_type(), k) {
+                Some(key) => set_text(tag, key, v),
+                None => {
+                    if tag.tag_type() == TagType::VorbisComments {
+                        out.sets.push((k.clone(), v.clone()));
+                    }
+                }
+            }
         }
     }
     apply_picture(tag, &data.picture);
+    out
 }
 
 fn make_picture(bytes: &[u8], mime: &MimeType) -> Picture {
-    Picture::new_unchecked(
-        PictureType::CoverFront,
-        Some(mime.clone()),
-        Some(String::from("Cover")),
-        bytes.to_vec(),
-    )
+    Picture::unchecked(bytes.to_vec())
+        .pic_type(PictureType::CoverFront)
+        .mime_type(mime.clone())
+        .description("Cover")
+        .build()
 }
 
 fn apply_picture(tag: &mut Tag, intent: &PictureIntent) {
@@ -319,12 +457,12 @@ fn apply_picture(tag: &mut Tag, intent: &PictureIntent) {
 /// without an existing ID3v2 tag use RIFF INFO. Files that already
 /// carry ID3v2 (the usual Bandcamp WAV shape) keep editing that
 /// primary tag. Secondary formats, when present, are never edited.
-fn read_primary_tag(tagged: &lofty::TaggedFile) -> Option<&Tag> {
+fn read_primary_tag(tagged: &lofty::file::TaggedFile) -> Option<&Tag> {
     let primary = tagged.file_type().primary_tag_type();
     if let Some(t) = tagged.tag(primary) {
         return Some(t);
     }
-    if matches!(tagged.file_type(), lofty::FileType::Wav) {
+    if matches!(tagged.file_type(), lofty::file::FileType::Wav) {
         return tagged.tag(TagType::RiffInfo);
     }
     None
@@ -449,6 +587,8 @@ pub fn write_tags_atomic(path: &Path, data: &TagData) -> Result<AtomicWriteOutco
     if let Err(e) = std::fs::copy(path, &tmp) {
         return Err(Error::io(path, e));
     }
+    let mut vorbis_customs = VorbisCustoms::default();
+    let mut edit_ft: Option<lofty::file::FileType> = None;
     let result = (|| -> Result<()> {
         // Pre-state for unrelated-field verification.
         let pre = read_tags(&tmp).unwrap_or_default();
@@ -465,10 +605,11 @@ pub fn write_tags_atomic(path: &Path, data: &TagData) -> Result<AtomicWriteOutco
                 .map_err(|e| Error::other(format!("read tags: {e}")))?;
             let edit_type = {
                 let ft = bound.file_type();
+                edit_ft = Some(ft);
                 let primary = ft.primary_tag_type();
                 if bound.tag(primary).is_some() {
                     primary
-                } else if matches!(ft, lofty::FileType::Wav) {
+                } else if matches!(ft, lofty::file::FileType::Wav) {
                     TagType::RiffInfo
                 } else {
                     primary
@@ -480,10 +621,14 @@ pub fn write_tags_atomic(path: &Path, data: &TagData) -> Result<AtomicWriteOutco
             let tag = bound
                 .tag_mut(edit_type)
                 .ok_or_else(|| Error::other("no primary tag to write"))?;
-            apply(tag, data);
+            vorbis_customs = apply(tag, data);
             bound
-                .save()
+                .save(lofty::config::WriteOptions::default())
                 .map_err(|e| Error::other(format!("save tags: {e}")))?;
+        }
+
+        if let Some(ft) = edit_ft {
+            apply_vorbis_customs(&tmp, ft, &vorbis_customs)?;
         }
 
         // 3) Verify by re-reading the temp file.
@@ -591,7 +736,8 @@ pub fn sha256_file(path: &Path) -> Result<String> {
         }
         h.update(&buf[..n]);
     }
-    Ok(format!("{:x}", h.finalize()))
+    let digest = h.finalize();
+    Ok(digest.iter().map(|b| format!("{b:02x}")).collect())
 }
 
 fn recoverable_err(
@@ -1145,45 +1291,48 @@ pub fn read_tags(path: &Path) -> Result<TagData> {
     let mut data = TagData::default();
     if let Some(tag) = read_primary_tag(&tagged) {
         data.artist = tag.artist().map(|s| s.into_owned());
-        data.album_artist = tag.get_string(&ItemKey::AlbumArtist).map(|s| s.to_string());
+        data.album_artist = tag.get_string(ItemKey::AlbumArtist).map(|s| s.to_string());
         data.album = tag.album().map(|s| s.into_owned());
         data.title = tag.title().map(|s| s.into_owned());
         data.subtitle = tag
-            .get_string(&ItemKey::TrackSubtitle)
+            .get_string(ItemKey::TrackSubtitle)
             .map(|s| s.to_string());
         data.date = tag
-            .get_string(&ItemKey::RecordingDate)
+            .get_string(ItemKey::RecordingDate)
             .map(|s| s.to_string());
         data.subdate = tag
-            .get_string(&ItemKey::OriginalReleaseDate)
+            .get_string(ItemKey::OriginalReleaseDate)
             .map(|s| s.to_string());
         data.genre = tag.genre().map(|s| s.into_owned());
-        data.composer = tag.get_string(&ItemKey::Composer).map(|s| s.to_string());
-        data.performer = tag.get_string(&ItemKey::Performer).map(|s| s.to_string());
-        data.label = tag.get_string(&ItemKey::Label).map(|s| s.to_string());
+        data.composer = tag.get_string(ItemKey::Composer).map(|s| s.to_string());
+        data.performer = tag.get_string(ItemKey::Performer).map(|s| s.to_string());
+        data.label = tag.get_string(ItemKey::Label).map(|s| s.to_string());
         data.catalog = tag
-            .get_string(&ItemKey::CatalogNumber)
+            .get_string(ItemKey::CatalogNumber)
             .map(|s| s.to_string());
         data.comment = tag.comment().map(|s| s.into_owned());
         data.track = tag.track();
         data.track_total = tag.track_total();
         data.disc = tag.disk();
         data.disc_total = tag.disk_total();
-        data.year = tag.year();
-        // Custom/unknown text items (standard keys consumed above are
-        // skipped; "Collection" moves into its dedicated slot).
-        for item in tag.items() {
-            if let ItemKey::Unknown(name) = item.key() {
-                let Some(value) = item.value().text() else {
-                    continue;
-                };
-                let value = value.to_string();
-                if name.eq_ignore_ascii_case("Collection") {
-                    data.collection = Some(value);
-                } else {
-                    data.custom.insert(name.clone(), value);
-                }
+        // lofty 0.26 removed Accessor::year; derive from RecordingDate.
+        data.year = data
+            .date
+            .as_deref()
+            .and_then(|d| d.get(..4))
+            .and_then(|y| y.parse::<u32>().ok());
+        // Custom text items: lofty's unified Tag has no Unknown keys;
+        // Vorbis-format customs are merged below from the
+        // format-specific comments ("Collection" moves into its
+        // dedicated slot).
+    }
+    for (k, v) in vorbis_custom_items(path, tagged.file_type()) {
+        if k.eq_ignore_ascii_case("Collection") {
+            if data.collection.is_none() {
+                data.collection = Some(v);
             }
+        } else {
+            data.custom.entry(k).or_insert(v);
         }
     }
     Ok(data)
@@ -1591,7 +1740,10 @@ mod tests {
 
     fn sha256_file_str(bytes: &[u8]) -> String {
         use sha2::{Digest, Sha256};
-        format!("{:x}", Sha256::digest(bytes))
+        Sha256::digest(bytes)
+            .iter()
+            .map(|b| format!("{b:02x}"))
+            .collect()
     }
 
     #[test]

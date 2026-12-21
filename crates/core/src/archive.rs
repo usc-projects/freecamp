@@ -32,7 +32,9 @@ pub fn unpack_reader<R: Read + Seek>(
         let mut entry = zip
             .by_index(i)
             .map_err(|e| Error::other(format!("zip entry: {e}")))?;
-        let name = entry.name().to_string();
+        let name = entry
+            .name()
+            .map_err(|e| Error::other(format!("zip entry name: {e}")))?;
 
         // Skip junk.
         if name.starts_with("__MACOSX/")
