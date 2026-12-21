@@ -36,6 +36,9 @@
 - [Вторая очередь редизайна](tasks/gui-redesign-phase-2.md) — компактная таблица,
   поиск Settings, portable `data/` без миграции, SQLite cleanup и новые имена
   GUI/CLI бинарников.
+- [Модернизация основы GUI](tasks/gui-foundation-modernization.md) — переход на
+  актуальный Rust/egui, штатные модальные окна, готовые компоненты, проверка
+  TableBuilder и сохранение функций Queue/Collection.
 
 ### Обслуживание
 
