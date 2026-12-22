@@ -3331,8 +3331,9 @@ impl FreecampApp {
             if rect.width().max(rect.height()) < 1.0 {
                 return;
             }
-            // Outer window margin (redesign §2.1): at least 25 logical
-            // px at standard widths, tighter on small windows.
+            // Outer window margin (token scale, all four sides):
+            // 24 logical px at standard widths, tighter on small
+            // windows so the panes keep their minimum sizes.
             let pad = outer_pad(rect.width());
             let rect = Rect::from_min_max(
                 egui::pos2(rect.left() + pad, rect.top() + pad),
@@ -3396,9 +3397,12 @@ impl FreecampApp {
                 egui::vec2(tokens.splitter, total_h),
             );
             let left_rect = Rect::from_min_size(rect.min, egui::vec2(left_w, total_h));
+            // Centre-pane content keeps a tokenized inset from both
+            // splitters; the splitter hit zones stay outside it.
+            let inset = tokens.pane_inset;
             let center_rect = Rect::from_min_size(
-                egui::pos2(s1.right(), rect.top()),
-                egui::vec2(center_w, total_h),
+                egui::pos2(s1.right() + inset, rect.top()),
+                egui::vec2((center_w - 2.0 * inset).max(1.0), total_h),
             );
             let right_rect = Rect::from_min_size(
                 egui::pos2(s2.right(), rect.top()),
@@ -8585,6 +8589,23 @@ mod tests {
         assert!(
             harness.state().settings_jump.is_none(),
             "jump target consumed by scroll-to-field"
+        );
+    }
+
+    #[test]
+    fn kittest_bottom_panel_idle_has_no_duplicate_speed_text() {
+        use egui_kittest::kittest::Queryable;
+        let mut harness = egui_kittest::Harness::builder()
+            .with_size([1200.0, 800.0])
+            .allow_missing_glyphs()
+            .build_eframe(|_cc| test_app());
+        harness.run();
+        // Idle: the ring shows the speed numerically; no separate
+        // "Idle" or "0 B/s" labels next to it.
+        assert!(harness.query_by_label("Idle").is_none(), "no Idle label");
+        assert!(
+            harness.query_by_label("0 B/s").is_none(),
+            "no duplicate speed label"
         );
     }
 

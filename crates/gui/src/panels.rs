@@ -9,8 +9,8 @@ use crate::theme::{tokens_for, UiTokens, FONT_LOG, FONT_METADATA_LABEL, FONT_MON
 use crate::widgets::{text_context_menu, text_context_menu_with_default};
 use crate::worker::{Command, LogLevel};
 use crate::{
-    default_download_dir, format_speed, format_speed_parts, log_color, metadata_context_menu,
-    pattern_help_ui, pattern_tip_should_show, CatalogueView, MetaActions,
+    default_download_dir, format_speed_parts, log_color, metadata_context_menu, pattern_help_ui,
+    pattern_tip_should_show, CatalogueView, MetaActions,
 };
 
 impl crate::FreecampApp {
@@ -31,18 +31,21 @@ impl crate::FreecampApp {
         (last.1 - first.1) as f64 / dt
     }
 
-    fn download_status_text(&self) -> String {
+    /// Bottom-panel status line; `None` in idle (no label at all:
+    /// the speed ring already shows the numeric speed, and an
+    /// "Idle"/"0 B/s" text next to it is a duplicate).
+    fn download_status_text(&self) -> Option<String> {
         if self.downloading || self.dl_files_total > 0 {
-            format!(
+            Some(format!(
                 "Albums {}/{} · tracks {}/{} · failed {}",
                 self.dl_albums_done,
                 self.dl_albums_total,
                 self.dl_files_done,
                 self.dl_files_total,
                 self.dl_failed
-            )
+            ))
         } else {
-            "Idle".to_string()
+            None
         }
     }
 
@@ -106,15 +109,12 @@ impl crate::FreecampApp {
                     ui.add_space(12.0);
                     Self::speed_ring_ui(ui, self.display_speed_bps, accent);
                     ui.add_space(10.0);
-                    ui.vertical(|ui| {
-                        ui.add_space(6.0);
-                        ui.label(self.download_status_text());
-                        ui.label(
-                            RichText::new(format_speed(self.display_speed_bps))
-                                .weak()
-                                .size(12.0),
-                        );
-                    });
+                    if let Some(status) = self.download_status_text() {
+                        ui.vertical(|ui| {
+                            ui.add_space(6.0);
+                            ui.label(status);
+                        });
+                    }
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                         if ui.button(self.translator.t("button.about")).clicked() {
                             self.show_about = true;
@@ -264,20 +264,45 @@ impl crate::FreecampApp {
         );
         let input_h = link_h.max(48.0);
 
-        // Link editor: fixed height, no wrapping, own scroll state.
+        // Link editor (acceptance corrections §7): fills its
+        // allocated rect with exactly one border; the scrollbars
+        // live on the inside of that border because the ScrollArea
+        // is inset by a couple of points. The frameless TextEdit is
+        // sized from the rect (rows from its height, width from the
+        // longest line) so long URLs scroll horizontally instead
+        // of wrapping or painting outside the editor.
         let input_rect =
             Rect::from_min_size(rect.min, egui::vec2(rect.width(), input_h.min(link_h)));
+        let inner = input_rect.shrink(2.0);
+        ui.painter()
+            .rect_filled(input_rect, 6.0, ui.visuals().extreme_bg_color);
+        let (line_h, max_line_w) = ui.fonts_mut(|f| {
+            let font = egui::FontId::monospace(FONT_MONO);
+            let lh = f.row_height(&font);
+            let mw = self
+                .link_input
+                .lines()
+                .map(|line| {
+                    f.layout_no_wrap(line.to_owned(), font.clone(), Color32::BLACK)
+                        .size()
+                        .x
+                })
+                .fold(0.0f32, f32::max);
+            (lh, mw)
+        });
+        let rows = ((inner.height() / line_h.max(1.0)).floor() as usize).max(1);
+        let content_w = (max_line_w + 16.0).max(inner.width());
         ui.scope_builder(
             egui::UiBuilder::new()
                 .id_salt("link_input_area")
-                .max_rect(input_rect),
+                .max_rect(inner),
             |ui| {
-                ui.set_clip_rect(input_rect.intersect(ui.clip_rect()));
-                ui.set_min_size(input_rect.size());
+                ui.set_clip_rect(inner.intersect(ui.clip_rect()));
+                ui.set_min_size(inner.size());
                 egui::ScrollArea::both()
                     .id_salt("links_scroll")
-                    .max_width(input_rect.width())
-                    .max_height(input_rect.height())
+                    .max_width(inner.width())
+                    .max_height(inner.height())
                     .auto_shrink([false, false])
                     .scroll_bar_visibility(ScrollBarVisibility::VisibleWhenNeeded)
                     .scroll_source(egui::scroll_area::ScrollSource {
@@ -286,7 +311,6 @@ impl crate::FreecampApp {
                         mouse_wheel: true,
                     })
                     .show(ui, |ui| {
-                        let width = ui.available_width().max(80.0);
                         let mut layouter =
                             |ui: &egui::Ui, text: &dyn egui::TextBuffer, _wrap: f32| {
                                 let job = egui::text::LayoutJob::simple(
@@ -300,9 +324,10 @@ impl crate::FreecampApp {
                         let response = ui.add(
                             egui::TextEdit::multiline(&mut self.link_input)
                                 .id_salt("links_input")
-                                .desired_rows(5)
-                                .desired_width(width)
-                                .clip_text(false)
+                                .desired_rows(rows)
+                                .desired_width(content_w)
+                                .clip_text(true)
+                                .frame(egui::Frame::default())
                                 .layouter(&mut layouter)
                                 .hint_text("https://artist.bandcamp.com/album/..."),
                         );
@@ -310,8 +335,8 @@ impl crate::FreecampApp {
                     });
             },
         );
-
-        // Full frame around the link editor (redesign §2.2).
+        // The single editor border, painted last so it stays crisp
+        // above the inset scrollbars.
         ui.painter().rect_stroke(
             input_rect.shrink(0.5),
             6.0,
@@ -400,18 +425,25 @@ impl crate::FreecampApp {
     }
 
     pub(crate) fn right_panel_ui(&mut self, ui: &mut egui::Ui) {
-        let rect = ui.max_rect();
-        ui.set_clip_rect(rect.intersect(ui.clip_rect()));
-        let frame = egui::Frame::default()
-            .fill(ui.visuals().panel_fill)
-            .stroke(ui.visuals().widgets.noninteractive.bg_stroke)
-            .corner_radius(egui::CornerRadius::same(6))
-            .inner_margin(egui::Margin::same(self.tokens().panel_pad as i8));
-        frame.show(ui, |ui| {
-            self.cover_ui(ui);
-            ui.add_space(6.0);
-            self.tag_ui(ui);
-        });
+        // No decorative outer frame/card: the panel sits directly on
+        // the common workspace background with only the standard
+        // panel padding inset (acceptance corrections §7).
+        let rect = ui
+            .max_rect()
+            .shrink(self.tokens().panel_pad)
+            .intersect(ui.clip_rect());
+        ui.scope_builder(
+            egui::UiBuilder::new()
+                .id_salt("right_panel_content")
+                .max_rect(rect),
+            |ui| {
+                ui.set_clip_rect(rect);
+                ui.set_min_size(rect.size());
+                self.cover_ui(ui);
+                ui.add_space(6.0);
+                self.tag_ui(ui);
+            },
+        );
     }
 
     fn cover_ui(&mut self, ui: &mut egui::Ui) {
@@ -492,13 +524,8 @@ impl crate::FreecampApp {
     fn tag_ui(&mut self, ui: &mut egui::Ui) {
         self.refresh_metadata_values();
         let remaining = ui.available_height();
-        let frame = egui::Frame::default()
-            .fill(ui.visuals().faint_bg_color)
-            .stroke(ui.visuals().widgets.noninteractive.bg_stroke)
-            .corner_radius(egui::CornerRadius::same(4))
-            .inner_margin(egui::Margin::same(6));
         let mut meta = MetaActions::default();
-        frame.show(ui, |ui| {
+        {
             egui::ScrollArea::vertical()
                 .id_salt("metadata_scroll")
                 .max_height((remaining - 12.0).max(60.0))
@@ -627,7 +654,7 @@ impl crate::FreecampApp {
                             }
                         });
                 });
-        });
+        }
 
         if meta.add {
             self.new_field_name.clear();
