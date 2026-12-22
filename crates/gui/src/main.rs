@@ -2056,6 +2056,9 @@ impl FreecampApp {
 
     /// Track-description viewer (Stage 3E): shows the fetched individual
     /// track description only; never the album description.
+    // Deliberately a non-modal Window: reading track info must not
+    // block the main UI (the Modal rule applies to Settings/About and
+    // confirmation dialogs).
     fn info_viewer_ui(&mut self, ctx: &Context) {
         let Some((title, text)) = self.viewing_info.clone() else {
             return;
@@ -2096,31 +2099,27 @@ impl FreecampApp {
         let mut remember = self.confirm_remember;
         let title = pending.title.clone();
         let message = pending.message.clone();
-        // `open` drives the window's visible close (✕) control; closing
-        // via ✕ is exactly No (including when Remember is checked).
-        let mut open = true;
-        egui::Window::new(&title)
-            .open(&mut open)
-            .collapsible(false)
-            .resizable(false)
-            .anchor(egui::Align2::CENTER_CENTER, egui::vec2(0.0, 0.0))
-            .order(egui::Order::Foreground)
-            .show(ctx, |ui| {
-                ui.label(&message);
-                ui.add_space(6.0);
-                ui.checkbox(&mut remember, "Remember my choice for this action");
-                ui.add_space(6.0);
-                ui.horizontal(|ui| {
-                    if ui.button("Yes").clicked() {
-                        decision = Some(true);
-                    }
-                    if ui.button("No").clicked() {
-                        decision = Some(false);
-                    }
-                });
+        // Backdrop click is exactly No (including when Remember is
+        // checked): the modal backdrop is the close affordance.
+        let resp = egui::Modal::new(egui::Id::unique("confirm_dialog")).show(ctx, |ui| {
+            ui.set_width(380.0);
+            ui.heading(&title);
+            ui.add_space(4.0);
+            ui.label(&message);
+            ui.add_space(6.0);
+            ui.checkbox(&mut remember, "Remember my choice for this action");
+            ui.add_space(6.0);
+            ui.horizontal(|ui| {
+                if ui.button("Yes").clicked() {
+                    decision = Some(true);
+                }
+                if ui.button("No").clicked() {
+                    decision = Some(false);
+                }
             });
+        });
         self.confirm_remember = remember;
-        if !open && decision.is_none() {
+        if resp.backdrop_response.clicked() && decision.is_none() {
             decision = Some(false);
         }
         // Escape means No.
@@ -3884,18 +3883,6 @@ impl eframe::App for FreecampApp {
             .map(theme_color)
             .unwrap_or(Color32::from_rgb(46, 160, 90));
         let danger = Color32::from_rgb(200, 60, 60);
-
-        if self.show_settings || self.show_about {
-            egui::Area::new(egui::Id::unique("modal_blocker"))
-                .fixed_pos(egui::pos2(0.0, 0.0))
-                .order(egui::Order::Foreground)
-                .show(ctx, |ui| {
-                    let (rect, _) =
-                        ui.allocate_exact_size(ctx.content_rect().size(), Sense::click());
-                    ui.painter()
-                        .rect_filled(rect, 0.0, Color32::from_black_alpha(80));
-                });
-        }
 
         self.bottom_panel_ui(ui, accent, danger);
         self.main_workspace_ui(ui, accent);
@@ -5972,27 +5959,28 @@ impl FreecampApp {
         }
         let mut close = false;
         let mut add = false;
-        egui::Window::new("Add field")
-            .collapsible(false)
-            .resizable(false)
-            .anchor(egui::Align2::CENTER_CENTER, egui::vec2(0.0, 0.0))
-            .order(egui::Order::Foreground)
-            .show(ctx, |ui| {
-                ui.label("Field name:");
-                let resp = ui
-                    .add(egui::TextEdit::singleline(&mut self.new_field_name).desired_width(220.0));
-                if resp.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter)) {
+        egui::Modal::new(egui::Id::unique("add_field_dialog")).show(ctx, |ui| {
+            ui.set_width(280.0);
+            ui.heading("Add field");
+            ui.add_space(4.0);
+            ui.label("Field name:");
+            let resp =
+                ui.add(egui::TextEdit::singleline(&mut self.new_field_name).desired_width(220.0));
+            if resp.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter)) {
+                add = true;
+            }
+            ui.horizontal(|ui| {
+                if ui.button("Add").clicked() {
                     add = true;
                 }
-                ui.horizontal(|ui| {
-                    if ui.button("Add").clicked() {
-                        add = true;
-                    }
-                    if ui.button("Cancel").clicked() {
-                        close = true;
-                    }
-                });
+                if ui.button("Cancel").clicked() {
+                    close = true;
+                }
             });
+            if ui.input(|i| i.key_pressed(Key::Escape)) {
+                close = true;
+            }
+        });
         if add {
             let name = sanitize_text(self.new_field_name.trim());
             if !name.is_empty()
@@ -6092,35 +6080,22 @@ impl FreecampApp {
         }
         self.settings_decision = None;
         let this = self;
-        let settings_parent = ctx.input(|i| i.viewport().outer_rect);
-        let settings_pos = match settings_parent {
-            Some(r) => r.center() - egui::vec2(380.0, 260.0),
-            None => egui::pos2(100.0, 100.0),
-        };
-        ctx.show_viewport_immediate(
-            egui::ViewportId::from_hash_of("freecamp_settings"),
-            egui::ViewportBuilder::default()
-                .with_title("Settings")
-                .with_inner_size([760.0, 520.0])
-                .with_min_inner_size([640.0, 420.0])
-                .with_resizable(true)
-                .with_taskbar(false)
-                .with_position(settings_pos),
-            |child_ctx, _class| {
-                if child_ctx.input(|i| i.key_pressed(Key::Escape)) {
-                    this.show_settings = false;
-                    return;
-                }
-                if child_ctx.input(|i| i.viewport().close_requested()) {
-                    this.show_settings = false;
-                    return;
-                }
-                let this = &mut *this;
-                child_ctx.root_ui(|ui| {
+        egui::Modal::new(egui::Id::unique("freecamp_settings")).show(ctx, |ui| {
+            let this = &mut *this;
+            if ui.input(|i| i.key_pressed(Key::Escape)) {
+                this.show_settings = false;
+                this.settings_decision = Some(false);
+                return;
+            }
+            ui.set_width(720.0);
                     ui.horizontal(|ui| {
                         egui::Panel::left("settings_tabs")
                             .exact_size(170.0)
                             .show(ui, |ui| {
+                              ui.allocate_ui_with_layout(
+                                egui::vec2(170.0, 440.0),
+                                Layout::top_down(Align::Min),
+                                |ui| {
                                 ui.add_space(8.0);
                                 ui.vertical(|ui| {
                                     for (tab, label) in [
@@ -6149,10 +6124,12 @@ impl FreecampApp {
                                     );
                                     ui.label("Search settings:");
                                 });
+                                });
                             });
                         egui::ScrollArea::vertical()
                             .id_salt("settings_scroll")
                             .auto_shrink([false, false])
+                            .max_height(440.0)
                             .scroll_bar_visibility(ScrollBarVisibility::VisibleWhenNeeded)
                             .show(ui, |ui| {
                                 ui.add_space(8.0);
@@ -6890,9 +6867,7 @@ impl FreecampApp {
                                 });
                             });
                     });
-                });
-            },
-        );
+            });
         if this.draft_swapped {
             let draft = this.settings_draft.as_mut().expect("draft exists");
             std::mem::swap(&mut this.settings, draft);
@@ -6924,73 +6899,47 @@ impl FreecampApp {
         if !self.show_about {
             return;
         }
-        // Center on the parent window at (re)open time; the builder
-        // position is applied when the child viewport is created.
-        let parent_rect = ctx.input(|i| i.viewport().outer_rect);
-        let center_pos = match parent_rect {
-            Some(r) => r.center() - egui::vec2(200.0, 240.0),
-            None => egui::pos2(100.0, 100.0),
-        };
         let this = self;
-        ctx.show_viewport_immediate(
-            egui::ViewportId::from_hash_of("freecamp_about"),
-            egui::ViewportBuilder::default()
-                .with_title("About")
-                .with_inner_size([400.0, 480.0])
-                .with_min_inner_size([400.0, 480.0])
-                .with_max_inner_size([400.0, 480.0])
-                .with_resizable(false)
-                .with_taskbar(false)
-                .with_position(center_pos),
-            |child_ctx, _class| {
-                if child_ctx.input(|i| i.key_pressed(Key::Escape)) {
-                    this.show_about = false;
-                    return;
+        egui::Modal::new(egui::Id::unique("freecamp_about")).show(ctx, |ui| {
+            let this = &mut *this;
+            if ui.input(|i| i.key_pressed(Key::Escape)) {
+                this.show_about = false;
+                return;
+            }
+            ui.set_width(360.0);
+            ui.add_space(12.0);
+            ui.vertical_centered(|ui| {
+                let logo = freecamp_logo_texture(ui.ctx(), &mut this.icons);
+                let logo_size = logo.resolution();
+                let target = fit_aspect(logo_size[0] as f32, logo_size[1] as f32, 200.0, 150.0);
+                ui.add(egui::Image::new(&logo).fit_to_exact_size(target));
+                ui.add_space(8.0);
+                ui.heading(format!("Freecamp v{}", freecamp_core::VERSION));
+                ui.add_space(8.0);
+                ui.label("A fast, compact, cross-platform Bandcamp downloader in pure Rust.");
+                ui.add_space(10.0);
+                // Credits mirror README `## Authors` (ABOUT_CREDITS
+                // is verified against it by a test).
+                for (role, name) in ABOUT_CREDITS {
+                    ui.label(format!("{role}: {name}"));
                 }
-                if child_ctx.input(|i| i.viewport().close_requested()) {
-                    this.show_about = false;
-                    return;
-                }
-                let this = &mut *this;
-                child_ctx.root_ui(|ui| {
-                    ui.add_space(12.0);
-                    ui.vertical_centered(|ui| {
-                        let logo = freecamp_logo_texture(ui.ctx(), &mut this.icons);
-                        let logo_size = logo.resolution();
-                        let target =
-                            fit_aspect(logo_size[0] as f32, logo_size[1] as f32, 200.0, 150.0);
-                        ui.add(egui::Image::new(&logo).fit_to_exact_size(target));
-                        ui.add_space(8.0);
-                        ui.heading(format!("Freecamp v{}", freecamp_core::VERSION));
-                        ui.add_space(8.0);
-                        ui.label(
-                            "A fast, compact, cross-platform Bandcamp downloader in pure Rust.",
-                        );
-                        ui.add_space(10.0);
-                        // Credits mirror README `## Authors` (ABOUT_CREDITS
-                        // is verified against it by a test).
-                        for (role, name) in ABOUT_CREDITS {
-                            ui.label(format!("{role}: {name}"));
-                        }
-                        ui.add_space(8.0);
-                        ui.label(
-                            RichText::new(
-                                "Logo: concept Ideogram; sketch-to-SVG conversion ChatGPT; \
+                ui.add_space(8.0);
+                ui.label(
+                    RichText::new(
+                        "Logo: concept Ideogram; sketch-to-SVG conversion ChatGPT; \
                                  final design and execution Peter Sølvert (Inkscape). CC BY 4.0.",
-                            )
-                            .small()
-                            .color(ui.visuals().weak_text_color()),
-                        );
-                        ui.add_space(8.0);
-                        ui.label(
-                            RichText::new("Licensed under GNU GPL v3.0 or later.")
-                                .small()
-                                .color(ui.visuals().weak_text_color()),
-                        );
-                    });
-                });
-            },
-        );
+                    )
+                    .small()
+                    .color(ui.visuals().weak_text_color()),
+                );
+                ui.add_space(8.0);
+                ui.label(
+                    RichText::new("Licensed under GNU GPL v3.0 or later.")
+                        .small()
+                        .color(ui.visuals().weak_text_color()),
+                );
+            });
+        });
     }
 }
 
