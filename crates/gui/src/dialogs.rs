@@ -1,6 +1,6 @@
-//! Modal dialogs: Settings (with searchable index), About,
-//! confirmations and the add-field prompt
-//! (GUI foundation modernization §5).
+//! Dialogs: Settings (with searchable index) and About as separate
+//! native top-level windows, confirmations and the add-field prompt
+//! as in-window modals, plus the track-info viewer.
 
 use egui::containers::scroll_area::ScrollBarVisibility;
 use egui::{Align, Color32, Context, Key, Layout, Rect, RichText};
@@ -438,12 +438,30 @@ pub(crate) fn settings_search_matches(query: &str, entry: &SettingsIndexEntry) -
     tokens.iter().all(|t| hay.contains(t.as_str()))
 }
 
+/// Keep a native dialog window in step with its owner: when the
+/// owner is minimized the dialog minimizes too, and restoring the
+/// owner restores and focuses the dialog. eframe 0.38 child
+/// viewports have no OS owner, so this viewport-command sync is the
+/// portable approximation (a minimized owner may not run frames,
+/// in which case the sync lands on the next frame after restore).
+fn sync_dialog_with_owner(ctx: &egui::Context, id: egui::ViewportId, was_minimized: &mut bool) {
+    let minimized = ctx.input(|i| i.viewport().minimized) == Some(true);
+    if minimized == *was_minimized {
+        return;
+    }
+    *was_minimized = minimized;
+    ctx.send_viewport_cmd_to(id, egui::ViewportCommand::Minimized(minimized));
+    if !minimized {
+        ctx.send_viewport_cmd_to(id, egui::ViewportCommand::Focus);
+    }
+}
+
 impl crate::FreecampApp {
     /// Track-description viewer (Stage 3E): shows the fetched individual
     /// track description only; never the album description.
     // Deliberately a non-modal Window: reading track info must not
-    // block the main UI (the Modal rule applies to Settings/About and
-    // confirmation dialogs).
+    // block the main UI (Settings/About are native modal dialogs;
+    // confirmations are in-window modals).
     pub(crate) fn info_viewer_ui(&mut self, ctx: &Context) {
         let Some((title, text)) = self.viewing_info.clone() else {
             return;
@@ -642,18 +660,44 @@ impl crate::FreecampApp {
             self.draft_swapped = true;
         }
         self.settings_decision = None;
+        sync_dialog_with_owner(
+            ctx,
+            egui::ViewportId::from_hash_of("freecamp_settings"),
+            &mut self.settings_parent_minimized,
+        );
         let this = self;
-        egui::Modal::new(egui::Id::unique("freecamp_settings")).show(ctx, |ui| {
-            let this = &mut *this;
-            if ui.input(|i| i.key_pressed(Key::Escape)) {
-                this.show_settings = false;
-                this.settings_decision = Some(false);
-                return;
-            }
-            ui.set_width(720.0);
+        // Separate native top-level window (acceptance corrections
+        // §5): own titlebar, movable anywhere on the desktop, kept
+        // above the owner. eframe 0.38 exposes no owner/transient or
+        // modal-disable API on ViewportBuilder, so system modality is
+        // approximated by the always-on-top level plus the invisible
+        // input blocker in the main window (see gui-limitations.md);
+        // it is not presented as true OS modality.
+        let parent = ctx.input(|i| i.viewport().clone());
+        let size = crate::layout::dialog_size(parent.monitor_size, egui::vec2(760.0, 560.0), 24.0);
+        let pos = crate::layout::dialog_position(parent.outer_rect, size);
+        ctx.show_viewport_immediate(
+            egui::ViewportId::from_hash_of("freecamp_settings"),
+            egui::ViewportBuilder::default()
+                .with_title("Settings")
+                .with_inner_size([size.x, size.y])
+                .with_min_inner_size([620.0, 420.0])
+                .with_resizable(true)
+                .with_taskbar(false)
+                .with_always_on_top()
+                .with_position(pos),
+            |ui, _class| {
+                if ui.ctx().input(|i| i.key_pressed(Key::Escape))
+                    || ui.ctx().input(|i| i.viewport().close_requested())
+                {
+                    this.show_settings = false;
+                    this.settings_decision = Some(false);
+                    return;
+                }
+                let this = &mut *this;
                     ui.horizontal(|ui| {
                         ui.allocate_ui_with_layout(
-                            egui::vec2(170.0, 440.0),
+                            egui::vec2(190.0, ui.available_height()),
                             Layout::top_down(Align::Min),
                             |ui| {
                                 ui.add_space(8.0);
@@ -685,11 +729,13 @@ impl crate::FreecampApp {
                                         "Filters settings by title, description and keywords. Word order does not matter.",
                                     );
                                 });
-                                });
+                            },
+                        );
+                        ui.vertical(|ui| {
                         egui::ScrollArea::vertical()
                             .id_salt("settings_scroll")
                             .auto_shrink([false, false])
-                            .max_height(440.0)
+                            .max_height((ui.available_height() - 44.0).max(80.0))
                             .scroll_bar_visibility(ScrollBarVisibility::VisibleWhenNeeded)
                             .show(ui, |ui| {
                                 ui.add_space(8.0);
@@ -1426,8 +1472,9 @@ impl crate::FreecampApp {
                                     }
                                 }
                                 }
-                                ui.add_space(10.0);
-                                ui.horizontal(|ui| {
+                            });
+                        ui.separator();
+                        ui.horizontal(|ui| {
                                     if ui.button(this.translator.t("button.apply")).clicked() {
                                         this.settings_decision = Some(true);
                                         this.show_settings = false;
@@ -1447,9 +1494,10 @@ impl crate::FreecampApp {
                                         }
                                     });
                                 });
-                            });
+                        });
                     });
-            });
+            },
+        );
         if this.draft_swapped {
             let draft = this.settings_draft.as_mut().expect("draft exists");
             std::mem::swap(&mut this.settings, draft);
@@ -1481,46 +1529,91 @@ impl crate::FreecampApp {
         if !self.show_about {
             return;
         }
+        // Separate native top-level window (acceptance corrections
+        // §5): fixed size, no maximize, movable anywhere, kept above
+        // the owner (see the modality note in `settings_ui`).
+        sync_dialog_with_owner(
+            ctx,
+            egui::ViewportId::from_hash_of("freecamp_about"),
+            &mut self.about_parent_minimized,
+        );
         let this = self;
-        egui::Modal::new(egui::Id::unique("freecamp_about")).show(ctx, |ui| {
-            let this = &mut *this;
-            if ui.input(|i| i.key_pressed(Key::Escape)) {
-                this.show_about = false;
-                return;
-            }
-            ui.set_width(360.0);
-            ui.add_space(12.0);
-            ui.vertical_centered(|ui| {
-                let logo = freecamp_logo_texture(ui.ctx(), &mut this.icons);
-                let logo_size = logo.resolution();
-                let target = fit_aspect(logo_size[0] as f32, logo_size[1] as f32, 200.0, 150.0);
-                ui.add(egui::Image::new(&logo).fit_to_exact_size(target));
-                ui.add_space(8.0);
-                ui.heading(format!("Freecamp v{}", freecamp_core::VERSION));
-                ui.add_space(8.0);
-                ui.label("A fast, compact, cross-platform Bandcamp downloader in pure Rust.");
-                ui.add_space(10.0);
-                // Credits mirror README `## Authors` (ABOUT_CREDITS
-                // is verified against it by a test).
-                for (role, name) in ABOUT_CREDITS {
-                    ui.label(format!("{role}: {name}"));
+        let parent = ctx.input(|i| i.viewport().clone());
+        let size = crate::layout::dialog_size(parent.monitor_size, egui::vec2(400.0, 500.0), 24.0);
+        let pos = crate::layout::dialog_position(parent.outer_rect, size);
+        ctx.show_viewport_immediate(
+            egui::ViewportId::from_hash_of("freecamp_about"),
+            egui::ViewportBuilder::default()
+                .with_title("About")
+                .with_inner_size([size.x, size.y])
+                .with_min_inner_size([size.x, size.y])
+                .with_max_inner_size([size.x, size.y])
+                .with_resizable(false)
+                .with_maximize_button(false)
+                .with_minimize_button(true)
+                .with_close_button(true)
+                .with_taskbar(false)
+                .with_always_on_top()
+                .with_position(pos),
+            |ui, _class| {
+                if ui.ctx().input(|i| i.key_pressed(Key::Escape))
+                    || ui.ctx().input(|i| i.viewport().close_requested())
+                {
+                    this.show_about = false;
+                    return;
                 }
-                ui.add_space(8.0);
-                ui.label(
-                    RichText::new(
-                        "Logo: concept Ideogram; sketch-to-SVG conversion ChatGPT; \
-                                 final design and execution Peter Sølvert (Inkscape). CC BY 4.0.",
-                    )
-                    .small()
-                    .color(ui.visuals().weak_text_color()),
-                );
-                ui.add_space(8.0);
-                ui.label(
-                    RichText::new("Licensed under GNU GPL v3.0 or later.")
-                        .small()
-                        .color(ui.visuals().weak_text_color()),
-                );
-            });
-        });
+                let this = &mut *this;
+                    egui::ScrollArea::vertical()
+                        .id_salt("about_scroll")
+                        .auto_shrink([false, false])
+                        .show(ui, |ui| {
+                            ui.add_space(12.0);
+                            ui.vertical_centered(|ui| {
+                                let logo = freecamp_logo_texture(ui.ctx(), &mut this.icons);
+                                let logo_size = logo.resolution();
+                                let target =
+                                    fit_aspect(logo_size[0] as f32, logo_size[1] as f32, 200.0, 150.0);
+                                ui.add(egui::Image::new(&logo).fit_to_exact_size(target));
+                                ui.add_space(8.0);
+                                ui.heading(format!("Freecamp v{}", freecamp_core::VERSION));
+                                ui.add_space(8.0);
+                                ui.label(
+                                    "A fast, compact, cross-platform Bandcamp downloader in pure Rust.",
+                                );
+                                ui.add_space(10.0);
+                                // Credits mirror README `## Authors`
+                                // (ABOUT_CREDITS is verified against it
+                                // by a test): the name is the primary
+                                // text, the role a secondary line.
+                                for (role, name) in ABOUT_CREDITS {
+                                    ui.label(RichText::new(*name).size(13.5));
+                                    ui.label(
+                                        RichText::new(*role)
+                                            .small()
+                                            .color(ui.visuals().weak_text_color()),
+                                    );
+                                    ui.add_space(5.0);
+                                }
+                                ui.separator();
+                                ui.add_space(6.0);
+                                ui.label(
+                                    RichText::new(
+                                        "Logo: concept Ideogram; sketch-to-SVG conversion ChatGPT; \
+                                                 final design and execution Peter Sølvert (Inkscape). CC BY 4.0.",
+                                    )
+                                    .small()
+                                    .color(ui.visuals().weak_text_color()),
+                                );
+                                ui.add_space(8.0);
+                                ui.label(
+                                    RichText::new("Licensed under GNU GPL v3.0 or later.")
+                                        .small()
+                                        .color(ui.visuals().weak_text_color()),
+                                );
+                                ui.add_space(12.0);
+                            });
+                        });
+            },
+        );
     }
 }

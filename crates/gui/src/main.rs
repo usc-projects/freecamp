@@ -464,6 +464,11 @@ struct FreecampApp {
     /// Pending jump-to-field target after a search-result click.
     settings_jump: Option<&'static str>,
     show_about: bool,
+    /// Last seen root-minimized states, used to sync the native
+    /// Settings/About windows with the owner window (minimize and
+    /// restore follow the owner; see dialogs.rs).
+    settings_parent_minimized: bool,
+    about_parent_minimized: bool,
     icons: HashMap<String, egui::TextureHandle>,
     position_checked: bool,
     /// A collection enumeration is running on the worker (auto-fetch
@@ -595,6 +600,8 @@ impl FreecampApp {
             settings_search: String::new(),
             settings_jump: None,
             show_about: false,
+            settings_parent_minimized: false,
+            about_parent_minimized: false,
             icons: HashMap::new(),
             position_checked: false,
             collection_fetch_in_flight: false,
@@ -3058,6 +3065,19 @@ impl eframe::App for FreecampApp {
             self.display_speed_bps = smooth_speed_bps(self.display_speed_bps, 0.0);
         }
         self.update_window_state(ctx);
+        // Native modal dialogs block the main window only when they
+        // are real separate windows. On embedded-viewport backends
+        // (kittest, platforms without multi-window support) the
+        // dialog shares this viewport and its memory, so blocking
+        // here would break the dialog itself; see gui-limitations.md.
+        let native_modal_block = (self.show_settings || self.show_about) && !ctx.embed_viewports();
+        if native_modal_block {
+            // While a native modal dialog is open the main window
+            // must not keep keyboard focus: surrender text input in
+            // this (root) viewport every frame. The dialog runs in
+            // its own viewport with its own memory.
+            ctx.memory_mut(|m| m.stop_text_input());
+        }
 
         // Theme + palette.
         let palette = self.settings.palette.clone();
@@ -3171,6 +3191,28 @@ impl eframe::App for FreecampApp {
 
         self.bottom_panel_ui(ui, accent, danger);
         self.main_workspace_ui(ui, accent);
+
+        if native_modal_block {
+            // Invisible input blocker over the main window: a
+            // Foreground-layer click/drag sink with no fill, stroke
+            // or backdrop, so the main window looks unchanged while
+            // the native dialog is open. (eframe 0.38 has no
+            // owner/modal-disable API; see dialogs.rs.)
+            let blocker_ctx = ui.ctx().clone();
+            egui::Area::new(egui::Id::unique("modal_input_blocker"))
+                .order(egui::Order::Foreground)
+                .fixed_pos(egui::pos2(0.0, 0.0))
+                .show(&blocker_ctx, |ui| {
+                    ui.interact(
+                        Rect::from_min_size(
+                            egui::pos2(0.0, 0.0),
+                            blocker_ctx.content_rect().size(),
+                        ),
+                        egui::Id::unique("modal_input_block"),
+                        Sense::click_and_drag(),
+                    );
+                });
+        }
 
         self.settings_ui(ui.ctx());
         self.about_ui(ui.ctx());
@@ -5075,6 +5117,44 @@ mod tests {
         assert!((used - 720.0).abs() < 0.5, "columns use {used} px");
         assert!(columns.title >= 90.0);
         assert!(columns.duration >= 54.0);
+    }
+
+    #[test]
+    fn logo_raster_has_safe_padding() {
+        // The About logo must not touch the raster edges: the source
+        // SVG viewBox carries a margin around the symbol (the old
+        // tight viewBox clipped it on three sides at render time).
+        let img = crate::widgets::render_svg(
+            include_str!("../../../assets/icons/freecamp_logo.svg"),
+            256.0,
+        )
+        .expect("logo renders");
+        let [w, h] = img.resolution();
+        let (mut minx, mut miny, mut maxx, mut maxy) = (w, h, 0usize, 0usize);
+        for y in 0..h {
+            for x in 0..w {
+                if img.pixels()[y * w + x].a() > 0 {
+                    minx = minx.min(x);
+                    miny = miny.min(y);
+                    maxx = maxx.max(x);
+                    maxy = maxy.max(y);
+                }
+            }
+        }
+        assert!(maxx > minx && maxy > miny, "logo has visible pixels");
+        let min_pad = (w.min(h) as f32 * 0.05) as usize;
+        assert!(minx >= min_pad, "left padding {minx}px < {min_pad}px");
+        assert!(miny >= min_pad, "top padding {miny}px < {min_pad}px");
+        assert!(
+            w - 1 - maxx >= min_pad,
+            "right padding {}px < {min_pad}px",
+            w - 1 - maxx
+        );
+        assert!(
+            h - 1 - maxy >= min_pad,
+            "bottom padding {}px < {min_pad}px",
+            h - 1 - maxy
+        );
     }
 
     #[test]
@@ -8020,6 +8100,32 @@ mod tests {
     }
 
     #[test]
+    fn dialog_size_fits_monitor_and_position_centres_on_parent() {
+        use crate::layout::{dialog_position, dialog_size};
+        // 768px-high monitor: dialog stays inside with margin.
+        let size = dialog_size(
+            Some(egui::vec2(1366.0, 768.0)),
+            egui::vec2(760.0, 900.0),
+            24.0,
+        );
+        assert_eq!(size, egui::vec2(760.0, 720.0));
+        // Unknown monitor: desired size unchanged.
+        assert_eq!(
+            dialog_size(None, egui::vec2(760.0, 560.0), 24.0),
+            egui::vec2(760.0, 560.0)
+        );
+        let parent = Rect::from_min_size(egui::pos2(100.0, 50.0), egui::vec2(1200.0, 800.0));
+        assert_eq!(
+            dialog_position(Some(parent), egui::vec2(400.0, 200.0)),
+            egui::pos2(500.0, 350.0)
+        );
+        assert_eq!(
+            dialog_position(None, egui::vec2(400.0, 200.0)),
+            egui::pos2(100.0, 100.0)
+        );
+    }
+
+    #[test]
     fn pattern_tip_survives_hover_drag_and_inside_pointer() {
         assert!(pattern_tip_should_show(true, false, false));
         assert!(pattern_tip_should_show(false, true, false));
@@ -8345,7 +8451,7 @@ mod tests {
     }
 
     #[test]
-    fn kittest_settings_modal_escape_and_backdrop() {
+    fn kittest_settings_dialog_escape_and_blocking() {
         use egui_kittest::kittest::Queryable;
         let mut harness = egui_kittest::Harness::builder()
             .with_size([1200.0, 800.0])
@@ -8359,7 +8465,7 @@ mod tests {
             harness.query_by_label("Apply").is_some(),
             "settings dialog content visible"
         );
-        // Backdrop blocks the background: Fetch Links must not fire.
+        // The open dialog blocks the background: Fetch Links must not fire.
         harness.get_by_label("Fetch Links").click();
         harness.run();
         assert!(
@@ -8368,7 +8474,7 @@ mod tests {
                 .log
                 .iter()
                 .any(|(_, m)| m.contains("valid Bandcamp links")),
-            "modal backdrop blocks background clicks"
+            "open dialog blocks background clicks"
         );
         harness.key_press(egui::Key::Escape);
         harness.run();

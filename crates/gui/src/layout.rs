@@ -124,3 +124,26 @@ pub(crate) fn clamp_window_position(
     let y = pos[1].clamp(0.0, (monitor[1] - size[1]).max(0.0));
     (x, y)
 }
+
+/// Dialog size clamped to the monitor work area (with a margin), so a
+/// dialog never starts larger than the screen it opens on. Unknown
+/// monitor size keeps the desired size.
+pub(crate) fn dialog_size(monitor: Option<Vec2>, desired: Vec2, margin: f32) -> Vec2 {
+    let mut size = desired;
+    if let Some(m) = monitor {
+        if m.x > 0.0 && m.y > 0.0 && m.x.is_finite() && m.y.is_finite() {
+            size.x = size.x.min((m.x - 2.0 * margin).max(1.0));
+            size.y = size.y.min((m.y - 2.0 * margin).max(1.0));
+        }
+    }
+    size
+}
+
+/// Dialog position centred on the parent window's outer rect; falls
+/// back to a fixed offset when the parent rect is unknown (Wayland).
+pub(crate) fn dialog_position(parent_outer: Option<Rect>, size: Vec2) -> egui::Pos2 {
+    match parent_outer {
+        Some(r) => r.center() - size / 2.0,
+        None => egui::pos2(100.0, 100.0),
+    }
+}
