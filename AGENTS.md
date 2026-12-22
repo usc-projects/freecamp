@@ -31,6 +31,41 @@ its policies here.
 - Do not add or alter author/contributor credits, package authorship or program
   attribution unless the maintainer explicitly requests it.
 
+## GUI engineering requirements
+
+- Before implementing a common GUI behavior, inspect the APIs and official
+  examples for the exact egui/eframe version used by the workspace. Prefer
+  maintained built-in components and established crates over custom
+  implementations.
+- Do not recreate standard window, modal, layout, table, text-editing,
+  scrolling, docking or accessibility behavior without first checking the
+  framework and operating-system facilities.
+- If a custom implementation is still necessary, document which standard
+  options were evaluated, why they do not meet the requirements, and how the
+  custom behavior will be tested.
+- Use shared design tokens and reusable components for spacing, typography,
+  dimensions, borders and interaction states. Avoid scattered magic numbers
+  and per-screen variations of common controls.
+- Hover must not change widget geometry or border thickness. Keyboard focus
+  must remain visible and accessible without causing layout shifts.
+- Preserve existing Queue/Collection behavior when replacing their renderer.
+  A table implementation is not equivalent until selection, hierarchy,
+  sorting, resizing, autosize, scrolling, metadata synchronization, context
+  actions and large-list performance have been checked.
+- Do not delete a working renderer or component until the replacement passes
+  functional-equivalence tests and visual acceptance.
+- A successful build, Clippy run or unit-test suite does not prove GUI quality.
+  Desktop window behavior, DPI scaling, focus, minimize/restore, resizing and
+  visual layout must be checked on a real supported desktop platform.
+- Do not report visual acceptance unless it was actually performed. Include
+  reproducible screenshots for significant GUI changes.
+
+For the current GUI acceptance fixes, follow
+[GUI acceptance corrections](docs/tasks/gui-acceptance-corrections.md).
+This task supersedes earlier assumptions that Settings/About should be
+in-window egui::Modal overlays: the required behavior is separate movable
+native top-level dialogs that block their owner window.
+
 ## Git and release boundaries
 
 - Work on the task branch or pull-request branch specified for the task,

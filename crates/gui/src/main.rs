@@ -7,7 +7,19 @@
 //! arrive as [`worker::Event`]s, drained each frame. This keeps the UI responsive
 //! and gives the user full control (Fetch / Download / Stop).
 
+mod dialogs;
+mod layout;
+mod panels;
+mod table;
+mod theme;
+mod widgets;
 mod worker;
+
+use crate::dialogs::*;
+use crate::layout::*;
+use crate::table::*;
+use crate::theme::*;
+use crate::widgets::*;
 
 use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
@@ -15,32 +27,14 @@ use std::sync::Arc;
 
 use eframe::egui;
 use egui::containers::scroll_area::ScrollBarVisibility;
-use egui::{Align, Color32, Context, Key, Layout, Rect, RichText, Sense, Vec2};
-use lucide_static_svg::Icon;
+use egui::{Align, Color32, Context, Layout, Rect, RichText, Sense};
 use worker::{Command, DownloadItem, Event, LogLevel, RowDlState, TrackRow, Worker};
 
 use freecamp_core::bandcamp::url::{classify_url, UrlKind};
 use freecamp_core::config::RangeSelection;
 use freecamp_core::sanitize::sanitize_text;
 
-const SPLITTER: f32 = 9.0;
-const CHECK_W: f32 = 24.0;
-const COL_GAP: f32 = 6.0;
-const ICONS_W: f32 = 132.0;
-/// Minimum readable content width of the catalogue table:
-/// checkbox 24 + year 58 + artist 64 + album 80 + title 90 + time 54
-/// + audio 58 + format 84 + status 132 + gaps 36
-///   Sum of minimums is 680; rounded up for breathing room.
-const MIN_CONTENT_W: f32 = 720.0;
-const ALBUM_ROW_H: f32 = 28.0;
-const TRACK_ROW_H: f32 = 24.0;
 const BUTTON_ROW_H: f32 = 28.0;
-/// Inner padding inside framed panels/cards (GUI redesign design tokens).
-const PANEL_PAD: f32 = 10.0;
-/// Sort-direction triangle drawn in table headers (logical px).
-const SORT_TRI_W: f32 = 8.0;
-const SORT_TRI_H: f32 = 4.5;
-const COLLECTION_ROW_H: f32 = 28.0;
 
 /// About-dialog credits: single source mirrored from README `## Authors`.
 /// A test asserts every entry matches README.md verbatim, so the two
@@ -259,471 +253,6 @@ enum FlatRow {
     Gap,
 }
 
-/// A pending confirmation-dialog request.
-struct PendingConfirm {
-    slug: String,
-    title: String,
-    message: String,
-    action: ConfirmAction,
-}
-
-#[derive(Clone)]
-enum ConfirmAction {
-    RemoveAlbum { url: String },
-    RemoveGroup { domain: String },
-    ClearFreeList,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum SortCol {
-    Date,
-    Artist,
-    Title,
-    Duration,
-}
-
-/// Unified table columns for Queue and Collection (GUI redesign §4.3).
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum TableCol {
-    Year,
-    Artist,
-    Album,
-    Title,
-    Duration,
-    Audio,
-    Format,
-}
-
-impl TableCol {
-    fn from_sort_col(c: SortCol) -> Self {
-        match c {
-            SortCol::Date => TableCol::Year,
-            SortCol::Artist => TableCol::Artist,
-            SortCol::Title => TableCol::Album,
-            SortCol::Duration => TableCol::Duration,
-        }
-    }
-}
-
-/// Persisted width bounds per catalogue column.
-fn col_bounds(col: TableCol) -> (f32, f32) {
-    match col {
-        TableCol::Year => (58.0, 240.0),
-        TableCol::Artist => (64.0, 420.0),
-        TableCol::Album => (80.0, 640.0),
-        TableCol::Title => (90.0, 700.0),
-        TableCol::Duration => (54.0, 170.0),
-        TableCol::Audio => (58.0, 160.0),
-        TableCol::Format => (84.0, 240.0),
-    }
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum SettingsTab {
-    Appearance,
-    Downloads,
-    Artwork,
-    Free,
-    Config,
-}
-
-fn settings_tab_label(tab: SettingsTab) -> &'static str {
-    match tab {
-        SettingsTab::Appearance => "Appearance",
-        SettingsTab::Downloads => "Downloads",
-        SettingsTab::Artwork => "Artwork",
-        SettingsTab::Free => "Free downloads",
-        SettingsTab::Config => "Configuration",
-    }
-}
-
-/// One searchable Settings parameter (redesign §7.3). `field` is the
-/// stable id used by jump-to-field scrolling in the tab contents.
-struct SettingsIndexEntry {
-    tab: SettingsTab,
-    field: &'static str,
-    title: &'static str,
-    description: &'static str,
-    keywords: &'static str,
-}
-
-const SETTINGS_INDEX: &[SettingsIndexEntry] = &[
-    SettingsIndexEntry {
-        tab: SettingsTab::Appearance,
-        field: "theme",
-        title: "Theme",
-        description: "Interface theme: system, light or dark variants.",
-        keywords: "dark light system appearance color тема тёмная светлая",
-    },
-    SettingsIndexEntry {
-        tab: SettingsTab::Appearance,
-        field: "cover_size",
-        title: "Cover size",
-        description: "Artwork thumbnail size in the release list.",
-        keywords: "cover thumbnail artwork image cover_size размер обложка",
-    },
-    SettingsIndexEntry {
-        tab: SettingsTab::Appearance,
-        field: "range_selection",
-        title: "Range selection",
-        description: "Shift-click behaviour in the release list: add or invert.",
-        keywords: "shift click selection range range_selection invert add выделение",
-    },
-    SettingsIndexEntry {
-        tab: SettingsTab::Appearance,
-        field: "palette_background",
-        title: "Palette background",
-        description: "Custom background colour of the interface.",
-        keywords: "palette background colour color фон палитра",
-    },
-    SettingsIndexEntry {
-        tab: SettingsTab::Appearance,
-        field: "palette_surface",
-        title: "Palette surface",
-        description: "Custom surface colour of panels and buttons.",
-        keywords: "palette surface colour color панель фон",
-    },
-    SettingsIndexEntry {
-        tab: SettingsTab::Appearance,
-        field: "palette_text",
-        title: "Palette text",
-        description: "Custom text colour of the interface.",
-        keywords: "palette text colour color текст",
-    },
-    SettingsIndexEntry {
-        tab: SettingsTab::Appearance,
-        field: "palette_accent",
-        title: "Palette accent",
-        description: "Custom accent colour (selection, links, progress).",
-        keywords: "palette accent highlight colour color акцент",
-    },
-    SettingsIndexEntry {
-        tab: SettingsTab::Appearance,
-        field: "palette_progress",
-        title: "Palette progress",
-        description: "Primary progress-bar colour.",
-        keywords: "palette progress bar colour color прогресс полоса",
-    },
-    SettingsIndexEntry {
-        tab: SettingsTab::Appearance,
-        field: "palette_progress_alt",
-        title: "Palette progress alt",
-        description: "Secondary progress-bar colour.",
-        keywords: "palette progress alt bar colour color прогресс",
-    },
-    SettingsIndexEntry {
-        tab: SettingsTab::Appearance,
-        field: "status_yellow",
-        title: "Status colour: yellow",
-        description: "Colour for link/paid status icons.",
-        keywords: "status icon yellow link paid цвет статус",
-    },
-    SettingsIndexEntry {
-        tab: SettingsTab::Appearance,
-        field: "status_red",
-        title: "Status colour: red",
-        description: "Colour for copyright/unavailable status icons.",
-        keywords: "status icon red copyright unavailable цвет статус",
-    },
-    SettingsIndexEntry {
-        tab: SettingsTab::Appearance,
-        field: "status_blue",
-        title: "Status colour: blue",
-        description: "Colour for Creative Commons status icons.",
-        keywords: "status icon blue creative commons cc цвет статус",
-    },
-    SettingsIndexEntry {
-        tab: SettingsTab::Appearance,
-        field: "status_green",
-        title: "Status colour: green",
-        description: "Colour for available/free status icons.",
-        keywords: "status icon green available free colour цвет статус",
-    },
-    SettingsIndexEntry {
-        tab: SettingsTab::Appearance,
-        field: "status_orange",
-        title: "Status colour: orange",
-        description: "Colour for partial status icons.",
-        keywords: "status icon orange partial colour цвет статус",
-    },
-    SettingsIndexEntry {
-        tab: SettingsTab::Appearance,
-        field: "status_purple",
-        title: "Status colour: purple",
-        description: "Colour for delegated/packages status icons.",
-        keywords: "status icon purple delegated packages colour цвет статус",
-    },
-    SettingsIndexEntry {
-        tab: SettingsTab::Appearance,
-        field: "status_pink",
-        title: "Status colour: pink",
-        description: "Colour for track-artwork status icons.",
-        keywords: "status icon pink track artwork colour цвет статус",
-    },
-    SettingsIndexEntry {
-        tab: SettingsTab::Appearance,
-        field: "status_neutral",
-        title: "Status colour: neutral",
-        description: "Colour for neutral/info status icons.",
-        keywords: "status icon neutral info colour цвет статус",
-    },
-    SettingsIndexEntry {
-        tab: SettingsTab::Appearance,
-        field: "progress_gradient",
-        title: "Progress gradient",
-        description: "Progress-bar fill style: none, horizontal or vertical.",
-        keywords: "progress gradient style fill полоса прогресс градиент",
-    },
-    SettingsIndexEntry {
-        tab: SettingsTab::Appearance,
-        field: "progress_preset",
-        title: "Progress preset",
-        description: "Named progress-bar preset selection.",
-        keywords: "progress preset style полоса прогресс",
-    },
-    SettingsIndexEntry {
-        tab: SettingsTab::Downloads,
-        field: "download_path",
-        title: "Download path",
-        description: "Folder where downloads are saved.",
-        keywords: "path folder directory save downloads download_path папка путь загрузки",
-    },
-    SettingsIndexEntry {
-        tab: SettingsTab::Downloads,
-        field: "pattern",
-        title: "Pattern",
-        description: "foobar2000 title formatting pattern for output paths.",
-        keywords: "pattern format path title formatting шаблон путь",
-    },
-    SettingsIndexEntry {
-        tab: SettingsTab::Downloads,
-        field: "concurrent_files",
-        title: "Concurrent files",
-        description: "How many files download at the same time.",
-        keywords: "concurrent parallel files threads max_concurrent_files одновременно файлов",
-    },
-    SettingsIndexEntry {
-        tab: SettingsTab::Downloads,
-        field: "connections_per_file",
-        title: "Connections per file",
-        description: "Parallel connections used for a single file.",
-        keywords: "connections segments parallel file max_connections_per_file файл соединений",
-    },
-    SettingsIndexEntry {
-        tab: SettingsTab::Downloads,
-        field: "retries",
-        title: "Retries",
-        description: "Retry count for failed transfers.",
-        keywords: "retry attempts fail max_retries повтор попытки",
-    },
-    SettingsIndexEntry {
-        tab: SettingsTab::Downloads,
-        field: "retry_cooldown",
-        title: "Retry cooldown",
-        description: "Delay between retries, in seconds.",
-        keywords: "cooldown delay seconds retry retry_cooldown_secs пауза задержка",
-    },
-    SettingsIndexEntry {
-        tab: SettingsTab::Downloads,
-        field: "resume_downloads",
-        title: "Resume downloads",
-        description: "Automatically resume interrupted downloads.",
-        keywords: "resume continue interrupted downloads продолжить",
-    },
-    SettingsIndexEntry {
-        tab: SettingsTab::Downloads,
-        field: "delete_incomplete",
-        title: "Delete incomplete on failure",
-        description: "Delete partial files when a download ultimately fails.",
-        keywords: "delete incomplete partial failure cleanup delete_incomplete_on_failure удалять незавершённые",
-    },
-    SettingsIndexEntry {
-        tab: SettingsTab::Downloads,
-        field: "tags_modify",
-        title: "Modify tags",
-        description: "Write metadata tags into downloaded audio files.",
-        keywords: "tags modify write metadata тег изменить писать",
-    },
-    SettingsIndexEntry {
-        tab: SettingsTab::Downloads,
-        field: "tags_info_txt",
-        title: "Write info.txt",
-        description: "Write the release description file info.txt next to downloads.",
-        keywords: "info txt description file write_info_txt описание файл",
-    },
-    SettingsIndexEntry {
-        tab: SettingsTab::Artwork,
-        field: "save_in_folder",
-        title: "Save cover in folder",
-        description: "Write cover art files next to the tracks.",
-        keywords: "cover folder artwork save обложка папка",
-    },
-    SettingsIndexEntry {
-        tab: SettingsTab::Artwork,
-        field: "save_in_tags",
-        title: "Embed cover in tags",
-        description: "Embed artwork into audio file tags.",
-        keywords: "cover tags embed artwork тег обложка встроить",
-    },
-    SettingsIndexEntry {
-        tab: SettingsTab::Artwork,
-        field: "save_track_covers",
-        title: "Save per-track covers",
-        description: "Save individual artwork for every track.",
-        keywords: "track covers artwork per-track обложки треков",
-    },
-    SettingsIndexEntry {
-        tab: SettingsTab::Artwork,
-        field: "save_extra_artwork",
-        title: "Save extra artwork",
-        description: "Download additional album artwork images.",
-        keywords: "extra artwork bonus images дополнительное",
-    },
-    SettingsIndexEntry {
-        tab: SettingsTab::Artwork,
-        field: "save_profile_image",
-        title: "Save profile image",
-        description: "Download artist profile pictures.",
-        keywords: "profile image avatar picture профиль",
-    },
-    SettingsIndexEntry {
-        tab: SettingsTab::Artwork,
-        field: "save_top_bar_image",
-        title: "Save top bar image",
-        description: "Download artist top-bar artwork.",
-        keywords: "top bar banner image баннер",
-    },
-    SettingsIndexEntry {
-        tab: SettingsTab::Artwork,
-        field: "strip_alpha_covers",
-        title: "Strip alpha: covers",
-        description: "Remove transparency from cover images.",
-        keywords: "alpha transparent strip png covers прозрачность",
-    },
-    SettingsIndexEntry {
-        tab: SettingsTab::Artwork,
-        field: "strip_alpha_extra",
-        title: "Strip alpha: extra",
-        description: "Remove transparency from extra artwork.",
-        keywords: "alpha transparent strip png extra прозрачность",
-    },
-    SettingsIndexEntry {
-        tab: SettingsTab::Artwork,
-        field: "strip_alpha_misc",
-        title: "Strip alpha: misc",
-        description: "Remove transparency from profile/top-bar images.",
-        keywords: "alpha transparent strip png misc profile bar прозрачность",
-    },
-    SettingsIndexEntry {
-        tab: SettingsTab::Artwork,
-        field: "alpha_background",
-        title: "Alpha background",
-        description: "Background colour behind transparent PNG artwork.",
-        keywords: "alpha background png colour transparent png_alpha_background прозрачность фон",
-    },
-    SettingsIndexEntry {
-        tab: SettingsTab::Free,
-        field: "free_format",
-        title: "Free format",
-        description: "Audio format used for free downloads.",
-        keywords: "format flac mp3 free download формат бесплатные",
-    },
-    SettingsIndexEntry {
-        tab: SettingsTab::Free,
-        field: "free_limit",
-        title: "Free List limit",
-        description: "Maximum number of unique releases in the Free List.",
-        keywords: "limit maximum releases queue list_limit лимит очередь",
-    },
-    SettingsIndexEntry {
-        tab: SettingsTab::Free,
-        field: "free_country",
-        title: "Country",
-        description: "Store country for free-download availability checks.",
-        keywords: "country store region check страна магазин",
-    },
-    SettingsIndexEntry {
-        tab: SettingsTab::Free,
-        field: "free_postcode",
-        title: "Postcode",
-        description: "Postcode used for availability checks.",
-        keywords: "postcode zip postal индекс",
-    },
-    SettingsIndexEntry {
-        tab: SettingsTab::Free,
-        field: "check_providers",
-        title: "Check mail providers",
-        description: "Check disposable mailbox availability before use.",
-        keywords: "mail check providers availability почта провайдер",
-    },
-    SettingsIndexEntry {
-        tab: SettingsTab::Free,
-        field: "mail_providers",
-        title: "Mail providers",
-        description: "Disposable mailbox providers for free downloads.",
-        keywords: "mail provider mailbox disposable guerrilla mail.tm 1secmail почта",
-    },
-    SettingsIndexEntry {
-        tab: SettingsTab::Config,
-        field: "language",
-        title: "Language",
-        description: "Interface language tag (en, ru, ...).",
-        keywords: "language locale translation язык локализация",
-    },
-    SettingsIndexEntry {
-        tab: SettingsTab::Config,
-        field: "bandcamp_login",
-        title: "Bandcamp login",
-        description:
-            "Log in with username/email and password; CAPTCHA and email confirmation are supported.",
-        keywords: "bandcamp account login sign in password username email вход аккаунт пароль",
-    },
-    SettingsIndexEntry {
-        tab: SettingsTab::Config,
-        field: "bandcamp_identity",
-        title: "Identity cookie",
-        description: "Manual Bandcamp identity cookie value (alternative to login).",
-        keywords: "identity cookie manual session кука вход",
-    },
-    SettingsIndexEntry {
-        tab: SettingsTab::Config,
-        field: "config_location",
-        title: "Data location",
-        description: "Portable (next to the executable) or per-user storage.",
-        keywords: "location portable user profile storage данные расположение профиль",
-    },
-    SettingsIndexEntry {
-        tab: SettingsTab::Config,
-        field: "remembered_confirmations",
-        title: "Remembered confirmations",
-        description: "Stored answers to removal confirmations; reset them here.",
-        keywords: "confirmations remembered reset forget подтверждение сброс",
-    },
-];
-
-/// Settings search (redesign §7.3): case-insensitive, partial matches;
-/// every whitespace-separated query token must appear somewhere in the
-/// entry text, so word order does not matter.
-fn settings_search_matches(query: &str, entry: &SettingsIndexEntry) -> bool {
-    let tokens: Vec<String> = query
-        .to_lowercase()
-        .split_whitespace()
-        .map(str::to_owned)
-        .collect();
-    if tokens.is_empty() {
-        return false;
-    }
-    let hay = format!(
-        "{} {} {} {}",
-        entry.title,
-        entry.description,
-        entry.keywords,
-        settings_tab_label(entry.tab)
-    )
-    .to_lowercase();
-    tokens.iter().all(|t| hay.contains(t.as_str()))
-}
-
 /// Canonical standard metadata fields (Stage 4C inventory).
 const STANDARD_FIELDS: [&str; 18] = [
     "Artist",
@@ -783,13 +312,6 @@ fn merged_metadata_fields(settings: &freecamp_core::config::Settings) -> Vec<Met
         .collect()
 }
 
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum TriState {
-    Unchecked,
-    Partial,
-    Checked,
-}
-
 /// One persisted tracklist entry of a collection item (stable data
 /// restored from SQLite; never carries URLs).
 #[derive(Debug, Clone, PartialEq)]
@@ -800,20 +322,6 @@ struct CollectionTrackRow {
     artist: String,
     duration_secs: f64,
     formats: Vec<String>,
-}
-
-/// Local display ordering for the Collection view. `Bandcamp` keeps
-/// the persisted ledger order (newest fetch epoch, then position).
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
-enum CollectionSort {
-    #[default]
-    Bandcamp,
-    TitleAsc,
-    TitleDesc,
-    ArtistAsc,
-    ArtistDesc,
-    DurationAsc,
-    DurationDesc,
 }
 
 /// A purchased item in the user's collection.
@@ -833,142 +341,6 @@ struct CollectionRow {
     selected: bool,
 }
 
-/// Insert or update a collection row by stable identity
-/// (account + item_id + item_type). Updates preserve the existing
-/// row's position and selection; repeated fetch events never duplicate.
-fn upsert_collection_row(rows: &mut Vec<CollectionRow>, row: CollectionRow) {
-    if let Some(existing) = rows.iter_mut().find(|c| {
-        c.account == row.account && c.item_id == row.item_id && c.item_type == row.item_type
-    }) {
-        let selected = existing.selected;
-        *existing = row;
-        existing.selected = selected;
-    } else {
-        rows.push(row);
-    }
-}
-
-/// Indices of `rows` visible under a local filter + sort, computed
-/// over the FULL collection (never just the rendered window).
-/// Filter matches title/artist/item_type case-insensitively;
-/// `Bandcamp` order is the rows' persisted order. Sorting is stable
-/// and deterministic (ties keep persisted order), so the result is
-/// always a permutation of the matching set — no loss, no duplicates.
-/// Total known duration of a collection item (sum of its persisted
-/// tracklist; 0.0 when no tracklist/durations are known).
-fn collection_item_duration(row: &CollectionRow) -> f64 {
-    row.tracks.iter().map(|t| t.duration_secs.max(0.0)).sum()
-}
-
-fn collection_view_indices(
-    rows: &[CollectionRow],
-    filter: &str,
-    sort: CollectionSort,
-) -> Vec<usize> {
-    let q = filter.trim().to_lowercase();
-    let mut idx: Vec<usize> = rows
-        .iter()
-        .enumerate()
-        .filter(|(_, r)| {
-            q.is_empty()
-                || r.title.to_lowercase().contains(&q)
-                || r.artist
-                    .as_deref()
-                    .map(|a| a.to_lowercase().contains(&q))
-                    .unwrap_or(false)
-                || r.item_type.to_lowercase().contains(&q)
-        })
-        .map(|(i, _)| i)
-        .collect();
-    match sort {
-        CollectionSort::Bandcamp => {}
-        CollectionSort::TitleAsc => {
-            idx.sort_by(|&a, &b| {
-                rows[a]
-                    .title
-                    .to_lowercase()
-                    .cmp(&rows[b].title.to_lowercase())
-                    .then(a.cmp(&b))
-            });
-        }
-        CollectionSort::TitleDesc => {
-            idx.sort_by(|&a, &b| {
-                rows[b]
-                    .title
-                    .to_lowercase()
-                    .cmp(&rows[a].title.to_lowercase())
-                    .then(a.cmp(&b))
-            });
-        }
-        CollectionSort::ArtistAsc => {
-            idx.sort_by(|&a, &b| {
-                let ka = (
-                    rows[a].artist.as_deref().unwrap_or("").to_lowercase(),
-                    rows[a].title.to_lowercase(),
-                    a,
-                );
-                let kb = (
-                    rows[b].artist.as_deref().unwrap_or("").to_lowercase(),
-                    rows[b].title.to_lowercase(),
-                    b,
-                );
-                ka.cmp(&kb)
-            });
-        }
-        CollectionSort::ArtistDesc => {
-            idx.sort_by(|&a, &b| {
-                let ka = (
-                    rows[a].artist.as_deref().unwrap_or("").to_lowercase(),
-                    rows[a].title.to_lowercase(),
-                    a,
-                );
-                let kb = (
-                    rows[b].artist.as_deref().unwrap_or("").to_lowercase(),
-                    rows[b].title.to_lowercase(),
-                    b,
-                );
-                kb.cmp(&ka)
-            });
-        }
-        CollectionSort::DurationAsc => {
-            idx.sort_by(|&a, &b| {
-                collection_item_duration(&rows[a])
-                    .partial_cmp(&collection_item_duration(&rows[b]))
-                    .unwrap_or(std::cmp::Ordering::Equal)
-                    .then(a.cmp(&b))
-            });
-        }
-        CollectionSort::DurationDesc => {
-            idx.sort_by(|&a, &b| {
-                collection_item_duration(&rows[b])
-                    .partial_cmp(&collection_item_duration(&rows[a]))
-                    .unwrap_or(std::cmp::Ordering::Equal)
-                    .then(a.cmp(&b))
-            });
-        }
-    }
-    idx
-}
-
-#[derive(Default)]
-struct AlbumRowAction {
-    remove: bool,
-    clicked_row: bool,
-    toggle_album: Option<bool>,
-    toggle_expanded: bool,
-    open_url: Option<String>,
-    request_art: Option<u64>,
-}
-
-#[derive(Default)]
-struct TrackRowAction {
-    clicked_row: bool,
-    toggle_track: Option<bool>,
-    request_art: Option<u64>,
-    show_info: Option<(String, String)>,
-    open_url: Option<String>,
-}
-
 #[derive(Default)]
 struct MetaActions {
     add: bool,
@@ -978,17 +350,6 @@ struct MetaActions {
     clear_value: Option<usize>,
     keep_mine: Option<usize>,
     revert: Option<usize>,
-}
-
-#[derive(Clone, Copy)]
-struct Columns {
-    year: f32,
-    artist: f32,
-    album: f32,
-    title: f32,
-    duration: f32,
-    audio: f32,
-    format: f32,
 }
 
 /// The application state.
@@ -1090,7 +451,7 @@ struct FreecampApp {
     view: CatalogueView,
     row_cache: Vec<FlatRow>,
     row_prefix: Vec<f32>,
-    cache_key: Option<(String, SortCol, bool, u64)>,
+    cache_key: Option<(String, SortCol, bool, u64, freecamp_core::config::Density)>,
     list_version: u64,
     limit_warned: bool,
     pending_confirm: Option<PendingConfirm>,
@@ -1102,6 +463,11 @@ struct FreecampApp {
     /// Pending jump-to-field target after a search-result click.
     settings_jump: Option<&'static str>,
     show_about: bool,
+    /// Last seen root-minimized states, used to sync the native
+    /// Settings/About windows with the owner window (minimize and
+    /// restore follow the owner; see dialogs.rs).
+    settings_parent_minimized: bool,
+    about_parent_minimized: bool,
     icons: HashMap<String, egui::TextureHandle>,
     position_checked: bool,
     /// A collection enumeration is running on the worker (auto-fetch
@@ -1233,6 +599,8 @@ impl FreecampApp {
             settings_search: String::new(),
             settings_jump: None,
             show_about: false,
+            settings_parent_minimized: false,
+            about_parent_minimized: false,
             icons: HashMap::new(),
             position_checked: false,
             collection_fetch_in_flight: false,
@@ -2051,84 +1419,6 @@ impl FreecampApp {
             self.push_log(LogLevel::Info, format!("{}: confirmed", pending.slug));
         } else {
             self.push_log(LogLevel::Info, format!("{}: cancelled", pending.slug));
-        }
-    }
-
-    /// Track-description viewer (Stage 3E): shows the fetched individual
-    /// track description only; never the album description.
-    fn info_viewer_ui(&mut self, ctx: &Context) {
-        let Some((title, text)) = self.viewing_info.clone() else {
-            return;
-        };
-        let mut open = true;
-        let mut close_clicked = false;
-        egui::Window::new(format!("Track info — {title}"))
-            .open(&mut open)
-            .collapsible(false)
-            .resizable(true)
-            .default_width(420.0)
-            .anchor(egui::Align2::CENTER_CENTER, egui::vec2(0.0, 0.0))
-            .order(egui::Order::Foreground)
-            .show(ctx, |ui| {
-                egui::ScrollArea::vertical()
-                    .id_salt("track_info_scroll")
-                    .max_height(320.0)
-                    .show(ui, |ui| {
-                        ui.label(&text);
-                    });
-                if ui.button("Close").clicked() {
-                    close_clicked = true;
-                }
-            });
-        if close_clicked {
-            open = false;
-        }
-        if !open {
-            self.viewing_info = None;
-        }
-    }
-
-    fn confirm_ui(&mut self, ctx: &Context) {
-        let Some(pending) = &self.pending_confirm else {
-            return;
-        };
-        let mut decision: Option<bool> = None;
-        let mut remember = self.confirm_remember;
-        let title = pending.title.clone();
-        let message = pending.message.clone();
-        // `open` drives the window's visible close (✕) control; closing
-        // via ✕ is exactly No (including when Remember is checked).
-        let mut open = true;
-        egui::Window::new(&title)
-            .open(&mut open)
-            .collapsible(false)
-            .resizable(false)
-            .anchor(egui::Align2::CENTER_CENTER, egui::vec2(0.0, 0.0))
-            .order(egui::Order::Foreground)
-            .show(ctx, |ui| {
-                ui.label(&message);
-                ui.add_space(6.0);
-                ui.checkbox(&mut remember, "Remember my choice for this action");
-                ui.add_space(6.0);
-                ui.horizontal(|ui| {
-                    if ui.button("Yes").clicked() {
-                        decision = Some(true);
-                    }
-                    if ui.button("No").clicked() {
-                        decision = Some(false);
-                    }
-                });
-            });
-        self.confirm_remember = remember;
-        if !open && decision.is_none() {
-            decision = Some(false);
-        }
-        // Escape means No.
-        if decision.is_none() && ctx.input(|i| i.key_pressed(Key::Escape)) {
-            decision = Some(false);
-        }
-        if let Some(yes) = decision {
-            self.resolve_confirm(yes, remember);
         }
     }
 
@@ -3743,7 +3033,8 @@ impl FreecampApp {
 }
 
 impl eframe::App for FreecampApp {
-    fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
+    fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
+        let ctx = ui.ctx();
         self.drain_events();
         if self.snapshot_dirty
             && self.last_snapshot_write.elapsed() > std::time::Duration::from_secs(1)
@@ -3773,6 +3064,19 @@ impl eframe::App for FreecampApp {
             self.display_speed_bps = smooth_speed_bps(self.display_speed_bps, 0.0);
         }
         self.update_window_state(ctx);
+        // Native modal dialogs block the main window only when they
+        // are real separate windows. On embedded-viewport backends
+        // (kittest, platforms without multi-window support) the
+        // dialog shares this viewport and its memory, so blocking
+        // here would break the dialog itself; see gui-limitations.md.
+        let native_modal_block = (self.show_settings || self.show_about) && !ctx.embed_viewports();
+        if native_modal_block {
+            // While a native modal dialog is open the main window
+            // must not keep keyboard focus: surrender text input in
+            // this (root) viewport every frame. The dialog runs in
+            // its own viewport with its own memory.
+            ctx.memory_mut(|m| m.stop_text_input());
+        }
 
         // Theme + palette.
         let palette = self.settings.palette.clone();
@@ -3854,28 +3158,41 @@ impl eframe::App for FreecampApp {
         }
         ctx.set_visuals(visuals);
 
-        ctx.style_mut(|s| {
-            s.spacing.item_spacing = egui::vec2(8.0, 6.0);
-            s.spacing.button_padding = egui::vec2(9.0, 5.0);
-            s.spacing.indent = 12.0;
-            s.spacing.interact_size = egui::vec2(14.0, 14.0).max(s.spacing.interact_size);
+        let tokens = self.tokens();
+        ctx.style_mut_of(ctx.theme(), |s| {
+            s.spacing.item_spacing = tokens.item_spacing;
+            s.spacing.button_padding = tokens.button_padding;
+            s.spacing.indent = tokens.indent;
+            s.spacing.interact_size = tokens.interact_size;
             s.spacing.scroll = egui::style::ScrollStyle::solid();
-            s.spacing.scroll.bar_width = 8.0;
+            s.spacing.scroll.bar_width = tokens.scroll_bar_width;
             s.spacing.scroll.bar_inner_margin = 3.0;
             s.spacing.scroll.bar_outer_margin = 2.0;
             s.spacing.scroll.handle_min_length = 28.0;
-            s.text_styles
-                .insert(egui::TextStyle::Body, egui::FontId::proportional(14.0));
-            s.text_styles
-                .insert(egui::TextStyle::Button, egui::FontId::proportional(14.0));
-            s.text_styles
-                .insert(egui::TextStyle::Heading, egui::FontId::proportional(19.0));
-            s.text_styles
-                .insert(egui::TextStyle::Monospace, egui::FontId::monospace(13.5));
-            s.text_styles
-                .insert(egui::TextStyle::Small, egui::FontId::proportional(12.5));
+            s.text_styles.insert(
+                egui::TextStyle::Body,
+                egui::FontId::proportional(theme::FONT_BODY),
+            );
+            s.text_styles.insert(
+                egui::TextStyle::Button,
+                egui::FontId::proportional(theme::FONT_BODY),
+            );
+            s.text_styles.insert(
+                egui::TextStyle::Heading,
+                egui::FontId::proportional(theme::FONT_HEADING),
+            );
+            s.text_styles.insert(
+                egui::TextStyle::Monospace,
+                egui::FontId::monospace(theme::FONT_MONO),
+            );
+            s.text_styles.insert(
+                egui::TextStyle::Small,
+                egui::FontId::proportional(theme::FONT_SECONDARY),
+            );
             s.interaction.tooltip_delay = 0.5;
-            s.interaction.selectable_labels = true;
+            // Ordinary labels/headings are not mouse-selectable;
+            // log and metadata values opt in explicitly.
+            s.interaction.selectable_labels = false;
         });
 
         let accent = palette
@@ -3884,26 +3201,36 @@ impl eframe::App for FreecampApp {
             .unwrap_or(Color32::from_rgb(46, 160, 90));
         let danger = Color32::from_rgb(200, 60, 60);
 
-        if self.show_settings || self.show_about {
-            egui::Area::new("modal_blocker".into())
-                .fixed_pos(egui::pos2(0.0, 0.0))
+        self.bottom_panel_ui(ui, accent, danger);
+        self.main_workspace_ui(ui, accent);
+
+        if native_modal_block {
+            // Invisible input blocker over the main window: a
+            // Foreground-layer click/drag sink with no fill, stroke
+            // or backdrop, so the main window looks unchanged while
+            // the native dialog is open. (eframe 0.38 has no
+            // owner/modal-disable API; see dialogs.rs.)
+            let blocker_ctx = ui.ctx().clone();
+            egui::Area::new(egui::Id::unique("modal_input_blocker"))
                 .order(egui::Order::Foreground)
-                .show(ctx, |ui| {
-                    let (rect, _) =
-                        ui.allocate_exact_size(ctx.screen_rect().size(), Sense::click());
-                    ui.painter()
-                        .rect_filled(rect, 0.0, Color32::from_black_alpha(80));
+                .fixed_pos(egui::pos2(0.0, 0.0))
+                .show(&blocker_ctx, |ui| {
+                    ui.interact(
+                        Rect::from_min_size(
+                            egui::pos2(0.0, 0.0),
+                            blocker_ctx.content_rect().size(),
+                        ),
+                        egui::Id::unique("modal_input_block"),
+                        Sense::click_and_drag(),
+                    );
                 });
         }
 
-        self.bottom_panel_ui(ctx, accent, danger);
-        self.main_workspace_ui(ctx, accent);
-
-        self.settings_ui(ctx);
-        self.about_ui(ctx);
-        self.add_field_window(ctx);
-        self.confirm_ui(ctx);
-        self.info_viewer_ui(ctx);
+        self.settings_ui(ui.ctx());
+        self.about_ui(ui.ctx());
+        self.add_field_window(ui.ctx());
+        self.confirm_ui(ui.ctx());
+        self.info_viewer_ui(ui.ctx());
     }
 
     fn on_exit(&mut self, _gl: Option<&eframe::glow::Context>) {
@@ -3968,11 +3295,16 @@ impl FreecampApp {
         // viewport report) must not clobber them with maximized
         // geometry.
         if should_update_normal_bounds(viewport.maximized) {
-            if let Some(rect) = viewport.outer_rect {
-                self.settings.window.x = rect.min.x;
-                self.settings.window.y = rect.min.y;
-                self.settings.window.width = rect.width();
-                self.settings.window.height = rect.height();
+            // Persist the inner size (what `with_inner_size` restores)
+            // with the outer position (what `with_position` restores);
+            // unknown rects keep the previously stored geometry.
+            if let Some((x, y, w, h)) =
+                normal_window_bounds(viewport.inner_rect, viewport.outer_rect)
+            {
+                self.settings.window.x = x;
+                self.settings.window.y = y;
+                self.settings.window.width = w;
+                self.settings.window.height = h;
             }
         }
         if !self.position_checked {
@@ -3992,228 +3324,24 @@ impl FreecampApp {
         }
     }
 
-    fn current_speed_bps(&self) -> f64 {
-        let (Some(first), Some(last)) = (self.speed_samples.first(), self.speed_samples.last())
-        else {
-            return 0.0;
-        };
-        let dt = last.0.duration_since(first.0).as_secs_f64();
-        if dt < 0.2 || last.1 <= first.1 {
-            return 0.0;
-        }
-        (last.1 - first.1) as f64 / dt
-    }
-
-    fn download_status_text(&self) -> String {
-        if self.downloading || self.dl_files_total > 0 {
-            format!(
-                "Albums {}/{} · tracks {}/{} · failed {}",
-                self.dl_albums_done,
-                self.dl_albums_total,
-                self.dl_files_done,
-                self.dl_files_total,
-                self.dl_failed
-            )
-        } else {
-            "Idle".to_string()
-        }
-    }
-
-    fn bottom_panel_ui(&mut self, ctx: &Context, accent: Color32, danger: Color32) {
-        let default_path = default_download_dir();
-        let default_pattern = freecamp_core::config::Settings::default().pattern;
-        let mut pattern_rect: Option<Rect> = None;
-        let mut pattern_hovered = false;
-        let mut pattern_dragged = false;
-        egui::TopBottomPanel::bottom("bottom")
-            .frame(
-                egui::Frame::none()
-                    .fill(ctx.style().visuals.panel_fill)
-                    .inner_margin(egui::Margin::symmetric(16.0, 8.0)),
-            )
-            .show(ctx, |ui| {
-                ui.horizontal(|ui| {
-                    let total_w = ui.available_width();
-                    let left_w = (total_w * 0.44).clamp(300.0, 620.0);
-                    ui.vertical(|ui| {
-                        ui.set_width(left_w);
-                        ui.horizontal(|ui| {
-                            ui.label(self.translator.t("label.path"));
-                            let width = (left_w - 150.0).max(120.0);
-                            let path_response = ui.add(
-                                egui::TextEdit::singleline(&mut self.edit_settings().download_path)
-                                    .desired_width(width),
-                            );
-                            text_context_menu_with_default(
-                                ui,
-                                &path_response,
-                                &mut self.edit_settings().download_path,
-                                Some(&default_path),
-                            );
-                            if ui.button("Browse").clicked() {
-                                if let Some(p) = rfd::FileDialog::new().pick_folder() {
-                                    self.edit_settings().download_path = p.display().to_string();
-                                }
-                            }
-                        });
-                        ui.horizontal(|ui| {
-                            ui.label(self.translator.t("label.pattern"));
-                            let width = (left_w - 72.0).max(120.0);
-                            let pattern_response = ui.add(
-                                egui::TextEdit::singleline(&mut self.edit_settings().pattern)
-                                    .desired_width(width),
-                            );
-                            text_context_menu_with_default(
-                                ui,
-                                &pattern_response,
-                                &mut self.edit_settings().pattern,
-                                Some(&default_pattern),
-                            );
-                            pattern_rect = Some(pattern_response.rect);
-                            pattern_hovered = pattern_response.hovered();
-                            pattern_dragged = pattern_response.dragged();
-                        });
-                    });
-                    ui.add_space(12.0);
-                    Self::speed_ring_ui(ui, self.display_speed_bps, accent);
-                    ui.add_space(10.0);
-                    ui.vertical(|ui| {
-                        ui.add_space(6.0);
-                        ui.label(self.download_status_text());
-                        ui.label(
-                            RichText::new(format_speed(self.display_speed_bps))
-                                .weak()
-                                .size(12.0),
-                        );
-                    });
-                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                        if ui.button(self.translator.t("button.about")).clicked() {
-                            self.show_about = true;
-                        }
-                        if ui.button(self.translator.t("button.settings")).clicked() {
-                            self.show_settings = true;
-                        }
-                        if self.downloading {
-                            let (label, fill) = if self.paused {
-                                (self.translator.t("button.resume"), accent)
-                            } else {
-                                (self.translator.t("button.pause"), danger)
-                            };
-                            if ui
-                                .add(egui::Button::new(RichText::new(label).strong()).fill(fill))
-                                .clicked()
-                            {
-                                if self.paused {
-                                    self.worker.send(Command::Resume);
-                                    self.paused = false;
-                                    self.push_log(LogLevel::Info, "resumed");
-                                } else {
-                                    self.worker.send(Command::Pause);
-                                    self.paused = true;
-                                    self.push_log(LogLevel::Warn, "paused");
-                                }
-                            }
-                        } else if ui
-                            .add(
-                                egui::Button::new(
-                                    RichText::new(self.translator.t("button.download")).strong(),
-                                )
-                                .fill(accent),
-                            )
-                            .clicked()
-                        {
-                            match self.view {
-                                CatalogueView::FreeList => self.start_download(),
-                                CatalogueView::Collection => self.start_collection_download(),
-                            }
-                        }
-                    });
-                });
-            });
-        // Pattern help popup (redesign §5.2): stays open while the field
-        // is hovered/dragged or the pointer is inside the popup itself
-        // (scrolling wheel / scrollbar drag never dismisses it).
-        let pointer_pos = ctx.input(|i| i.pointer.hover_pos());
-        let pointer_in_tip = self
-            .pattern_tip_rect
-            .is_some_and(|r| pointer_pos.is_some_and(|p| r.contains(p)));
-        if pattern_tip_should_show(pattern_hovered, pattern_dragged, pointer_in_tip) {
-            if let Some(rect) = pattern_rect {
-                let tip_y = (rect.top() - 458.0).max(8.0);
-                let resp = egui::Area::new(egui::Id::new("pattern_help_area"))
-                    .order(egui::Order::Foreground)
-                    .fixed_pos(egui::pos2(rect.left(), tip_y))
-                    .show(ctx, |ui| {
-                        egui::Frame::popup(ui.style()).show(ui, |ui| {
-                            pattern_help_ui(ui);
-                        })
-                    });
-                self.pattern_tip_rect = Some(resp.response.rect);
-            }
-        } else {
-            self.pattern_tip_rect = None;
-        }
-    }
-
-    /// Circular download-speed indicator: arc fraction is relative to
-    /// 8 MiB/s (clamped); the numeric value in the centre is the real,
-    /// smoothed speed. Idle shows an explicit zero.
-    fn speed_ring_ui(ui: &mut egui::Ui, bps: f64, accent: Color32) {
-        let size = 56.0;
-        let (rect, _) = ui.allocate_exact_size(egui::vec2(size, size), Sense::hover());
-        let center = rect.center();
-        let r = size / 2.0 - 4.0;
-        let painter = ui.painter();
-        let track = ui.visuals().weak_text_color().gamma_multiply(0.35);
-        painter.circle_stroke(center, r, egui::Stroke::new(5.0_f32, track));
-        let frac = if bps > 0.5 {
-            (bps / (8.0 * 1024.0 * 1024.0)).clamp(0.03, 1.0)
-        } else {
-            0.0
-        };
-        if frac > 0.0 {
-            let steps = 48usize;
-            let mut pts = Vec::with_capacity(steps + 1);
-            for i in 0..=steps {
-                let a = -std::f32::consts::PI / 2.0
-                    + (std::f32::consts::TAU * frac as f32) * (i as f32 / steps as f32);
-                pts.push(center + egui::vec2(a.cos() * r, a.sin() * r));
-            }
-            painter.add(egui::Shape::line(pts, egui::Stroke::new(5.0_f32, accent)));
-        }
-        let (value, unit) = format_speed_parts(bps);
-        painter.text(
-            center + egui::vec2(0.0, -6.0),
-            egui::Align2::CENTER_CENTER,
-            value,
-            egui::FontId::proportional(13.0),
-            ui.visuals().strong_text_color(),
-        );
-        painter.text(
-            center + egui::vec2(0.0, 8.0),
-            egui::Align2::CENTER_CENTER,
-            unit,
-            egui::FontId::proportional(8.5),
-            ui.visuals().weak_text_color(),
-        );
-    }
-
-    fn main_workspace_ui(&mut self, ctx: &Context, accent: Color32) {
-        egui::CentralPanel::default().show(ctx, |ui| {
+    fn main_workspace_ui(&mut self, ui: &mut egui::Ui, accent: Color32) {
+        let tokens = self.tokens();
+        {
             let rect = ui.available_rect_before_wrap();
             if rect.width().max(rect.height()) < 1.0 {
                 return;
             }
-            // Outer window margin (redesign §2.1): at least 25 logical
-            // px at standard widths, tighter on small windows.
+            // Outer window margin (token scale, all four sides):
+            // 24 logical px at standard widths, tighter on small
+            // windows so the panes keep their minimum sizes.
             let pad = outer_pad(rect.width());
             let rect = Rect::from_min_max(
                 egui::pos2(rect.left() + pad, rect.top() + pad),
-                egui::pos2(rect.right() - pad, rect.bottom() - 8.0),
+                egui::pos2(rect.right() - pad, rect.bottom() - pad),
             );
             let total_w = rect.width();
             let total_h = rect.height();
-            let avail_w = (total_w - 2.0 * SPLITTER).max(1.0);
+            let avail_w = (total_w - 2.0 * tokens.splitter).max(1.0);
             let left_min = 240.0;
             let center_min = 430.0;
             let right_min = self.right_panel_min_width();
@@ -4228,11 +3356,11 @@ impl FreecampApp {
             // drag error or direction inversion.
             let s1 = Rect::from_min_size(
                 egui::pos2(rect.left() + left_w, rect.top()),
-                egui::vec2(SPLITTER, total_h),
+                egui::vec2(tokens.splitter, total_h),
             );
             let s2 = Rect::from_min_size(
                 egui::pos2(rect.left() + avail_w - right_w, rect.top()),
-                egui::vec2(SPLITTER, total_h),
+                egui::vec2(tokens.splitter, total_h),
             );
             let r1 = splitter_interaction(ui, "main_left_split", s1, true);
             let r2 = splitter_interaction(ui, "main_right_split", s2, true);
@@ -4262,16 +3390,19 @@ impl FreecampApp {
             let center_w = (avail_w - left_w - right_w).max(1.0);
             let s1 = Rect::from_min_size(
                 egui::pos2(rect.left() + left_w, rect.top()),
-                egui::vec2(SPLITTER, total_h),
+                egui::vec2(tokens.splitter, total_h),
             );
             let s2 = Rect::from_min_size(
                 egui::pos2(s1.right() + center_w, rect.top()),
-                egui::vec2(SPLITTER, total_h),
+                egui::vec2(tokens.splitter, total_h),
             );
             let left_rect = Rect::from_min_size(rect.min, egui::vec2(left_w, total_h));
+            // Centre-pane content keeps a tokenized inset from both
+            // splitters; the splitter hit zones stay outside it.
+            let inset = tokens.pane_inset;
             let center_rect = Rect::from_min_size(
-                egui::pos2(s1.right(), rect.top()),
-                egui::vec2(center_w, total_h),
+                egui::pos2(s1.right() + inset, rect.top()),
+                egui::vec2((center_w - 2.0 * inset).max(1.0), total_h),
             );
             let right_rect = Rect::from_min_size(
                 egui::pos2(s2.right(), rect.top()),
@@ -4320,164 +3451,11 @@ impl FreecampApp {
 
             paint_v_splitter(ui, s1, r1.hovered() || r1.dragged());
             paint_v_splitter(ui, s2, r2.hovered() || r2.dragged());
-        });
+        }
     }
 
     fn right_panel_min_width(&self) -> f32 {
         ((self.settings.cover_size as f32) + 34.0).max(280.0)
-    }
-
-    fn left_panel_ui(&mut self, ui: &mut egui::Ui, rect: Rect) {
-        let rect = rect.shrink(PANEL_PAD);
-        let avail_h = rect.height();
-        let min_link = 108.0;
-        let min_log = 78.0;
-        let mut link_h = (avail_h * self.link_ratio)
-            .clamp(min_link, (avail_h - min_log - SPLITTER).max(min_link));
-        let mut split_rect = Rect::from_min_size(
-            egui::pos2(rect.left(), rect.top() + link_h),
-            egui::vec2(rect.width(), SPLITTER),
-        );
-        let split_resp = splitter_interaction(ui, "left_split", split_rect, false);
-        if split_resp.double_clicked() {
-            self.link_ratio = 0.25;
-        } else if split_resp.dragged() {
-            if let Some(p) = ui.input(|i| i.pointer.interact_pos()) {
-                let new = (p.y - rect.top())
-                    .clamp(min_link, (avail_h - min_log - SPLITTER).max(min_link));
-                self.link_ratio = (new / avail_h.max(1.0)).clamp(0.08, 0.92);
-            }
-        }
-        link_h = (avail_h * self.link_ratio)
-            .clamp(min_link, (avail_h - min_log - SPLITTER).max(min_link));
-        split_rect = Rect::from_min_size(
-            egui::pos2(rect.left(), rect.top() + link_h),
-            egui::vec2(rect.width(), SPLITTER),
-        );
-        let input_h = link_h.max(48.0);
-
-        // Link editor: fixed height, no wrapping, own scroll state.
-        let input_rect =
-            Rect::from_min_size(rect.min, egui::vec2(rect.width(), input_h.min(link_h)));
-        ui.scope_builder(
-            egui::UiBuilder::new()
-                .id_salt("link_input_area")
-                .max_rect(input_rect),
-            |ui| {
-                ui.set_clip_rect(input_rect.intersect(ui.clip_rect()));
-                ui.set_min_size(input_rect.size());
-                egui::ScrollArea::both()
-                    .id_salt("links_scroll")
-                    .max_width(input_rect.width())
-                    .max_height(input_rect.height())
-                    .auto_shrink([false, false])
-                    .scroll_bar_visibility(ScrollBarVisibility::VisibleWhenNeeded)
-                    .drag_to_scroll(false)
-                    .show(ui, |ui| {
-                        let width = ui.available_width().max(80.0);
-                        let mut layouter = |ui: &egui::Ui, text: &str, _wrap: f32| {
-                            let job = egui::text::LayoutJob::simple(
-                                text.to_owned(),
-                                egui::FontId::monospace(13.0),
-                                ui.visuals().text_color(),
-                                f32::INFINITY,
-                            );
-                            ui.fonts(|f| f.layout_job(job))
-                        };
-                        let response = ui.add(
-                            egui::TextEdit::multiline(&mut self.link_input)
-                                .id_salt("links_input")
-                                .desired_rows(5)
-                                .desired_width(width)
-                                .clip_text(false)
-                                .layouter(&mut layouter)
-                                .hint_text("https://artist.bandcamp.com/album/..."),
-                        );
-                        text_context_menu(ui, &response, &mut self.link_input);
-                    });
-            },
-        );
-
-        // Full frame around the link editor (redesign §2.2).
-        ui.painter().rect_stroke(
-            input_rect.shrink(0.5),
-            6.0,
-            egui::Stroke::new(1.0_f32, ui.visuals().widgets.noninteractive.bg_stroke.color),
-        );
-
-        // Log.
-        let log_rect = Rect::from_min_max(
-            egui::pos2(rect.left(), split_rect.bottom()),
-            egui::pos2(rect.right(), rect.bottom()),
-        );
-        ui.painter()
-            .rect_filled(log_rect, 0.0, ui.visuals().extreme_bg_color);
-        let inner = log_rect.shrink(4.0);
-        let messages = self.log.clone();
-        let mut autoscroll = self.log_autoscroll;
-        let mut clear_log = false;
-        ui.scope_builder(
-            egui::UiBuilder::new()
-                .id_salt("log_area_scope")
-                .max_rect(inner),
-            |ui| {
-                ui.set_clip_rect(inner.intersect(ui.clip_rect()));
-                ui.set_min_size(inner.size());
-                ui.spacing_mut().item_spacing.y = 2.0;
-                let log_background =
-                    ui.interact(inner, egui::Id::new("log_context_area"), Sense::click());
-                log_background.context_menu(|ui| {
-                    ui.checkbox(&mut autoscroll, "Auto-scroll");
-                    if ui.button("Clear").clicked() {
-                        clear_log = true;
-                        ui.close_menu();
-                    }
-                });
-                egui::ScrollArea::vertical()
-                    .id_salt("log_scroll")
-                    .auto_shrink([false, false])
-                    .scroll_bar_visibility(ScrollBarVisibility::VisibleWhenNeeded)
-                    .drag_to_scroll(false)
-                    .stick_to_bottom(autoscroll)
-                    .show(ui, |ui| {
-                        for (lvl, msg) in &messages {
-                            let color = log_color(*lvl, ui.visuals());
-                            let mut job = egui::text::LayoutJob::simple(
-                                msg.clone(),
-                                egui::FontId::monospace(11.0),
-                                color,
-                                f32::INFINITY,
-                            );
-                            job.wrap.break_anywhere = true;
-                            job.justify = false;
-                            let response = ui.add(
-                                egui::Label::new(job)
-                                    .wrap()
-                                    .selectable(true)
-                                    .sense(Sense::click()),
-                            );
-                            response.context_menu(|ui| {
-                                ui.checkbox(&mut autoscroll, "Auto-scroll");
-                                if ui.button("Clear").clicked() {
-                                    clear_log = true;
-                                    ui.close_menu();
-                                }
-                            });
-                        }
-                    });
-            },
-        );
-        self.log_autoscroll = autoscroll;
-        if clear_log {
-            self.log.clear();
-        }
-        // Full frame around the log, including its bottom edge.
-        ui.painter().rect_stroke(
-            log_rect.shrink(0.5),
-            6.0,
-            egui::Stroke::new(1.0_f32, ui.visuals().widgets.noninteractive.bg_stroke.color),
-        );
-        paint_h_splitter(ui, split_rect, split_resp.hovered() || split_resp.dragged());
     }
 
     /// Centre-pane top bar (redesign §4.2): Fetch Links on the left,
@@ -4487,11 +3465,11 @@ impl FreecampApp {
         let mut fetch = false;
         let mut switch: Option<CatalogueView> = None;
         let mut clear_queue = false;
-        let frame = egui::Frame::none()
+        let frame = egui::Frame::default()
             .fill(ui.visuals().faint_bg_color)
             .stroke(ui.visuals().widgets.noninteractive.bg_stroke)
-            .rounding(egui::Rounding::same(6.0))
-            .inner_margin(egui::Margin::symmetric(PANEL_PAD, 6.0));
+            .corner_radius(egui::CornerRadius::same(6))
+            .inner_margin(egui::Margin::symmetric(self.tokens().panel_pad as i8, 6));
         frame.show(ui, |ui| {
             ui.horizontal(|ui| {
                 fetch = ui
@@ -4528,7 +3506,7 @@ impl FreecampApp {
                     qresp.context_menu(|ui| {
                         if ui.button("Clear list").clicked() {
                             clear_queue = true;
-                            ui.close_menu();
+                            ui.close();
                         }
                     });
                 });
@@ -4550,6 +3528,8 @@ impl FreecampApp {
     }
 
     fn collection_list_ui(&mut self, ui: &mut egui::Ui, rect: Rect, _accent: Color32) {
+        let row_h = self.tokens().collection_row_h;
+        let tokens = self.tokens();
         ui.set_clip_rect(rect.intersect(ui.clip_rect()));
         let indices = self.collection_indices();
         let mut retry = false;
@@ -4593,24 +3573,32 @@ impl FreecampApp {
                     ui,
                     "Collection is incomplete",
                     "Enumeration was interrupted before completion. Use Retry above to finish it.",
+                    self.tokens().panel_pad + 4.0,
                 );
             } else if self.identity_input.trim().is_empty() {
                 framed_empty_state(
                     ui,
                     "Collection",
                     "Sign in with Bandcamp in Settings → Configuration; the collection then refreshes automatically.",
+                    self.tokens().panel_pad + 4.0,
                 );
             } else {
                 framed_empty_state(
                     ui,
                     "Collection",
                     "No purchased items yet. The collection refreshes automatically after sign-in; use Retry to fetch now.",
+                    self.tokens().panel_pad + 4.0,
                 );
             }
             return;
         }
         if indices.is_empty() {
-            framed_empty_state(ui, "Collection", "No collection items match the filter.");
+            framed_empty_state(
+                ui,
+                "Collection",
+                "No collection items match the filter.",
+                self.tokens().panel_pad + 4.0,
+            );
             return;
         }
         // Same shared table component as Queue (redesign §4.3): same
@@ -4618,8 +3606,11 @@ impl FreecampApp {
         // dividers. Metadata the collection never exposed (Year,
         // Sample Rate, Bit Depth, Download Format) shows an explicit
         // placeholder; Duration is summed from the persisted tracklist.
-        let pane_w = (ui.available_width() - 16.0).max(120.0);
-        let content_w = pane_w.max(MIN_CONTENT_W);
+        // Table width follows the pane exactly: columns adapt via
+        // compute_columns, and a horizontal scrollbar appears only
+        // on real overflow (no forced minimum content width, so an
+        // empty table at standard widths never scrolls sideways).
+        let content_w = ui.available_width().max(120.0);
         let columns = self.columns_for(content_w);
         let header_state = {
             let all = indices.iter().all(|&i| self.collection[i].selected);
@@ -4663,6 +3654,7 @@ impl FreecampApp {
                 !self.downloading,
                 header_active,
                 header_sortable,
+                tokens,
             );
             if toggle_all {
                 header_toggle_all = true;
@@ -4677,7 +3669,11 @@ impl FreecampApp {
                 .id_salt("collection_scroll")
                 .auto_shrink([false, false])
                 .scroll_bar_visibility(ScrollBarVisibility::VisibleWhenNeeded)
-                .drag_to_scroll(false);
+                .scroll_source(egui::scroll_area::ScrollSource {
+                    scroll_bar: true,
+                    drag: egui::scroll_area::DragScroll::Never,
+                    mouse_wheel: true,
+                });
             if let Some(y) = pending_coll {
                 v_area = v_area.vertical_scroll_offset(y);
             }
@@ -4688,9 +3684,8 @@ impl FreecampApp {
                 let offset = (clip.min.y - content_top).max(0.0);
                 cap_coll_y = offset;
                 let total = indices.len();
-                let (start, end) =
-                    visible_range_uniform(total, COLLECTION_ROW_H, offset, clip.height());
-                let top_h = start as f32 * COLLECTION_ROW_H;
+                let (start, end) = visible_range_uniform(total, row_h, offset, clip.height());
+                let top_h = start as f32 * row_h;
                 if top_h > 0.0 {
                     ui.allocate_space(egui::vec2(1.0, top_h));
                 }
@@ -4699,13 +3694,13 @@ impl FreecampApp {
                     let c = &mut self.collection[idx];
                     let mut toggled = false;
                     ui.allocate_ui_with_layout(
-                        egui::vec2(ui.available_width(), COLLECTION_ROW_H),
+                        egui::vec2(ui.available_width(), row_h),
                         Layout::left_to_right(Align::Center),
                         |ui| {
                             ui.spacing_mut().item_spacing.y = 0.0;
                             ui.spacing_mut().item_spacing.x = 0.0;
                             ui.allocate_ui_with_layout(
-                                egui::vec2(CHECK_W, COLLECTION_ROW_H),
+                                egui::vec2(CHECK_W, row_h),
                                 Layout::left_to_right(Align::Center),
                                 |ui| {
                                     ui.add_space(3.0);
@@ -4717,29 +3712,22 @@ impl FreecampApp {
                             clickable_table_cell_colored(
                                 ui,
                                 columns.year,
-                                COLLECTION_ROW_H,
+                                row_h,
                                 "—",
                                 false,
                                 false,
                                 weak,
                             );
-                            data_gap(ui, COLLECTION_ROW_H, divider);
+                            data_gap(ui, row_h, divider);
                             let artist = c.artist.as_deref().unwrap_or("—");
-                            clickable_table_cell(
-                                ui,
-                                columns.artist,
-                                COLLECTION_ROW_H,
-                                artist,
-                                false,
-                                false,
-                            );
-                            data_gap(ui, COLLECTION_ROW_H, divider);
+                            clickable_table_cell(ui, columns.artist, row_h, artist, false, false);
+                            data_gap(ui, row_h, divider);
                             let is_album = c.item_type == "album";
                             if is_album {
                                 clickable_table_cell(
                                     ui,
                                     columns.album,
-                                    COLLECTION_ROW_H,
+                                    row_h,
                                     &c.title,
                                     true,
                                     false,
@@ -4748,14 +3736,14 @@ impl FreecampApp {
                                 clickable_table_cell_colored(
                                     ui,
                                     columns.album,
-                                    COLLECTION_ROW_H,
+                                    row_h,
                                     "—",
                                     false,
                                     false,
                                     weak,
                                 );
                             }
-                            data_gap(ui, COLLECTION_ROW_H, divider);
+                            data_gap(ui, row_h, divider);
                             let title_text = if is_album {
                                 if c.tracks.is_empty() {
                                     "—".to_string()
@@ -4768,18 +3756,18 @@ impl FreecampApp {
                             clickable_table_cell(
                                 ui,
                                 columns.title,
-                                COLLECTION_ROW_H,
+                                row_h,
                                 &title_text,
                                 false,
                                 false,
                             );
-                            data_gap(ui, COLLECTION_ROW_H, divider);
+                            data_gap(ui, row_h, divider);
                             let dur = collection_item_duration(c);
                             if dur > 0.0 {
                                 clickable_table_cell(
                                     ui,
                                     columns.duration,
-                                    COLLECTION_ROW_H,
+                                    row_h,
                                     &format_duration(dur),
                                     false,
                                     false,
@@ -4788,28 +3776,28 @@ impl FreecampApp {
                                 clickable_table_cell_colored(
                                     ui,
                                     columns.duration,
-                                    COLLECTION_ROW_H,
+                                    row_h,
                                     "—",
                                     false,
                                     false,
                                     weak,
                                 );
                             }
-                            data_gap(ui, COLLECTION_ROW_H, divider);
+                            data_gap(ui, row_h, divider);
                             clickable_table_cell_colored(
                                 ui,
                                 columns.audio,
-                                COLLECTION_ROW_H,
+                                row_h,
                                 "—",
                                 false,
                                 false,
                                 weak,
                             );
-                            data_gap(ui, COLLECTION_ROW_H, divider);
+                            data_gap(ui, row_h, divider);
                             clickable_table_cell_colored(
                                 ui,
                                 columns.format,
-                                COLLECTION_ROW_H,
+                                row_h,
                                 "—",
                                 false,
                                 false,
@@ -4821,7 +3809,7 @@ impl FreecampApp {
                         toggled_any = true;
                     }
                 }
-                let bottom_h = (total - end) as f32 * COLLECTION_ROW_H;
+                let bottom_h = (total - end) as f32 * row_h;
                 if bottom_h > 0.0 {
                     ui.allocate_space(egui::vec2(1.0, bottom_h));
                 }
@@ -4876,8 +3864,11 @@ impl FreecampApp {
     fn release_list_ui(&mut self, ui: &mut egui::Ui, rect: Rect, accent: Color32) {
         ui.set_clip_rect(rect.intersect(ui.clip_rect()));
         self.queue_filter_row_ui(ui);
-        let pane_w = (ui.available_width() - 16.0).max(120.0);
-        let content_w = pane_w.max(MIN_CONTENT_W);
+        // Table width follows the pane exactly: columns adapt via
+        // compute_columns, and a horizontal scrollbar appears only
+        // on real overflow (no forced minimum content width, so an
+        // empty table at standard widths never scrolls sideways).
+        let content_w = ui.available_width().max(120.0);
         let columns = self.columns_for(content_w);
         self.ensure_row_cache();
         let mut actions = ReleaseActions::default();
@@ -4902,6 +3893,7 @@ impl FreecampApp {
             } else {
                 "No albums match the filter."
             };
+            let tokens = self.tokens();
             let albums = &self.albums;
             let focused = &self.focused_rows;
             let collapsed = &self.collapsed_groups;
@@ -4937,6 +3929,7 @@ impl FreecampApp {
                     header_enabled,
                     header_active,
                     header_sortable,
+                    tokens,
                 );
                 if let Some(c) = autosize_click {
                     header_autosize = Some(c);
@@ -4956,7 +3949,11 @@ impl FreecampApp {
                     .id_salt("release_list_scroll")
                     .auto_shrink([false, false])
                     .scroll_bar_visibility(ScrollBarVisibility::VisibleWhenNeeded)
-                    .drag_to_scroll(false);
+                    .scroll_source(egui::scroll_area::ScrollSource {
+                        scroll_bar: true,
+                        drag: egui::scroll_area::DragScroll::Never,
+                        mouse_wheel: true,
+                    });
                 if let Some((_, py)) = pending_free {
                     v_area = v_area.vertical_scroll_offset(py);
                 }
@@ -4972,7 +3969,12 @@ impl FreecampApp {
                         ui.allocate_space(egui::vec2(1.0, top_h));
                     }
                     if row_cache.is_empty() {
-                        framed_empty_state(ui, "Queue", queue_empty_message);
+                        framed_empty_state(
+                            ui,
+                            "Queue",
+                            queue_empty_message,
+                            tokens.panel_pad + 4.0,
+                        );
                     }
                     for flat in &row_cache[start..end] {
                         match flat {
@@ -5015,6 +4017,7 @@ impl FreecampApp {
                                     divider,
                                     &status_colors,
                                     &configured_format,
+                                    tokens,
                                 );
                                 if action.clicked_row {
                                     actions.clicked_row = Some(row);
@@ -5059,6 +4062,7 @@ impl FreecampApp {
                                     divider,
                                     &status_colors,
                                     &configured_format,
+                                    tokens,
                                 );
                                 if taction.clicked_row {
                                     actions.clicked_row = Some(row);
@@ -5198,8 +4202,9 @@ impl FreecampApp {
         select_enabled: bool,
         active: Option<(TableCol, bool)>,
         sortable: &[TableCol],
+        tokens: theme::UiTokens,
     ) -> (bool, Option<TableCol>, Option<TableCol>) {
-        let h = 26.0;
+        let h = tokens.header_h;
         let mut toggle_all = false;
         let mut clicked_sort: Option<TableCol> = None;
         let mut autosize_click: Option<TableCol> = None;
@@ -5383,27 +4388,43 @@ impl FreecampApp {
             Sense::hover()
         };
         let (rect, response) = ui.allocate_exact_size(egui::vec2(width, height), sense);
-        let font = egui::FontId::proportional(13.0);
         let color = ui.visuals().weak_text_color();
-        let text_w = if dir.is_some() {
-            ui.fonts(|f| {
-                f.layout_no_wrap(text.to_owned(), font.clone(), color)
-                    .size()
-                    .x
-            })
-        } else {
-            0.0
-        };
-        let painter = ui.painter();
-        painter.text(
-            egui::pos2(rect.left() + 4.0, rect.center().y),
-            egui::Align2::LEFT_CENTER,
-            text,
-            font,
-            color,
+        // The text gets only the width left after the reserved arrow
+        // zone (sortable columns), so the triangle always has its
+        // fixed place inside the cell and text truncates inside the
+        // remaining space. A real Label widget (not painter text)
+        // keeps an accessibility node kittest can target by name.
+        let text_w = header_text_width(width, sortable);
+        let text_rect = Rect::from_min_max(
+            egui::pos2(rect.left() + 4.0, rect.top()),
+            egui::pos2(rect.left() + 4.0 + text_w, rect.bottom()),
         );
+        let label_clicked = ui
+            .scope_builder(
+                egui::UiBuilder::new()
+                    .max_rect(text_rect)
+                    .layout(Layout::left_to_right(Align::Center)),
+                |ui| {
+                    ui.set_clip_rect(text_rect.intersect(ui.clip_rect()));
+                    ui.spacing_mut().item_spacing.x = 0.0;
+                    ui.add_space(4.0);
+                    let lab = ui.add(
+                        egui::Label::new(
+                            RichText::new(text)
+                                .size(theme::FONT_TABLE_HEADER)
+                                .strong()
+                                .color(color),
+                        )
+                        .truncate()
+                        .sense(Sense::click()),
+                    );
+                    lab.clicked()
+                },
+            )
+            .inner;
+        let painter = ui.painter();
         if let Some(asc) = dir {
-            let cx = rect.left() + 4.0 + text_w + 4.0 + SORT_TRI_W / 2.0;
+            let cx = sort_arrow_center_x(rect);
             let cy = rect.center().y;
             let left = cx - SORT_TRI_W / 2.0;
             let right = cx + SORT_TRI_W / 2.0;
@@ -5428,7 +4449,7 @@ impl FreecampApp {
                 egui::Stroke::NONE,
             ));
         }
-        sortable && response.clicked()
+        sortable && (response.clicked() || label_clicked)
     }
 
     fn columns_for(&self, total: f32) -> Columns {
@@ -5612,6 +4633,7 @@ impl FreecampApp {
             self.sort_col,
             self.sort_asc,
             self.list_version,
+            self.settings.density,
         );
         if self.cache_key.as_ref() == Some(&key) {
             return;
@@ -5636,13 +4658,14 @@ impl FreecampApp {
             }
             rows.push(FlatRow::Gap);
         }
+        let tokens = self.tokens();
         let mut prefix: Vec<f32> = Vec::with_capacity(rows.len() + 1);
         prefix.push(0.0);
         for r in &rows {
             let h = match r {
-                FlatRow::Group { .. } => 25.0,
-                FlatRow::Album { .. } => ALBUM_ROW_H,
-                FlatRow::Track { .. } => TRACK_ROW_H,
+                FlatRow::Group { .. } => tokens.group_row_h,
+                FlatRow::Album { .. } => tokens.album_row_h,
+                FlatRow::Track { .. } => tokens.track_row_h,
                 FlatRow::Gap => 3.0,
             };
             prefix.push(prefix.last().copied().unwrap_or(0.0) + h);
@@ -5670,1296 +4693,6 @@ impl FreecampApp {
             })
             .collect()
     }
-
-    fn right_panel_ui(&mut self, ui: &mut egui::Ui) {
-        let rect = ui.max_rect();
-        ui.set_clip_rect(rect.intersect(ui.clip_rect()));
-        let frame = egui::Frame::none()
-            .fill(ui.visuals().panel_fill)
-            .stroke(ui.visuals().widgets.noninteractive.bg_stroke)
-            .rounding(egui::Rounding::same(6.0))
-            .inner_margin(egui::Margin::same(PANEL_PAD));
-        frame.show(ui, |ui| {
-            self.cover_ui(ui);
-            ui.add_space(6.0);
-            self.tag_ui(ui);
-        });
-    }
-
-    fn cover_ui(&mut self, ui: &mut egui::Ui) {
-        let max_w = (ui.available_width() - 8.0)
-            .max(40.0)
-            .min(self.settings.cover_size as f32);
-        let max_h = (ui.available_height() * 0.55)
-            .max(80.0)
-            .min(self.settings.cover_size as f32);
-        let target = self
-            .cover_color
-            .as_ref()
-            .map(|c| fit_aspect(c.size[0] as f32, c.size[1] as f32, max_w, max_h))
-            .unwrap_or_else(|| egui::vec2(max_w, max_w.min(max_h)));
-        if self.cover_image.is_none() {
-            if let Some(c) = self.cover_color.clone() {
-                self.cover_image = Some(ui.ctx().load_texture(
-                    "freecamp_cover",
-                    c,
-                    egui::TextureOptions::LINEAR,
-                ));
-            }
-        }
-        let area_h = target.y.max(40.0);
-        let (rect, response) =
-            ui.allocate_exact_size(egui::vec2(ui.available_width(), area_h), Sense::click());
-        let image_rect = Rect::from_center_size(rect.center(), target);
-        ui.painter()
-            .rect_filled(image_rect, 3.0, ui.visuals().faint_bg_color);
-        if self.cover_enabled {
-            if let Some(tex) = &self.cover_image {
-                ui.painter().image(
-                    tex.id(),
-                    image_rect,
-                    Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1.0, 1.0)),
-                    Color32::WHITE,
-                );
-            } else {
-                let text = if self.cover_loading {
-                    "Loading cover…"
-                } else {
-                    "No cover"
-                };
-                ui.painter().text(
-                    image_rect.center(),
-                    egui::Align2::CENTER_CENTER,
-                    text,
-                    egui::FontId::proportional(13.0),
-                    ui.visuals().weak_text_color(),
-                );
-            }
-        } else {
-            ui.painter().text(
-                image_rect.center(),
-                egui::Align2::CENTER_CENTER,
-                "cover disabled",
-                egui::FontId::proportional(13.0),
-                ui.visuals().weak_text_color(),
-            );
-        }
-        response.context_menu(|ui| {
-            ui.label("Size");
-            for s in [200u32, 250, 300] {
-                ui.radio_value(&mut self.settings.cover_size, s, format!("{s} px"));
-            }
-            ui.separator();
-            ui.checkbox(&mut self.cover_enabled, "Enable cover");
-        });
-    }
-
-    fn tag_ui(&mut self, ui: &mut egui::Ui) {
-        self.refresh_metadata_values();
-        let remaining = ui.available_height();
-        let frame = egui::Frame::none()
-            .fill(ui.visuals().faint_bg_color)
-            .stroke(ui.visuals().widgets.noninteractive.bg_stroke)
-            .rounding(egui::Rounding::same(4.0))
-            .inner_margin(egui::Margin::same(6.0));
-        let mut meta = MetaActions::default();
-        frame.show(ui, |ui| {
-            egui::ScrollArea::vertical()
-                .id_salt("metadata_scroll")
-                .max_height((remaining - 12.0).max(60.0))
-                .auto_shrink([false, false])
-                .scroll_bar_visibility(ScrollBarVisibility::VisibleWhenNeeded)
-                .drag_to_scroll(false)
-                .show(ui, |ui| {
-                    egui::Grid::new("metadata_table")
-                        .num_columns(2)
-                        .striped(true)
-                        .spacing([12.0, 4.0])
-                        .show(ui, |ui| {
-                            for i in 0..self.metadata.len() {
-                                let name = self.metadata[i].name.clone();
-                                let conflict = self.focused_conflict(&name);
-                                let label_response = ui
-                                    .allocate_ui_with_layout(
-                                        egui::vec2(112.0, 18.0),
-                                        Layout::left_to_right(Align::Center),
-                                        |ui| {
-                                            ui.add(
-                                                egui::Label::new(
-                                                    RichText::new(if conflict.is_some() {
-                                                        format!("{name} ⚠")
-                                                    } else {
-                                                        name.clone()
-                                                    })
-                                                    .size(13.0)
-                                                        .strong()
-                                                        .color(ui.visuals().weak_text_color()),
-                                                )
-                                                .truncate()
-                                                .sense(Sense::click()),
-                                            )
-                                        },
-                                    )
-                                    .inner;
-                                label_response.context_menu(|ui| {
-                                    metadata_context_menu(ui, i, &mut meta, conflict.is_some());
-                                });
-                                if let Some((was, now, yours)) = &conflict {
-                                    label_response.on_hover_text(format!(
-                                        "Bandcamp value changed:\nwas: {was}\nnow: {now}\nyours: {yours}"
-                                    ));
-                                }
-                                let multiline = self.metadata[i].multiline;
-                                if self.editing_metadata == Some(i) {
-                                    let id = egui::Id::new(format!("metadata_edit_{i}"));
-                                    let mut buf = std::mem::take(&mut self.edit_buffer);
-                                    let edit_width = (ui.available_width() - 4.0).max(80.0);
-                                    let response = if multiline {
-                                        egui::ScrollArea::vertical()
-                                            .id_salt(format!("metadata_edit_scroll_{i}"))
-                                            .max_height(84.0)
-                                            .show(ui, |ui| {
-                                                ui.add(
-                                                    egui::TextEdit::multiline(&mut buf)
-                                                        .id(id)
-                                                        .desired_rows(4)
-                                                        .desired_width(edit_width)
-                                                        .clip_text(true)
-                                                        .frame(false),
-                                                )
-                                            })
-                                            .inner
-                                    } else {
-                                        ui.add(
-                                            egui::TextEdit::singleline(&mut buf)
-                                                .id(id)
-                                                .desired_width(edit_width)
-                                                .clip_text(true)
-                                                .frame(false),
-                                        )
-                                    };
-                                    if self.editing_from_sentinel {
-                                        ui.label(
-                                            RichText::new(
-                                                "Values differ — enter a value to apply to all selected, or leave empty to keep them",
-                                            )
-                                            .small()
-                                            .color(ui.visuals().weak_text_color()),
-                                        );
-                                    }
-                                    if response.ctx.input(|inp| inp.key_pressed(Key::Escape)) {
-                                        self.editing_metadata = None;
-                                        self.edit_buffer.clear();
-                                        self.editing_from_sentinel = false;
-                                    } else if response.ctx.input(|inp| {
-                                        inp.key_pressed(Key::Enter) && !inp.modifiers.shift
-                                    }) || response.lost_focus()
-                                    {
-                                        self.edit_buffer = buf;
-                                        self.commit_metadata_edit(i);
-                                    } else {
-                                        self.edit_buffer = buf;
-                                    }
-                                } else {
-                                    // metadata_value() already encodes
-                                    // equal / differing / empty correctly.
-                                    let value = self.metadata[i].value.clone();
-                                    let mut job = egui::text::LayoutJob::simple(
-                                        value,
-                                        egui::FontId::proportional(14.0),
-                                        ui.visuals().text_color(),
-                                        f32::INFINITY,
-                                    );
-                                    job.wrap.break_anywhere = true;
-                                    let response = ui.add(
-                                        egui::Label::new(job)
-                                            .wrap()
-                                            .selectable(false)
-                                            .sense(Sense::click()),
-                                    );
-                                    if response.clicked() {
-                                        meta.start_edit = Some(i);
-                                    }
-                                    response.context_menu(|ui| {
-                                        metadata_context_menu(ui, i, &mut meta, conflict.is_some());
-                                    });
-                                }
-                                ui.end_row();
-                            }
-                        });
-                });
-        });
-
-        if meta.add {
-            self.new_field_name.clear();
-            self.show_add_field = true;
-        }
-        if meta.default {
-            self.reset_metadata_to_default();
-            self.stage_metadata_layout();
-        }
-        if let Some(i) = meta.remove {
-            if i < self.metadata.len() {
-                self.metadata.remove(i);
-                self.metadata_focus_sig.clear();
-                self.editing_metadata = None;
-                self.edit_buffer.clear();
-                self.stage_metadata_layout();
-            }
-        }
-        if let Some(i) = meta.start_edit {
-            if i < self.metadata.len() {
-                self.editing_from_sentinel = self.metadata[i].value == "<multiple values>";
-                self.editing_metadata = Some(i);
-                self.edit_buffer = self.edit_buffer_for(i);
-            }
-        }
-        if let Some(i) = meta.clear_value {
-            if i < self.metadata.len() {
-                let name = self.metadata[i].name.clone();
-                self.clear_metadata_field(&name);
-            }
-        }
-        if let Some(i) = meta.keep_mine {
-            if i < self.metadata.len() {
-                let name = self.metadata[i].name.clone();
-                self.resolve_field_conflict(&name, true);
-            }
-        }
-        if let Some(i) = meta.revert {
-            if i < self.metadata.len() {
-                let name = self.metadata[i].name.clone();
-                self.resolve_field_conflict(&name, false);
-            }
-        }
-    }
-
-    fn add_field_window(&mut self, ctx: &Context) {
-        if !self.show_add_field {
-            return;
-        }
-        let mut close = false;
-        let mut add = false;
-        egui::Window::new("Add field")
-            .collapsible(false)
-            .resizable(false)
-            .anchor(egui::Align2::CENTER_CENTER, egui::vec2(0.0, 0.0))
-            .order(egui::Order::Foreground)
-            .show(ctx, |ui| {
-                ui.label("Field name:");
-                let resp = ui
-                    .add(egui::TextEdit::singleline(&mut self.new_field_name).desired_width(220.0));
-                if resp.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter)) {
-                    add = true;
-                }
-                ui.horizontal(|ui| {
-                    if ui.button("Add").clicked() {
-                        add = true;
-                    }
-                    if ui.button("Cancel").clicked() {
-                        close = true;
-                    }
-                });
-            });
-        if add {
-            let name = sanitize_text(self.new_field_name.trim());
-            if !name.is_empty()
-                && !self
-                    .metadata
-                    .iter()
-                    .any(|f| f.name.eq_ignore_ascii_case(&name))
-            {
-                self.metadata.push(MetadataField {
-                    name,
-                    value: String::new(),
-                    multiline: false,
-                });
-                self.metadata_focus_sig.clear();
-                self.stage_metadata_layout();
-            }
-            close = true;
-        }
-        if close {
-            self.show_add_field = false;
-            self.new_field_name.clear();
-        }
-    }
-
-    /// Scroll the Settings content to a field after a search jump.
-    /// `top_left` is the cursor position captured just before the
-    /// field's row is rendered.
-    fn jump_to(&mut self, ui: &mut egui::Ui, field: &'static str, top_left: egui::Pos2) {
-        if self.settings_jump == Some(field) {
-            self.settings_jump = None;
-            let rect = Rect::from_min_size(top_left, egui::vec2(360.0, 28.0));
-            ui.scroll_to_rect(rect, Some(Align::Center));
-        }
-    }
-
-    /// Search-results pane shown instead of tab contents while the
-    /// query is non-empty (redesign §7.3). Each result names its
-    /// category; activating one jumps to that tab and field.
-    fn settings_search_results_ui(&mut self, ui: &mut egui::Ui) {
-        ui.heading("Search results");
-        ui.label(
-            RichText::new(format!("for \"{}\"", self.settings_search.trim()))
-                .weak()
-                .size(12.5),
-        );
-        ui.add_space(4.0);
-        let results: Vec<&SettingsIndexEntry> = SETTINGS_INDEX
-            .iter()
-            .filter(|e| settings_search_matches(&self.settings_search, e))
-            .collect();
-        if results.is_empty() {
-            framed_empty_state(
-                ui,
-                "No settings match",
-                "Try different words, or clear the search to browse by category.",
-            );
-            return;
-        }
-        let mut jump: Option<(&'static str, SettingsTab)> = None;
-        for e in results {
-            ui.horizontal(|ui| {
-                ui.allocate_ui_with_layout(
-                    egui::vec2(105.0, 20.0),
-                    Layout::left_to_right(Align::Center),
-                    |ui| {
-                        ui.label(RichText::new(settings_tab_label(e.tab)).weak().size(12.0));
-                    },
-                );
-                if ui.button(e.title).clicked() {
-                    jump = Some((e.field, e.tab));
-                }
-            });
-            ui.label(RichText::new(e.description).weak().size(12.5));
-            ui.separator();
-        }
-        if let Some((field, tab)) = jump {
-            self.settings_tab = tab;
-            self.settings_jump = Some(field);
-            self.settings_search.clear();
-        }
-    }
-
-    fn settings_ui(&mut self, ctx: &egui::Context) {
-        if !self.show_settings {
-            return;
-        }
-        // Draft model: ensure a staged copy exists and swap it into the
-        // live `settings` slot for the dialog's bindings. Swapped back at
-        // the end of this call; Apply commits, Cancel/close discards.
-        if self.settings_draft.is_none() {
-            self.settings_draft = Some(self.settings.clone());
-        }
-        if !self.draft_swapped {
-            let draft = self.settings_draft.as_mut().expect("draft exists");
-            std::mem::swap(&mut self.settings, draft);
-            self.draft_swapped = true;
-        }
-        self.settings_decision = None;
-        let this = self;
-        let settings_parent = ctx.input(|i| i.viewport().outer_rect);
-        let settings_pos = match settings_parent {
-            Some(r) => r.center() - egui::vec2(380.0, 260.0),
-            None => egui::pos2(100.0, 100.0),
-        };
-        ctx.show_viewport_immediate(
-            egui::ViewportId::from_hash_of("freecamp_settings"),
-            egui::ViewportBuilder::default()
-                .with_title("Settings")
-                .with_inner_size([760.0, 520.0])
-                .with_min_inner_size([640.0, 420.0])
-                .with_resizable(true)
-                .with_taskbar(false)
-                .with_position(settings_pos),
-            |child_ctx, _class| {
-                if child_ctx.input(|i| i.key_pressed(Key::Escape)) {
-                    this.show_settings = false;
-                    return;
-                }
-                if child_ctx.input(|i| i.viewport().close_requested()) {
-                    this.show_settings = false;
-                    return;
-                }
-                let this = &mut *this;
-                egui::CentralPanel::default().show(child_ctx, |ui| {
-                    ui.horizontal(|ui| {
-                        egui::SidePanel::left("settings_tabs")
-                            .exact_width(170.0)
-                            .show_inside(ui, |ui| {
-                                ui.add_space(8.0);
-                                ui.vertical(|ui| {
-                                    for (tab, label) in [
-                                        (SettingsTab::Appearance, "Appearance"),
-                                        (SettingsTab::Downloads, "Downloads"),
-                                        (SettingsTab::Artwork, "Artwork"),
-                                        (SettingsTab::Free, "Free downloads"),
-                                        (SettingsTab::Config, "Configuration"),
-                                    ] {
-                                        if ui
-                                            .selectable_label(this.settings_tab == tab, label)
-                                            .clicked()
-                                        {
-                                            this.settings_tab = tab;
-                                        }
-                                    }
-                                });
-                                ui.with_layout(Layout::bottom_up(Align::Min), |ui| {
-                                    let resp = ui.add(
-                                        egui::TextEdit::singleline(&mut this.settings_search)
-                                            .desired_width(150.0)
-                                            .hint_text("Search settings..."),
-                                    );
-                                    resp.on_hover_text(
-                                        "Filters settings by title, description and keywords. Word order does not matter.",
-                                    );
-                                    ui.label("Search settings:");
-                                });
-                            });
-                        egui::ScrollArea::vertical()
-                            .id_salt("settings_scroll")
-                            .auto_shrink([false, false])
-                            .scroll_bar_visibility(ScrollBarVisibility::VisibleWhenNeeded)
-                            .show(ui, |ui| {
-                                ui.add_space(8.0);
-                                if !this.settings_search.trim().is_empty() {
-                                    this.settings_search_results_ui(ui);
-                                } else {
-                                match this.settings_tab {
-                                    SettingsTab::Appearance => {
-                                        ui.heading(this.translator.t("heading.appearance"));
-                                        ui.horizontal(|ui| {
-                                            this.jump_to(ui, "theme", ui.cursor().min);
-                                            ui.label(this.translator.t("label.theme"));
-                                            let mut theme = this.settings.theme;
-                                            egui::ComboBox::from_id_salt("theme")
-                                                .selected_text(format!("{theme:?}"))
-                                                .show_ui(ui, |ui| {
-                                                    use freecamp_core::config::Theme;
-                                                    ui.selectable_value(
-                                                        &mut theme,
-                                                        Theme::System,
-                                                        "System",
-                                                    );
-                                                    ui.selectable_value(
-                                                        &mut theme,
-                                                        Theme::Light,
-                                                        "Light",
-                                                    );
-                                                    ui.selectable_value(
-                                                        &mut theme,
-                                                        Theme::Dark,
-                                                        "Dark",
-                                                    );
-                                                    ui.selectable_value(
-                                                        &mut theme,
-                                                        Theme::DarkGray,
-                                                        "Dark gray",
-                                                    );
-                                                    ui.selectable_value(
-                                                        &mut theme,
-                                                        Theme::LightGray,
-                                                        "Light gray",
-                                                    );
-                                                    ui.selectable_value(
-                                                        &mut theme,
-                                                        Theme::Neutral,
-                                                        "Neutral",
-                                                    );
-                                                });
-                                            this.settings.theme = theme;
-                                            this.dark = theme_is_dark(theme);
-                                        });
-                                        ui.horizontal(|ui| {
-                                            this.jump_to(ui, "cover_size", ui.cursor().min);
-                                            ui.label(this.translator.t("label.cover_size"));
-                                            let mut size = this.settings.cover_size;
-                                            egui::ComboBox::from_id_salt("cover_size")
-                                                .selected_text(format!("{size} px"))
-                                                .show_ui(ui, |ui| {
-                                                    for s in [200u32, 250, 300] {
-                                                        ui.selectable_value(
-                                                            &mut size,
-                                                            s,
-                                                            format!("{s} px"),
-                                                        );
-                                                    }
-                                                });
-                                            this.settings.cover_size = size;
-                                        });
-                                        ui.add_space(6.0);
-                                        this.jump_to(ui, "range_selection", ui.cursor().min);
-                                        ui.label("Range selection in release list:");
-                                        ui.horizontal(|ui| {
-                                            ui.selectable_value(
-                                                &mut this.settings.range_selection,
-                                                RangeSelection::Add,
-                                                "Add",
-                                            );
-                                            ui.selectable_value(
-                                                &mut this.settings.range_selection,
-                                                RangeSelection::Invert,
-                                                "Invert",
-                                            );
-                                        });
-                                        ui.add_space(6.0);
-                                        ui.label(this.translator.t("label.palette"));
-                                        let bg_label = this.translator.t("label.background");
-                                        let surface_label = this.translator.t("label.surface");
-                                        let text_label = this.translator.t("label.text");
-                                        let accent_label = this.translator.t("label.accent");
-                                        let progress_label = this.translator.t("label.progress");
-                                        let progress_alt_label =
-                                            this.translator.t("label.progress_alt");
-                                        this.jump_to(ui, "palette_background", ui.cursor().min);
-                                        color_row(
-                                            ui,
-                                            &bg_label,
-                                            &mut this.settings.palette.background,
-                                            Color32::from_rgb(30, 30, 30),
-                                        );
-                                        this.jump_to(ui, "palette_surface", ui.cursor().min);
-                                        color_row(
-                                            ui,
-                                            &surface_label,
-                                            &mut this.settings.palette.surface,
-                                            Color32::from_rgb(45, 45, 45),
-                                        );
-                                        this.jump_to(ui, "palette_text", ui.cursor().min);
-                                        color_row(
-                                            ui,
-                                            &text_label,
-                                            &mut this.settings.palette.text,
-                                            Color32::from_rgb(230, 230, 230),
-                                        );
-                                        this.jump_to(ui, "palette_accent", ui.cursor().min);
-                                        color_row(
-                                            ui,
-                                            &accent_label,
-                                            &mut this.settings.palette.accent,
-                                            Color32::from_rgb(46, 160, 90),
-                                        );
-                                        this.jump_to(ui, "palette_progress", ui.cursor().min);
-                                        color_row(
-                                            ui,
-                                            &progress_label,
-                                            &mut this.settings.palette.progress,
-                                            Color32::from_rgb(46, 160, 90),
-                                        );
-                                        this.jump_to(ui, "palette_progress_alt", ui.cursor().min);
-                                        color_row(
-                                            ui,
-                                            &progress_alt_label,
-                                            &mut this.settings.palette.progress_alt,
-                                            Color32::from_rgb(120, 220, 140),
-                                        );
-                                        if ui.button("Reset palette").clicked() {
-                                            this.settings.palette = Default::default();
-                                        }
-                                        ui.add_space(6.0);
-                                        ui.label("Status icon colours");
-                                        this.jump_to(ui, "status_yellow", ui.cursor().min);
-                                        status_color_row(
-                                            ui,
-                                            "Yellow (link / paid)",
-                                            &mut this.settings.status_colors.yellow,
-                                        );
-                                        this.jump_to(ui, "status_red", ui.cursor().min);
-                                        status_color_row(
-                                            ui,
-                                            "Red (copyright / unavailable)",
-                                            &mut this.settings.status_colors.red,
-                                        );
-                                        this.jump_to(ui, "status_blue", ui.cursor().min);
-                                        status_color_row(
-                                            ui,
-                                            "Blue (Creative Commons)",
-                                            &mut this.settings.status_colors.blue,
-                                        );
-                                        this.jump_to(ui, "status_green", ui.cursor().min);
-                                        status_color_row(
-                                            ui,
-                                            "Green (available / free)",
-                                            &mut this.settings.status_colors.green,
-                                        );
-                                        this.jump_to(ui, "status_orange", ui.cursor().min);
-                                        status_color_row(
-                                            ui,
-                                            "Orange (partial)",
-                                            &mut this.settings.status_colors.orange,
-                                        );
-                                        this.jump_to(ui, "status_purple", ui.cursor().min);
-                                        status_color_row(
-                                            ui,
-                                            "Purple (delegated / packages)",
-                                            &mut this.settings.status_colors.purple,
-                                        );
-                                        this.jump_to(ui, "status_pink", ui.cursor().min);
-                                        status_color_row(
-                                            ui,
-                                            "Pink (track artwork)",
-                                            &mut this.settings.status_colors.pink,
-                                        );
-                                        this.jump_to(ui, "status_neutral", ui.cursor().min);
-                                        status_color_row(
-                                            ui,
-                                            "Neutral (info)",
-                                            &mut this.settings.status_colors.neutral,
-                                        );
-                                        if ui.button("Reset status colours").clicked() {
-                                            this.settings.status_colors = Default::default();
-                                        }
-                                        ui.horizontal(|ui| {
-                                            this.jump_to(ui, "progress_gradient", ui.cursor().min);
-                                            ui.label(this.translator.t("label.gradient"));
-                                            let mut g =
-                                                this.settings.progress_style.gradient.clone();
-                                            egui::ComboBox::from_id_salt("gradient")
-                                                .selected_text(if g.is_empty() {
-                                                    "none"
-                                                } else {
-                                                    &g
-                                                })
-                                                .show_ui(ui, |ui| {
-                                                    for v in ["none", "horizontal", "vertical"] {
-                                                        ui.selectable_value(
-                                                            &mut g,
-                                                            v.to_string(),
-                                                            v,
-                                                        );
-                                                    }
-                                                });
-                                            this.settings.progress_style.gradient = g;
-                                        });
-                                        ui.horizontal(|ui| {
-                                            this.jump_to(ui, "progress_preset", ui.cursor().min);
-                                            ui.label(this.translator.t("label.preset"));
-                                            ui.add(
-                                                egui::TextEdit::singleline(
-                                                    &mut this.settings.progress_style.preset,
-                                                )
-                                                .desired_width(160.0),
-                                            );
-                                        });
-                                    }
-                                    SettingsTab::Downloads => {
-                                        ui.heading(this.translator.t("heading.downloads"));
-                                        ui.horizontal(|ui| {
-                                            ui.label(this.translator.t("label.path"));
-                                            this.jump_to(ui, "download_path", ui.cursor().min);
-                                            ui.add(
-                                                egui::TextEdit::singleline(
-                                                    &mut this.settings.download_path,
-                                                )
-                                                .desired_width(360.0),
-                                            );
-                                            if icon_button(
-                                                ui,
-                                                &mut this.icons,
-                                                Icon::FolderOpen,
-                                                18.0,
-                                            )
-                                            .clicked()
-                                            {
-                                                if let Some(p) =
-                                                    rfd::FileDialog::new().pick_folder()
-                                                {
-                                                    this.settings.download_path =
-                                                        p.display().to_string();
-                                                }
-                                            }
-                                        });
-                                        ui.horizontal(|ui| {
-                                            ui.label(this.translator.t("label.pattern"));
-                                            this.jump_to(ui, "pattern", ui.cursor().min);
-                                            ui.add(
-                                                egui::TextEdit::singleline(
-                                                    &mut this.settings.pattern,
-                                                )
-                                                .desired_width(420.0),
-                                            );
-                                        });
-                                        ui.horizontal(|ui| {
-                                            this.jump_to(ui, "concurrent_files", ui.cursor().min);
-                                            this.jump_to(ui, "connections_per_file", ui.cursor().min);
-                                            ui.label("Concurrent files:");
-                                            ui.add(
-                                                egui::DragValue::new(
-                                                    &mut this
-                                                        .settings
-                                                        .download
-                                                        .max_concurrent_files,
-                                                )
-                                                .range(1..=16),
-                                            );
-                                            ui.label("Connections/file:");
-                                            ui.add(
-                                                egui::DragValue::new(
-                                                    &mut this
-                                                        .settings
-                                                        .download
-                                                        .max_connections_per_file,
-                                                )
-                                                .range(1..=16),
-                                            );
-                                        });
-                                        ui.horizontal(|ui| {
-                                            this.jump_to(ui, "retries", ui.cursor().min);
-                                            this.jump_to(ui, "retry_cooldown", ui.cursor().min);
-                                            this.jump_to(ui, "resume_downloads", ui.cursor().min);
-                                            ui.label("Retries:");
-                                            ui.add(
-                                                egui::DragValue::new(
-                                                    &mut this.settings.download.max_retries,
-                                                )
-                                                .range(0..=20),
-                                            );
-                                            ui.label("Cooldown (s):");
-                                            ui.add(
-                                                egui::DragValue::new(
-                                                    &mut this.settings.download.retry_cooldown_secs,
-                                                )
-                                                .range(0..=120),
-                                            );
-                                            ui.checkbox(
-                                                &mut this.settings.download.resume,
-                                                "Resume",
-                                            );
-                                        });
-                                        this.jump_to(ui, "delete_incomplete", ui.cursor().min);
-                                        ui.checkbox(
-                                            &mut this.settings.download.delete_incomplete_on_failure,
-                                            "Delete incomplete on failure",
-                                        );
-                                        ui.add_space(6.0);
-                                        ui.label("Tags:");
-                                        this.jump_to(ui, "tags_modify", ui.cursor().min);
-                                        ui.checkbox(
-                                            &mut this.settings.tags.modify_tags,
-                                            "Modify tags",
-                                        );
-                                        this.jump_to(ui, "tags_info_txt", ui.cursor().min);
-                                        ui.checkbox(
-                                            &mut this.settings.tags.write_info_txt,
-                                            "Write info.txt",
-                                        );
-                                    }
-                                    SettingsTab::Artwork => {
-                                        ui.heading(this.translator.t("heading.artwork"));
-                                        this.jump_to(ui, "save_in_folder", ui.cursor().min);
-                                        ui.checkbox(
-                                            &mut this.settings.artwork.save_in_folder,
-                                            "Save cover in folder",
-                                        );
-                                        this.jump_to(ui, "save_in_tags", ui.cursor().min);
-                                        ui.checkbox(
-                                            &mut this.settings.artwork.save_in_tags,
-                                            "Embed cover in tags",
-                                        );
-                                        this.jump_to(ui, "save_track_covers", ui.cursor().min);
-                                        ui.checkbox(
-                                            &mut this.settings.artwork.save_track_covers,
-                                            "Save per-track covers",
-                                        );
-                                        this.jump_to(ui, "save_extra_artwork", ui.cursor().min);
-                                        ui.checkbox(
-                                            &mut this.settings.artwork.save_extra_artwork,
-                                            "Save extra artwork",
-                                        );
-                                        this.jump_to(ui, "save_profile_image", ui.cursor().min);
-                                        ui.checkbox(
-                                            &mut this.settings.artwork.save_profile_image,
-                                            "Save profile image",
-                                        );
-                                        this.jump_to(ui, "save_top_bar_image", ui.cursor().min);
-                                        ui.checkbox(
-                                            &mut this.settings.artwork.save_top_bar_image,
-                                            "Save top bar image",
-                                        );
-                                        ui.add_space(6.0);
-                                        this.jump_to(ui, "strip_alpha_covers", ui.cursor().min);
-                                        ui.checkbox(
-                                            &mut this.settings.artwork.strip_alpha_covers,
-                                            "Strip alpha: covers",
-                                        );
-                                        this.jump_to(ui, "strip_alpha_extra", ui.cursor().min);
-                                        ui.checkbox(
-                                            &mut this.settings.artwork.strip_alpha_extra,
-                                            "Strip alpha: extra",
-                                        );
-                                        this.jump_to(ui, "strip_alpha_misc", ui.cursor().min);
-                                        ui.checkbox(
-                                            &mut this.settings.artwork.strip_alpha_misc,
-                                            "Strip alpha: misc (profile/bar)",
-                                        );
-                                        let bg = this.settings.artwork.png_alpha_background;
-                                        ui.horizontal(|ui| {
-                                            this.jump_to(ui, "alpha_background", ui.cursor().min);
-                                            ui.label("Alpha background:");
-                                            let mut rgb =
-                                                egui::Color32::from_rgb(bg[0], bg[1], bg[2]);
-                                            ui.color_edit_button_srgba(&mut rgb);
-                                            this.settings.artwork.png_alpha_background =
-                                                [rgb.r(), rgb.g(), rgb.b()];
-                                        });
-                                    }
-                                    SettingsTab::Free => {
-                                        ui.heading(this.translator.t("heading.free"));
-                                        ui.horizontal(|ui| {
-                                            ui.label("Format:");
-                                            let mut fmt = this.settings.free.format.clone();
-                                            this.jump_to(ui, "free_format", ui.cursor().min);
-                                            egui::ComboBox::from_id_salt("free_format")
-                                                .selected_text(if fmt.is_empty() {
-                                                    "FLAC"
-                                                } else {
-                                                    &fmt
-                                                })
-                                                .show_ui(ui, |ui| {
-                                                    for v in [
-                                                        "FLAC", "MP3 V0", "MP3 320", "AAC", "OGG",
-                                                        "ALAC", "WAV", "AIFF",
-                                                    ] {
-                                                        ui.selectable_value(
-                                                            &mut fmt,
-                                                            v.to_string(),
-                                                            v,
-                                                        );
-                                                    }
-                                                });
-                                            this.settings.free.format = fmt;
-                                        });
-                                        ui.horizontal(|ui| {
-                                            this.jump_to(ui, "free_limit", ui.cursor().min);
-                                            ui.label("Free List limit:");
-                                            let mut limit = this.settings.free.list_limit;
-                                            ui.add(
-                                                egui::DragValue::new(&mut limit)
-                                                    .range(1..=9999)
-                                                    .speed(10),
-                                            );
-                                            this.settings.free.list_limit = limit;
-                                            ui.label("(unique releases, default 1000)");
-                                        });
-                                        ui.horizontal(|ui| {
-                                            ui.label("Country:");
-                                            let mut country = this.settings.free.country.clone();
-                                            this.jump_to(ui, "free_country", ui.cursor().min);
-                                            egui::ComboBox::from_id_salt("free_country")
-                                                .selected_text(if country.is_empty() {
-                                                    "United States"
-                                                } else {
-                                                    &country
-                                                })
-                                                .show_ui(ui, |ui| {
-                                                    for v in COUNTRIES {
-                                                        ui.selectable_value(
-                                                            &mut country,
-                                                            v.to_string(),
-                                                            *v,
-                                                        );
-                                                    }
-                                                });
-                                            this.settings.free.country = country;
-                                        });
-                                        ui.horizontal(|ui| {
-                                            ui.label("Postcode:");
-                                            this.jump_to(ui, "free_postcode", ui.cursor().min);
-                                            ui.add(
-                                                egui::TextEdit::singleline(
-                                                    &mut this.settings.free.postcode,
-                                                )
-                                                .desired_width(120.0),
-                                            );
-                                            this.jump_to(ui, "check_providers", ui.cursor().min);
-                                            ui.checkbox(
-                                                &mut this.settings.free.check_providers,
-                                                "Check mail providers",
-                                            );
-                                        });
-                                        this.jump_to(ui, "mail_providers", ui.cursor().min);
-                                        ui.label("Mail providers:");
-                                        let mut provider_changed = false;
-                                        for (key, label) in [
-                                            ("guerrillamail", "Guerrilla Mail"),
-                                            ("mail.tm", "Mail.tm"),
-                                            ("1secmail", "1SecMail"),
-                                        ] {
-                                            let mut checked = this
-                                                .settings
-                                                .free
-                                                .mail_providers
-                                                .iter()
-                                                .any(|p| p == key);
-                                            if ui.checkbox(&mut checked, label).changed() {
-                                                provider_changed = true;
-                                                if checked {
-                                                    if !this
-                                                        .settings
-                                                        .free
-                                                        .mail_providers
-                                                        .iter()
-                                                        .any(|p| p == key)
-                                                    {
-                                                        this.settings
-                                                            .free
-                                                            .mail_providers
-                                                            .push(key.to_string());
-                                                    }
-                                                } else {
-                                                    this.settings
-                                                        .free
-                                                        .mail_providers
-                                                        .retain(|p| p != key);
-                                                }
-                                            }
-                                        }
-                                        if provider_changed
-                                            && this.settings.free.mail_providers.is_empty()
-                                        {
-                                            this.settings
-                                                .free
-                                                .mail_providers
-                                                .push("guerrillamail".to_string());
-                                        }
-                                    }
-                                    SettingsTab::Config => {
-                                        ui.heading(this.translator.t("heading.configuration"));
-                                        ui.horizontal(|ui| {
-                                            ui.label("Language:");
-                                            this.jump_to(ui, "language", ui.cursor().min);
-                                            ui.add(
-                                                egui::TextEdit::singleline(
-                                                    &mut this.settings.language,
-                                                )
-                                                .desired_width(100.0),
-                                            );
-                                        });
-                                        ui.heading(this.translator.t("heading.bandcamp_account"));
-                                        ui.horizontal(|ui| {
-                                            ui.label(this.translator.t("label.status"));
-                                            ui.label(this.auth_state_label());
-                                            if let Some(u) = this.auth_username.clone() {
-                                                ui.label(format!("({u})"));
-                                            }
-                                        });
-                                        ui.horizontal(|ui| {
-                                            this.jump_to(ui, "bandcamp_login", ui.cursor().min);
-                                            ui.add_enabled(
-                                                !this.auth_busy(),
-                                                egui::TextEdit::singleline(
-                                                    &mut this.login_username,
-                                                )
-                                                .hint_text(this.translator.t("label.username"))
-                                                .desired_width(220.0),
-                                            );
-                                            ui.add_enabled(
-                                                !this.auth_busy(),
-                                                egui::TextEdit::singleline(
-                                                    &mut this.login_password,
-                                                )
-                                                .password(true)
-                                                .hint_text(this.translator.t("label.password"))
-                                                .desired_width(220.0),
-                                            );
-                                            if ui
-                                                .add_enabled(
-                                                    !this.auth_busy(),
-                                                    egui::Button::new("Log in"),
-                                                )
-                                                .clicked()
-                                            {
-                                                this.try_start_login();
-                                            }
-                                            let can_logout =
-                                                this.auth_state != worker::AuthState::NotLoggedIn;
-                                            if ui
-                                                .add_enabled(
-                                                    can_logout,
-                                                    egui::Button::new("Log out"),
-                                                )
-                                                .clicked()
-                                            {
-                                                this.logout();
-                                            }
-                                        });
-                                        if let Some(m) = this.auth_message.clone() {
-                                            ui.label(
-                                                RichText::new(m)
-                                                    .color(Color32::from_rgb(220, 120, 80)),
-                                            );
-                                        }
-                                        if this.auth_state
-                                            == worker::AuthState::WaitingEmailConfirmation
-                                        {
-                                            ui.label(
-                                                this.translator.t("auth.confirm_instructions"),
-                                            );
-                                            ui.horizontal(|ui| {
-                                                ui.add_enabled(
-                                                    !this.auth_busy(),
-                                                    egui::TextEdit::singleline(
-                                                        &mut this.confirm_link_input,
-                                                    )
-                                                    .desired_width(520.0),
-                                                );
-                                                if ui
-                                                    .add_enabled(
-                                                        !this.auth_busy(),
-                                                        egui::Button::new(
-                                                            this.translator
-                                                                .t("auth.confirm_button"),
-                                                        ),
-                                                    )
-                                                    .clicked()
-                                                {
-                                                    this.try_confirm_login_link();
-                                                }
-                                            });
-                                        }
-                                        ui.label(
-                                            RichText::new(
-                                                this.translator.t("auth.manual_identity"),
-                                            )
-                                            .weak(),
-                                        );
-                                        ui.horizontal(|ui| {
-                                            ui.label(this.translator.t("label.identity"));
-                                            this.jump_to(ui, "bandcamp_identity", ui.cursor().min);
-                                            ui.add(
-                                                egui::TextEdit::singleline(
-                                                    &mut this.identity_input,
-                                                )
-                                                .password(true)
-                                                .desired_width(300.0),
-                                            );
-                                            if ui.button("Save identity").clicked() {
-                                                let (storage, _exe) = this.auth_dirs();
-                                                let value = this.identity_input.trim().to_string();
-                                                let result = if value.is_empty() {
-                                                    freecamp_core::auth::clear_identity(&storage);
-                                                    Ok(())
-                                                } else {
-                                                    freecamp_core::auth::save_identity(
-                                                        &storage, &value,
-                                                    )
-                                                };
-                                                match result {
-                                                    Ok(()) => {
-                                                        this.auth_state = if value.is_empty() {
-                                                            worker::AuthState::NotLoggedIn
-                                                        } else {
-                                                            worker::AuthState::LoggedIn
-                                                        };
-                                                        this.auth_username = None;
-                                                        this.push_log(
-                                                            LogLevel::Info,
-                                                            this.translator
-                                                                .t("status.identity_saved"),
-                                                        );
-                                                        if !value.is_empty() {
-                                                            this.maybe_auto_fetch_collection();
-                                                        }
-                                                    }
-                                                    Err(e) => this.push_log(
-                                                        LogLevel::Error,
-                                                        format!("save identity: {e}"),
-                                                    ),
-                                                }
-                                            }
-                                        });
-                                        ui.horizontal(|ui| {
-                                            ui.label(this.translator.t("label.location"));
-                                            let mut loc = this.settings.location;
-                                            this.jump_to(ui, "config_location", ui.cursor().min);
-                                            egui::ComboBox::from_id_salt("config_location")
-                                                .selected_text(format!("{loc:?}"))
-                                                .show_ui(ui, |ui| {
-                                                    use freecamp_core::config::ConfigLocation;
-                                                    ui.selectable_value(
-                                                        &mut loc,
-                                                        ConfigLocation::Portable,
-                                                        "Portable",
-                                                    );
-                                                    ui.selectable_value(
-                                                        &mut loc,
-                                                        ConfigLocation::User,
-                                                        "User",
-                                                    );
-                                                });
-                                            this.settings.location = loc;
-                                        });
-                                        ui.label(
-                                            RichText::new(this.config_path().display().to_string())
-                                                .small()
-                                                .color(ui.visuals().weak_text_color()),
-                                        );
-                                        ui.add_space(10.0);
-                                        this.jump_to(ui, "remembered_confirmations", ui.cursor().min);
-                                        ui.heading("Remembered confirmations");
-                                        let confirms = this
-                                            .ledger
-                                            .as_ref()
-                                            .and_then(|l| l.all_confirms().ok())
-                                            .unwrap_or_default();
-                                        if confirms.is_empty() {
-                                            ui.label("None remembered.");
-                                        } else {
-                                            let mut reset_slug: Option<String> = None;
-                                            for (slug, choice) in &confirms {
-                                                ui.horizontal(|ui| {
-                                                    ui.label(format!(
-                                                        "{slug}: {}",
-                                                        if *choice { "Yes" } else { "No" }
-                                                    ));
-                                                    if ui.button("Reset").clicked() {
-                                                        reset_slug = Some(slug.clone());
-                                                    }
-                                                });
-                                            }
-                                            if let Some(slug) = reset_slug {
-                                                if let Some(l) = &this.ledger {
-                                                    let _ = l.clear_confirm(&slug);
-                                                }
-                                            }
-                                            if ui.button("Reset all").clicked() {
-                                                if let Some(l) = &this.ledger {
-                                                    for (slug, _) in &confirms {
-                                                        let _ = l.clear_confirm(slug);
-                                                    }
-                                                }
-                                            }
-                                        }
-                                    }
-                                }
-                                }
-                                ui.add_space(10.0);
-                                ui.horizontal(|ui| {
-                                    if ui.button(this.translator.t("button.apply")).clicked() {
-                                        this.settings_decision = Some(true);
-                                        this.show_settings = false;
-                                    }
-                                    if ui.button("Cancel").clicked() {
-                                        this.settings_decision = Some(false);
-                                        this.show_settings = false;
-                                    }
-                                    ui.menu_button("Defaults", |ui| {
-                                        if ui.button("Restore initial settings").clicked() {
-                                            this.settings = Default::default();
-                                            this.dark = theme_is_dark(this.settings.theme);
-                                            this.link_ratio = this.settings.window.link_ratio;
-                                            this.metadata = default_metadata();
-                                            this.metadata_focus_sig.clear();
-                                            ui.close_menu();
-                                        }
-                                    });
-                                });
-                            });
-                    });
-                });
-            },
-        );
-        if this.draft_swapped {
-            let draft = this.settings_draft.as_mut().expect("draft exists");
-            std::mem::swap(&mut this.settings, draft);
-            this.draft_swapped = false;
-        }
-        match this.settings_decision.take() {
-            Some(true) => {
-                if let Some(active) = this.settings_draft.take() {
-                    this.settings = active;
-                }
-                this.apply_settings_draft();
-            }
-            Some(false) => {
-                this.settings_draft = None;
-                this.rebuild_metadata_from_settings();
-                this.refresh_metadata_values();
-            }
-            None => {
-                if !this.show_settings {
-                    this.settings_draft = None;
-                    this.rebuild_metadata_from_settings();
-                    this.refresh_metadata_values();
-                }
-            }
-        }
-    }
-
-    fn about_ui(&mut self, ctx: &egui::Context) {
-        if !self.show_about {
-            return;
-        }
-        // Center on the parent window at (re)open time; the builder
-        // position is applied when the child viewport is created.
-        let parent_rect = ctx.input(|i| i.viewport().outer_rect);
-        let center_pos = match parent_rect {
-            Some(r) => r.center() - egui::vec2(200.0, 240.0),
-            None => egui::pos2(100.0, 100.0),
-        };
-        let this = self;
-        ctx.show_viewport_immediate(
-            egui::ViewportId::from_hash_of("freecamp_about"),
-            egui::ViewportBuilder::default()
-                .with_title("About")
-                .with_inner_size([400.0, 480.0])
-                .with_min_inner_size([400.0, 480.0])
-                .with_max_inner_size([400.0, 480.0])
-                .with_resizable(false)
-                .with_taskbar(false)
-                .with_position(center_pos),
-            |child_ctx, _class| {
-                if child_ctx.input(|i| i.key_pressed(Key::Escape)) {
-                    this.show_about = false;
-                    return;
-                }
-                if child_ctx.input(|i| i.viewport().close_requested()) {
-                    this.show_about = false;
-                    return;
-                }
-                let this = &mut *this;
-                egui::CentralPanel::default().show(child_ctx, |ui| {
-                    ui.add_space(12.0);
-                    ui.vertical_centered(|ui| {
-                        let logo = freecamp_logo_texture(ui.ctx(), &mut this.icons);
-                        let logo_size = logo.size();
-                        let target =
-                            fit_aspect(logo_size[0] as f32, logo_size[1] as f32, 200.0, 150.0);
-                        ui.add(egui::Image::new(&logo).fit_to_exact_size(target));
-                        ui.add_space(8.0);
-                        ui.heading(format!("Freecamp v{}", freecamp_core::VERSION));
-                        ui.add_space(8.0);
-                        ui.label(
-                            "A fast, compact, cross-platform Bandcamp downloader in pure Rust.",
-                        );
-                        ui.add_space(10.0);
-                        // Credits mirror README `## Authors` (ABOUT_CREDITS
-                        // is verified against it by a test).
-                        for (role, name) in ABOUT_CREDITS {
-                            ui.label(format!("{role}: {name}"));
-                        }
-                        ui.add_space(8.0);
-                        ui.label(
-                            RichText::new(
-                                "Logo: concept Ideogram; sketch-to-SVG conversion ChatGPT; \
-                                 final design and execution Peter Sølvert (Inkscape). CC BY 4.0.",
-                            )
-                            .small()
-                            .color(ui.visuals().weak_text_color()),
-                        );
-                        ui.add_space(8.0);
-                        ui.label(
-                            RichText::new("Licensed under GNU GPL v3.0 or later.")
-                                .small()
-                                .color(ui.visuals().weak_text_color()),
-                        );
-                    });
-                });
-            },
-        );
-    }
 }
 
 #[derive(Default)]
@@ -6977,1270 +4710,6 @@ struct ReleaseActions {
 }
 
 // ---- Stage 3E status derivation (pure functions over row data) ----
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum StreamingState {
-    Available,
-    Partial,
-    Off,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum AcquisitionState {
-    Paid,
-    Free,
-    Unavailable,
-    PartialUnavailable,
-    PartialFree,
-}
-
-fn licence_icon(kind: freecamp_core::model::LicenceKind) -> Option<Icon> {
-    use freecamp_core::model::LicenceKind as LK;
-    match kind {
-        LK::Copyright => Some(Icon::CircleLetterC),
-        LK::CreativeCommons => Some(Icon::CreativeCommons),
-        LK::SeeIndividualTracks | LK::Various => Some(Icon::CircleEllipsis),
-        LK::Unknown => None,
-    }
-}
-
-fn track_streaming_state(t: &TrackRow) -> StreamingState {
-    if !t.is_placeholder && t.can_stream {
-        StreamingState::Available
-    } else {
-        StreamingState::Off
-    }
-}
-
-fn album_streaming_state(a: &AlbumRow) -> StreamingState {
-    let real: Vec<&TrackRow> = a.tracks.iter().filter(|t| !t.is_placeholder).collect();
-    let streamable = real.iter().filter(|t| t.can_stream).count();
-    if streamable == 0 || real.is_empty() {
-        StreamingState::Off
-    } else if streamable == real.len() {
-        StreamingState::Available
-    } else {
-        StreamingState::Partial
-    }
-}
-
-fn track_acquisition_state(t: &TrackRow) -> Option<AcquisitionState> {
-    if t.is_placeholder {
-        return None;
-    }
-    if t.has_free_download || t.is_free {
-        Some(AcquisitionState::Free)
-    } else if t.official_download == Some(true) || t.can_stream {
-        // Officially purchasable, or preview of a paid release.
-        Some(AcquisitionState::Paid)
-    } else {
-        Some(AcquisitionState::Unavailable)
-    }
-}
-
-fn album_acquisition_state(a: &AlbumRow) -> Option<AcquisitionState> {
-    use freecamp_core::model::AcquisitionKind as AK;
-    let real: Vec<&TrackRow> = a.tracks.iter().filter(|t| !t.is_placeholder).collect();
-    if real.is_empty() {
-        return None;
-    }
-    match a.acquisition {
-        AK::Free | AK::PayWhatYouWant { .. } => {
-            if real
-                .iter()
-                .all(|t| t.has_free_download || t.is_free || t.can_stream)
-            {
-                Some(AcquisitionState::Free)
-            } else {
-                Some(AcquisitionState::PartialFree)
-            }
-        }
-        AK::FixedPrice => {
-            if real
-                .iter()
-                .all(|t| !t.can_stream && !t.has_free_download && t.official_download != Some(true))
-            {
-                Some(AcquisitionState::Unavailable)
-            } else {
-                Some(AcquisitionState::Paid)
-            }
-        }
-        AK::None => {
-            if real.iter().any(|t| t.has_free_download || t.is_free) {
-                Some(AcquisitionState::PartialUnavailable)
-            } else {
-                Some(AcquisitionState::Unavailable)
-            }
-        }
-        AK::Unknown => {
-            if a.subscriber_only {
-                Some(AcquisitionState::Unavailable)
-            } else {
-                None
-            }
-        }
-    }
-}
-
-fn album_year(a: &AlbumRow) -> String {
-    let y = &a.release_date;
-    if y.len() >= 4 && y[..4].chars().all(|c| c.is_ascii_digit()) {
-        y[..4].to_string()
-    } else if y.is_empty() {
-        "—".to_string()
-    } else {
-        y.clone()
-    }
-}
-
-fn fmt_sr(v: u32) -> String {
-    if v % 1000 == 0 {
-        format!("{} kHz", v / 1000)
-    } else {
-        let s = format!("{:.1}", v as f64 / 1000.0);
-        format!("{} kHz", s.trim_end_matches(".0"))
-    }
-}
-
-fn fmt_bd(v: u8) -> String {
-    format!("{v}-bit")
-}
-
-fn source_label(s: freecamp_core::model::QualitySource) -> &'static str {
-    use freecamp_core::model::QualitySource as QS;
-    match s {
-        QS::DownloadedFile => "downloaded file",
-        QS::PreviewStream => "preview stream",
-        QS::Page => "page data",
-        QS::Unknown => "unknown source",
-    }
-}
-
-fn track_quality_cells(t: &TrackRow) -> ((String, String), (String, String)) {
-    let sr = match t.sample_rate_hz {
-        Some(v) => (
-            fmt_sr(v),
-            format!(
-                "Sample rate {} — {}",
-                fmt_sr(v),
-                source_label(t.sample_rate_source)
-            ),
-        ),
-        None => (String::new(), "Sample rate unknown".to_string()),
-    };
-    let bd = match t.bit_depth {
-        Some(v) => (
-            fmt_bd(v),
-            format!(
-                "Bit depth {} — {}",
-                fmt_bd(v),
-                source_label(t.bit_depth_source)
-            ),
-        ),
-        None => (String::new(), "Bit depth unknown".to_string()),
-    };
-    (sr, bd)
-}
-
-/// Album aggregate cells with the Stage 3D.1 semantics applied to GUI
-/// rows: value only when every real track's value is known and agrees;
-/// Mixed when >=2 known values differ; blank otherwise. Tooltip always
-/// names provenance (mixed sources are called out, never homogenised).
-/// Compact Audio column value: sample rate in kHz (`44.1`) and bit
-/// depth (`16`) joined by `/`, e.g. `44.1/16`. Unknown parts show the
-/// shared placeholder; `Mixed` aggregates pass through. Full values
-/// stay available in the cell tooltip.
-fn audio_compact(sr_text: &str, bd_text: &str) -> String {
-    fn part_sr(s: &str) -> String {
-        if s.is_empty() {
-            return "—".to_string();
-        }
-        if s == "Mixed" {
-            return "Mixed".to_string();
-        }
-        let num = s.trim_end_matches(" kHz").trim();
-        match num.parse::<f32>() {
-            Ok(v) if v.fract() == 0.0 => format!("{}", v as i32),
-            Ok(v) => format!("{v}"),
-            Err(_) => num.to_string(),
-        }
-    }
-    fn part_bd(s: &str) -> String {
-        if s.is_empty() {
-            "—".to_string()
-        } else if s == "Mixed" {
-            "Mixed".to_string()
-        } else {
-            s.trim_end_matches(" bit").trim().to_string()
-        }
-    }
-    format!("{}/{}", part_sr(sr_text), part_bd(bd_text))
-}
-
-fn album_quality_cells(a: &AlbumRow) -> ((String, String), (String, String)) {
-    use freecamp_core::model::QualitySource as QS;
-    let real: Vec<&TrackRow> = a.tracks.iter().filter(|t| !t.is_placeholder).collect();
-    let agg = |get: fn(&TrackRow) -> Option<u32>,
-               get_src: fn(&TrackRow) -> QS,
-               what: &str,
-               fmt: fn(u32) -> String|
-     -> (String, String) {
-        let mut distinct: Vec<u32> = Vec::new();
-        let mut sources: Vec<QS> = Vec::new();
-        let mut any_unknown = false;
-        for t in &real {
-            match get(t) {
-                Some(v) => {
-                    if !distinct.contains(&v) {
-                        distinct.push(v);
-                    }
-                    let s = get_src(t);
-                    if !sources.contains(&s) {
-                        sources.push(s);
-                    }
-                }
-                None => any_unknown = true,
-            }
-        }
-        if distinct.len() > 1 {
-            return ("Mixed".to_string(), format!("Mixed {what} across tracks"));
-        }
-        if any_unknown || distinct.is_empty() {
-            return (String::new(), format!("{what} unknown"));
-        }
-        let v = distinct[0];
-        let labels: Vec<&str> = sources.iter().map(|s| source_label(*s)).collect();
-        let tooltip = if labels.len() > 1 {
-            format!("{} — mixed sources ({})", fmt(v), labels.join(", "))
-        } else {
-            format!(
-                "{} — {}",
-                fmt(v),
-                labels.first().copied().unwrap_or("unknown source")
-            )
-        };
-        (fmt(v), tooltip)
-    };
-    let sr = agg(
-        |t| t.sample_rate_hz,
-        |t| t.sample_rate_source,
-        "sample rates",
-        fmt_sr,
-    );
-    let bd = agg(
-        |t| t.bit_depth.map(u32::from),
-        |t| t.bit_depth_source,
-        "bit depths",
-        |v| fmt_bd(v as u8),
-    );
-    (sr, bd)
-}
-
-fn configured_format_label(raw: &str) -> String {
-    let s = raw.trim();
-    if s.is_empty() {
-        "FLAC".to_string()
-    } else {
-        s.to_uppercase()
-    }
-}
-
-fn album_format_label(a: &AlbumRow, configured: &str) -> String {
-    use freecamp_core::model::AcquisitionKind as AK;
-    let real: Vec<&TrackRow> = a.tracks.iter().filter(|t| !t.is_placeholder).collect();
-    if real.is_empty() {
-        return String::new();
-    }
-    let any_actionable = real
-        .iter()
-        .any(|t| t.has_free_download || t.is_free || t.can_stream);
-    let any_stream = real.iter().any(|t| t.can_stream);
-    match a.acquisition {
-        // Whole-album official path exists (free album download).
-        AK::Free | AK::PayWhatYouWant { min: Some(0.0) } => {
-            if any_actionable {
-                configured.to_string()
-            } else {
-                String::new()
-            }
-        }
-        // Paid/PWYW-min albums: the established path is preview streams.
-        AK::PayWhatYouWant { .. } | AK::FixedPrice | AK::Unknown => {
-            if any_stream {
-                "MP3-128".to_string()
-            } else {
-                String::new()
-            }
-        }
-        // No whole-album digital offer: the album cell must never imply a
-        // whole-album download (per-track paths are shown on track rows).
-        AK::None => String::new(),
-    }
-}
-
-fn track_format_label(
-    t: &TrackRow,
-    configured: &str,
-    album_acquisition: freecamp_core::model::AcquisitionKind,
-) -> String {
-    use freecamp_core::model::AcquisitionKind as AK;
-    if t.is_placeholder {
-        return String::new();
-    }
-    if t.has_free_download || t.is_free {
-        return configured.to_string();
-    }
-    // Streamable tracks on a free/PWYW-0 album arrive via the whole-album
-    // official download, so their actual format is the configured one.
-    let album_freeish = matches!(
-        album_acquisition,
-        AK::Free | AK::PayWhatYouWant { min: Some(0.0) }
-    );
-    if album_freeish && t.can_stream {
-        return configured.to_string();
-    }
-    if t.can_stream {
-        return "MP3-128".to_string();
-    }
-    String::new()
-}
-
-fn absolutize_link(album_url: &str, link: &str) -> Option<String> {
-    if link.starts_with("http://") || link.starts_with("https://") {
-        return Some(link.to_string());
-    }
-    let host = host_of(album_url)?;
-    let scheme = album_url.split("://").next().unwrap_or("https");
-    Some(format!(
-        "{scheme}://{host}{}",
-        if link.starts_with('/') {
-            link.to_string()
-        } else {
-            format!("/{link}")
-        }
-    ))
-}
-
-fn status_color(colors: &freecamp_core::config::StatusColors, role: &str) -> Color32 {
-    let c = match role {
-        "yellow" => colors.yellow,
-        "red" => colors.red,
-        "blue" => colors.blue,
-        "green" => colors.green,
-        "orange" => colors.orange,
-        "purple" => colors.purple,
-        "pink" => colors.pink,
-        _ => colors.neutral,
-    };
-    theme_color(c)
-}
-
-/// Text badge for a row's download state (icons/colours are Stage 3).
-fn dl_badge(state: RowDlState, received: u64, total: u64, paused: bool) -> Option<String> {
-    match state {
-        RowDlState::Idle => None,
-        RowDlState::Completed => Some("✓".to_string()),
-        RowDlState::Failed => Some("✕".to_string()),
-        RowDlState::Paused => Some("❚❚".to_string()),
-        RowDlState::Downloading => {
-            if paused {
-                Some("❚❚".to_string())
-            } else if let Some(pct) = received.checked_mul(100).and_then(|n| n.checked_div(total)) {
-                Some(format!("{pct}%"))
-            } else {
-                Some("↓".to_string())
-            }
-        }
-    }
-}
-
-fn album_row_ui(
-    ui: &mut egui::Ui,
-    album: &AlbumRow,
-    _row: RowRef,
-    columns: Columns,
-    highlighted: bool,
-    downloading: bool,
-    paused: bool,
-    icons: &mut HashMap<String, egui::TextureHandle>,
-    selection_bg: Color32,
-    divider: Color32,
-    colors: &freecamp_core::config::StatusColors,
-    configured_format: &str,
-) -> AlbumRowAction {
-    let mut action = AlbumRowAction::default();
-    let row_rect = Rect::from_min_size(
-        ui.cursor().min,
-        egui::vec2(ui.available_width(), ALBUM_ROW_H),
-    );
-    if highlighted {
-        ui.painter().rect_filled(row_rect, 2.0, selection_bg);
-    }
-    let all = album_checked_state(album);
-    ui.allocate_ui_with_layout(
-        egui::vec2(ui.available_width(), ALBUM_ROW_H),
-        Layout::left_to_right(Align::Center),
-        |ui| {
-            ui.spacing_mut().item_spacing.x = 0.0;
-            ui.allocate_ui_with_layout(
-                egui::vec2(CHECK_W, ALBUM_ROW_H),
-                Layout::left_to_right(Align::Center),
-                |ui| {
-                    ui.add_space(2.0);
-                    let resp = tri_checkbox(ui, all, !downloading);
-                    if resp.clicked() {
-                        action.toggle_album = Some(all != TriState::Checked);
-                    }
-                },
-            );
-            if clickable_table_cell(
-                ui,
-                columns.year,
-                ALBUM_ROW_H,
-                &album_year(album),
-                false,
-                true,
-            ) {
-                action.clicked_row = true;
-            }
-            data_gap(ui, ALBUM_ROW_H, divider);
-            if clickable_table_cell(ui, columns.artist, ALBUM_ROW_H, &album.artist, false, true) {
-                action.clicked_row = true;
-            }
-            data_gap(ui, ALBUM_ROW_H, divider);
-            if clickable_table_cell(ui, columns.album, ALBUM_ROW_H, &album.title, true, true) {
-                action.clicked_row = true;
-            }
-            data_gap(ui, ALBUM_ROW_H, divider);
-            ui.allocate_ui_with_layout(
-                egui::vec2(columns.title, ALBUM_ROW_H),
-                Layout::left_to_right(Align::Center),
-                |_ui| {},
-            );
-            data_gap(ui, ALBUM_ROW_H, divider);
-            // Duration: sum over real tracks.
-            let total_dur: f64 = album_duration_secs(album);
-            let dur_text = if total_dur > 0.0 {
-                format_duration(total_dur)
-            } else {
-                String::new()
-            };
-            ui.allocate_ui_with_layout(
-                egui::vec2(columns.duration, ALBUM_ROW_H),
-                Layout::right_to_left(Align::Center),
-                |ui| {
-                    ui.add_space(4.0);
-                    ui.label(
-                        RichText::new(dur_text)
-                            .small()
-                            .color(ui.visuals().weak_text_color()),
-                    );
-                },
-            );
-            data_gap(ui, ALBUM_ROW_H, divider);
-            let ((sr_text, sr_tip), (bd_text, bd_tip)) = album_quality_cells(album);
-            let audio_resp = ui.allocate_ui_with_layout(
-                egui::vec2(columns.audio, ALBUM_ROW_H),
-                Layout::left_to_right(Align::Center),
-                |ui| {
-                    ui.add_space(4.0);
-                    ui.label(
-                        RichText::new(audio_compact(&sr_text, &bd_text))
-                            .small()
-                            .color(ui.visuals().weak_text_color()),
-                    );
-                },
-            );
-            audio_resp
-                .response
-                .on_hover_text(format!("{sr_tip}\n{bd_tip}"));
-            data_gap(ui, ALBUM_ROW_H, divider);
-            let fmt_text = album_format_label(album, configured_format);
-            let fmt_resp = ui.allocate_ui_with_layout(
-                egui::vec2(columns.format, ALBUM_ROW_H),
-                Layout::left_to_right(Align::Center),
-                |ui| {
-                    ui.add_space(4.0);
-                    ui.label(
-                        RichText::new(fmt_text.clone())
-                            .small()
-                            .color(ui.visuals().weak_text_color()),
-                    );
-                },
-            );
-            if !fmt_text.is_empty() {
-                let tip = if fmt_text == "MP3-128" {
-                    "Preview stream download (128 kbps MP3)"
-                } else {
-                    "Official download format (Settings)"
-                };
-                fmt_resp.response.on_hover_text(tip);
-            }
-            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                if ui
-                    .button("✕")
-                    .on_hover_text("Remove from Free List")
-                    .clicked()
-                {
-                    action.remove = true;
-                }
-                let expand = if album.expanded {
-                    Icon::ChevronDown
-                } else {
-                    Icon::ChevronRight
-                };
-                if icon_button(ui, icons, expand, 16.0)
-                    .on_hover_text(if album.expanded {
-                        "Collapse album"
-                    } else {
-                        "Expand album"
-                    })
-                    .clicked()
-                {
-                    action.toggle_expanded = true;
-                }
-                // ---- status icons (Stage 3E) ----
-                if icon_button_colored(ui, icons, Icon::Link, 15.0, status_color(colors, "yellow"))
-                    .on_hover_text(album.url.clone())
-                    .clicked()
-                {
-                    action.open_url = Some(album.url.clone());
-                }
-                if let Some(icon) = licence_icon(album.licence_kind) {
-                    use freecamp_core::model::LicenceKind as LK;
-                    let (role, tip) = match album.licence_kind {
-                        LK::Copyright => ("red", album_licence_tooltip(album)),
-                        LK::CreativeCommons => ("blue", album_licence_tooltip(album)),
-                        LK::SeeIndividualTracks | LK::Various => {
-                            ("purple", album_licence_tooltip(album))
-                        }
-                        LK::Unknown => ("neutral", album_licence_tooltip(album)),
-                    };
-                    let _ = icon_image_colored(ui, icons, icon, 15.0, status_color(colors, role))
-                        .on_hover_text(tip);
-                }
-                let (s_icon, s_role, s_tip) = match album_streaming_state(album) {
-                    StreamingState::Available => {
-                        (Icon::AudioLines, "green", "Preview streaming available")
-                    }
-                    StreamingState::Partial => (
-                        Icon::AudioLinesX,
-                        "orange",
-                        "Partial streaming — some tracks unavailable",
-                    ),
-                    StreamingState::Off => (Icon::AudioLinesOff, "red", "No preview streaming"),
-                };
-                let _ = icon_image_colored(ui, icons, s_icon, 15.0, status_color(colors, s_role))
-                    .on_hover_text(s_tip);
-                if let Some(state) = album_acquisition_state(album) {
-                    let (icon, role) = acquisition_visual(state);
-                    let _ = icon_image_colored(ui, icons, icon, 15.0, status_color(colors, role))
-                        .on_hover_text(album_acquisition_tooltip(album, state));
-                }
-                if album.has_package_artwork {
-                    let _ = icon_image_colored(
-                        ui,
-                        icons,
-                        Icon::ImagePlus,
-                        15.0,
-                        status_color(colors, "purple"),
-                    )
-                    .on_hover_text("Additional artwork with physical packages");
-                }
-                if let Some(id) = album.art_id {
-                    if icon_button(ui, icons, Icon::Image, 16.0)
-                        .on_hover_text("Show cover")
-                        .clicked()
-                    {
-                        action.request_art = Some(id);
-                        action.clicked_row = true;
-                    }
-                }
-                if album.tracks.iter().any(|t| t.is_placeholder) {
-                    let _ = icon_image(ui, icons, Icon::EyeOff, 15.0)
-                        .on_hover_text("Numbering gaps in track listing");
-                }
-                if album.needs_update {
-                    ui.label(RichText::new("↻").small().color(ui.visuals().warn_fg_color));
-                }
-                if let Some(badge) =
-                    dl_badge(album.dl_state, album.dl_received, album.dl_total, paused)
-                {
-                    let color = match album.dl_state {
-                        RowDlState::Failed => ui.visuals().warn_fg_color,
-                        RowDlState::Completed => ui.visuals().text_color(),
-                        _ => ui.visuals().weak_text_color(),
-                    };
-                    ui.label(RichText::new(badge).small().color(color));
-                }
-            });
-        },
-    );
-    action
-}
-
-fn acquisition_visual(state: AcquisitionState) -> (Icon, &'static str) {
-    match state {
-        AcquisitionState::Paid => (Icon::CircleDollarSign, "yellow"),
-        AcquisitionState::Free => (Icon::CircleArrowDown, "green"),
-        AcquisitionState::Unavailable => (Icon::CircleX, "red"),
-        AcquisitionState::PartialUnavailable => (Icon::CircleX, "orange"),
-        AcquisitionState::PartialFree => (Icon::CircleArrowDown, "orange"),
-    }
-}
-
-fn album_licence_tooltip(album: &AlbumRow) -> String {
-    use freecamp_core::model::LicenceKind as LK;
-    match album.licence_kind {
-        LK::Copyright => "Copyright — All Rights Reserved".to_string(),
-        LK::CreativeCommons => album
-            .license_name
-            .clone()
-            .map(|n| format!("Creative Commons — {n}"))
-            .unwrap_or_else(|| "Creative Commons licence".to_string()),
-        LK::SeeIndividualTracks => {
-            "Licence differs per track — see individual track licences".to_string()
-        }
-        LK::Various => "Various licences — see individual track pages".to_string(),
-        LK::Unknown => "Licence unknown".to_string(),
-    }
-}
-
-fn album_acquisition_tooltip(album: &AlbumRow, state: AcquisitionState) -> String {
-    let mut tip = match state {
-        AcquisitionState::Paid => match (album.price, &album.currency) {
-            (Some(p), Some(c)) => format!("Paid download — {p} {c}"),
-            (Some(p), None) => format!("Paid download — {p}"),
-            _ => "Paid download".to_string(),
-        },
-        AcquisitionState::Free => "Free / pay-what-you-want download".to_string(),
-        AcquisitionState::PartialFree => "Partially available for free download".to_string(),
-        AcquisitionState::PartialUnavailable => {
-            "Album unavailable as a whole — individual tracks available".to_string()
-        }
-        AcquisitionState::Unavailable => {
-            if album.subscriber_only {
-                "Subscriber-only release".to_string()
-            } else if album.has_packages {
-                "No standalone digital release — physical packages only".to_string()
-            } else {
-                "Not available for download".to_string()
-            }
-        }
-    };
-    if album.is_preorder {
-        tip.push_str(" (pre-order)");
-    }
-    tip
-}
-
-fn track_row_ui(
-    ui: &mut egui::Ui,
-    album: &AlbumRow,
-    ti: usize,
-    _row: RowRef,
-    columns: Columns,
-    highlighted: bool,
-    downloading: bool,
-    paused: bool,
-    icons: &mut HashMap<String, egui::TextureHandle>,
-    selection_bg: Color32,
-    divider: Color32,
-    colors: &freecamp_core::config::StatusColors,
-    configured_format: &str,
-) -> TrackRowAction {
-    let mut action = TrackRowAction::default();
-    let track = &album.tracks[ti];
-    let row_rect = Rect::from_min_size(
-        ui.cursor().min,
-        egui::vec2(ui.available_width(), TRACK_ROW_H),
-    );
-    if highlighted {
-        ui.painter().rect_filled(row_rect, 2.0, selection_bg);
-    }
-    let number = format_track_number(track.number, album.tracks.len());
-    let title = format!("{number}   {}", track.title);
-    let duration = format_duration(track.duration_secs);
-    let enabled = !downloading && track.is_available && !track.is_placeholder;
-    ui.allocate_ui_with_layout(
-        egui::vec2(ui.available_width(), TRACK_ROW_H),
-        Layout::left_to_right(Align::Center),
-        |ui| {
-            ui.spacing_mut().item_spacing.x = 0.0;
-            ui.allocate_ui_with_layout(
-                egui::vec2(CHECK_W, TRACK_ROW_H),
-                Layout::left_to_right(Align::Center),
-                |ui| {
-                    ui.add_space(6.0);
-                    let resp = tri_checkbox(
-                        ui,
-                        if track.selected {
-                            TriState::Checked
-                        } else {
-                            TriState::Unchecked
-                        },
-                        enabled,
-                    );
-                    if resp.clicked() {
-                        action.toggle_track = Some(!track.selected);
-                    }
-                },
-            );
-            // Year is an album-level fact: blank on track rows.
-            ui.allocate_ui_with_layout(
-                egui::vec2(columns.year, TRACK_ROW_H),
-                Layout::left_to_right(Align::Center),
-                |_ui| {},
-            );
-            data_gap(ui, TRACK_ROW_H, divider);
-            // Artist: per-track artist when the payload carries one.
-            let artist_text = track
-                .artist
-                .as_deref()
-                .filter(|s| !s.is_empty())
-                .unwrap_or(&album.artist);
-            if clickable_table_cell(
-                ui,
-                columns.artist,
-                TRACK_ROW_H,
-                artist_text,
-                false,
-                track.is_available,
-            ) {
-                action.clicked_row = true;
-            }
-            data_gap(ui, TRACK_ROW_H, divider);
-            if clickable_table_cell_colored(
-                ui,
-                columns.album,
-                TRACK_ROW_H,
-                &album.title,
-                false,
-                track.is_available,
-                ui.visuals().weak_text_color(),
-            ) {
-                action.clicked_row = true;
-            }
-            data_gap(ui, TRACK_ROW_H, divider);
-            let color = if track.is_available {
-                ui.visuals().text_color()
-            } else {
-                ui.visuals().weak_text_color()
-            };
-            if clickable_table_cell_colored(
-                ui,
-                columns.title,
-                TRACK_ROW_H,
-                &title,
-                false,
-                track.is_available,
-                color,
-            ) {
-                action.clicked_row = true;
-            }
-            data_gap(ui, TRACK_ROW_H, divider);
-            ui.allocate_ui_with_layout(
-                egui::vec2(columns.duration, TRACK_ROW_H),
-                Layout::right_to_left(Align::Center),
-                |ui| {
-                    ui.add_space(4.0);
-                    ui.label(
-                        RichText::new(duration)
-                            .small()
-                            .color(ui.visuals().weak_text_color()),
-                    );
-                },
-            );
-            data_gap(ui, TRACK_ROW_H, divider);
-            let ((sr_text, sr_tip), (bd_text, bd_tip)) = track_quality_cells(track);
-            let audio_resp = ui.allocate_ui_with_layout(
-                egui::vec2(columns.audio, TRACK_ROW_H),
-                Layout::left_to_right(Align::Center),
-                |ui| {
-                    ui.add_space(4.0);
-                    ui.label(
-                        RichText::new(audio_compact(&sr_text, &bd_text))
-                            .small()
-                            .color(ui.visuals().weak_text_color()),
-                    );
-                },
-            );
-            audio_resp
-                .response
-                .on_hover_text(format!("{sr_tip}\n{bd_tip}"));
-            data_gap(ui, TRACK_ROW_H, divider);
-            let fmt_text = track_format_label(track, configured_format, album.acquisition);
-            let fmt_resp = ui.allocate_ui_with_layout(
-                egui::vec2(columns.format, TRACK_ROW_H),
-                Layout::left_to_right(Align::Center),
-                |ui| {
-                    ui.add_space(4.0);
-                    ui.label(
-                        RichText::new(fmt_text.clone())
-                            .small()
-                            .color(ui.visuals().weak_text_color()),
-                    );
-                },
-            );
-            if !fmt_text.is_empty() {
-                let tip = if fmt_text == "MP3-128" {
-                    "Preview stream download (128 kbps MP3)"
-                } else {
-                    "Official download format (Settings)"
-                };
-                fmt_resp.response.on_hover_text(tip);
-            }
-            // Trailing status icons (placeholders: none, non-interactive).
-            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                if !track.is_placeholder {
-                    if let Some(badge) =
-                        dl_badge(track.dl_state, track.dl_received, track.dl_total, paused)
-                    {
-                        let color = match track.dl_state {
-                            RowDlState::Failed => ui.visuals().warn_fg_color,
-                            RowDlState::Completed => ui.visuals().text_color(),
-                            _ => ui.visuals().weak_text_color(),
-                        };
-                        ui.label(RichText::new(badge).small().color(color));
-                    }
-                    // Info: only when a separate description actually exists.
-                    if track.description_state
-                        == freecamp_core::model::DescriptionState::FetchedHasDescription
-                    {
-                        if let Some(desc) = &track.description {
-                            if icon_button_colored(
-                                ui,
-                                icons,
-                                Icon::Info,
-                                15.0,
-                                status_color(colors, "neutral"),
-                            )
-                            .on_hover_text("View track description")
-                            .clicked()
-                            {
-                                action.show_info = Some((track.title.clone(), desc.clone()));
-                            }
-                        }
-                    }
-                    if track.has_own_cover {
-                        let _ = icon_image_colored(
-                            ui,
-                            icons,
-                            Icon::ImageSparkles,
-                            15.0,
-                            status_color(colors, "pink"),
-                        )
-                        .on_hover_text("Distinct track artwork");
-                    }
-                    let (s_icon, s_role, s_tip) = match track_streaming_state(track) {
-                        StreamingState::Available => {
-                            (Icon::AudioLines, "green", "Preview streaming available")
-                        }
-                        StreamingState::Partial => (
-                            Icon::AudioLinesX,
-                            "orange",
-                            "Partial streaming availability",
-                        ),
-                        StreamingState::Off => (Icon::AudioLinesOff, "red", "No preview streaming"),
-                    };
-                    let _ =
-                        icon_image_colored(ui, icons, s_icon, 15.0, status_color(colors, s_role))
-                            .on_hover_text(s_tip);
-                    if let Some(state) = track_acquisition_state(track) {
-                        let (icon, role) = acquisition_visual(state);
-                        let tip = match state {
-                            AcquisitionState::Free => {
-                                "Free / pay-what-you-want download".to_string()
-                            }
-                            AcquisitionState::Paid
-                                if track.can_stream
-                                    && !track.official_download.unwrap_or(false) =>
-                            {
-                                "Preview only — no official track download".to_string()
-                            }
-                            AcquisitionState::Paid => "Paid download".to_string(),
-                            AcquisitionState::Unavailable => {
-                                "Not available for download".to_string()
-                            }
-                            _ => String::new(),
-                        };
-                        let _ =
-                            icon_image_colored(ui, icons, icon, 15.0, status_color(colors, role))
-                                .on_hover_text(tip);
-                    }
-                    if let Some(icon) = licence_icon(track.licence_kind) {
-                        use freecamp_core::model::LicenceKind as LK;
-                        let role = match track.licence_kind {
-                            LK::Copyright => "red",
-                            LK::CreativeCommons => "blue",
-                            LK::SeeIndividualTracks | LK::Various => "purple",
-                            LK::Unknown => "neutral",
-                        };
-                        let tip = track_licence_tooltip(track);
-                        let _ =
-                            icon_image_colored(ui, icons, icon, 15.0, status_color(colors, role))
-                                .on_hover_text(tip);
-                    }
-                    if let Some(link) = track
-                        .title_link
-                        .as_deref()
-                        .and_then(|l| absolutize_link(&album.url, l))
-                    {
-                        if icon_button_colored(
-                            ui,
-                            icons,
-                            Icon::Link,
-                            15.0,
-                            status_color(colors, "yellow"),
-                        )
-                        .on_hover_text(link.clone())
-                        .clicked()
-                        {
-                            action.open_url = Some(link);
-                        }
-                    }
-                }
-            });
-        },
-    );
-    action
-}
-
-fn track_licence_tooltip(t: &TrackRow) -> String {
-    use freecamp_core::model::LicenceKind as LK;
-    match t.licence_kind {
-        LK::Copyright => t
-            .copyright_notice
-            .clone()
-            .map(|n| format!("Copyright — {n}"))
-            .unwrap_or_else(|| "Copyright — All Rights Reserved".to_string()),
-        LK::CreativeCommons => t
-            .license_name
-            .clone()
-            .map(|n| format!("Creative Commons — {n}"))
-            .or_else(|| t.copyright_notice.clone())
-            .unwrap_or_else(|| "Creative Commons licence".to_string()),
-        LK::SeeIndividualTracks | LK::Various => {
-            "Licence differs per track — see this track's page".to_string()
-        }
-        LK::Unknown => "Licence unknown".to_string(),
-    }
-}
-
-fn group_header_ui(
-    ui: &mut egui::Ui,
-    source: &str,
-    count: usize,
-    expanded: bool,
-    icons: &mut HashMap<String, egui::TextureHandle>,
-    faint: Color32,
-) -> (bool, bool) {
-    let mut toggled = false;
-    let mut remove = false;
-    let rect = Rect::from_min_size(ui.cursor().min, egui::vec2(ui.available_width(), 25.0));
-    ui.painter().rect_filled(rect, 2.0, faint);
-    ui.allocate_ui_with_layout(
-        egui::vec2(ui.available_width(), 25.0),
-        Layout::left_to_right(Align::Center),
-        |ui| {
-            ui.spacing_mut().item_spacing.x = 4.0;
-            let icon = if expanded {
-                Icon::ChevronDown
-            } else {
-                Icon::ChevronRight
-            };
-            if icon_button(ui, icons, icon, 15.0)
-                .on_hover_text(if expanded {
-                    "Collapse source"
-                } else {
-                    "Expand source"
-                })
-                .clicked()
-            {
-                toggled = true;
-            }
-            let label = ui.add(
-                egui::Label::new(RichText::new(source).strong().small())
-                    .truncate()
-                    .sense(Sense::click()),
-            );
-            if label.clicked() {
-                toggled = true;
-            }
-            label.on_hover_text(source);
-            ui.label(
-                RichText::new(format!("{count} release(s)"))
-                    .small()
-                    .color(ui.visuals().weak_text_color()),
-            );
-            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                if ui
-                    .button("✕")
-                    .on_hover_text("Remove group from Free List")
-                    .clicked()
-                {
-                    remove = true;
-                }
-            });
-        },
-    );
-    (toggled, remove)
-}
-
-/// Framed empty state for catalogue tables (redesign §4.3): explicit
-/// panel with title + hint, no fake rows or stray scrollbars.
-fn framed_empty_state(ui: &mut egui::Ui, title: &str, hint: &str) {
-    let frame = egui::Frame::none()
-        .fill(ui.visuals().faint_bg_color)
-        .stroke(ui.visuals().widgets.noninteractive.bg_stroke)
-        .rounding(egui::Rounding::same(6.0))
-        .inner_margin(egui::Margin::same(16.0));
-    frame.show(ui, |ui| {
-        ui.vertical_centered(|ui| {
-            ui.add_space(10.0);
-            ui.label(RichText::new(title).strong());
-            ui.label(hint);
-            ui.add_space(10.0);
-        });
-    });
-}
-
-fn table_label_cell(ui: &mut egui::Ui, width: f32, height: f32, text: &str) {
-    ui.allocate_ui_with_layout(
-        egui::vec2(width, height),
-        Layout::left_to_right(Align::Center),
-        |ui| {
-            ui.add_space(4.0);
-            ui.label(
-                RichText::new(text)
-                    .size(13.0)
-                    .strong()
-                    .color(ui.visuals().weak_text_color()),
-            );
-        },
-    );
-}
-
-fn clickable_table_cell(
-    ui: &mut egui::Ui,
-    width: f32,
-    height: f32,
-    text: &str,
-    strong: bool,
-    clickable: bool,
-) -> bool {
-    let color = ui.visuals().text_color();
-    clickable_table_cell_colored(ui, width, height, text, strong, clickable, color)
-}
-
-fn clickable_table_cell_colored(
-    ui: &mut egui::Ui,
-    width: f32,
-    height: f32,
-    text: &str,
-    strong: bool,
-    clickable: bool,
-    color: Color32,
-) -> bool {
-    let mut rich = RichText::new(text).color(color);
-    if strong {
-        rich = rich.strong();
-    }
-    let response = ui
-        .allocate_ui_with_layout(
-            egui::vec2(width, height),
-            Layout::left_to_right(Align::Center),
-            |ui| {
-                ui.add_space(4.0);
-                let mut label = egui::Label::new(rich).truncate();
-                if clickable {
-                    label = label.sense(Sense::click());
-                }
-                ui.add(label)
-            },
-        )
-        .inner;
-    clickable && response.clicked()
-}
-
-fn data_gap(ui: &mut egui::Ui, height: f32, color: Color32) {
-    let (rect, _) = ui.allocate_exact_size(egui::vec2(COL_GAP, height), Sense::hover());
-    ui.painter().vline(
-        rect.center().x,
-        rect.y_range(),
-        egui::Stroke::new(1.0_f32, color),
-    );
-}
-
-fn column_resize_handle(
-    ui: &mut egui::Ui,
-    id: &'static str,
-    width: &mut f32,
-    min_w: f32,
-    max_w: f32,
-    height: f32,
-) -> bool {
-    let (rect, response) =
-        ui.allocate_exact_size(egui::vec2(COL_GAP, height), Sense::click_and_drag());
-    if response.hovered() || response.dragged() {
-        ui.ctx().set_cursor_icon(egui::CursorIcon::ResizeHorizontal);
-    }
-    if response.dragged() {
-        let dx = ui.input(|i| i.pointer.delta().x);
-        *width = (*width + dx).clamp(min_w, max_w);
-    }
-    let double_clicked = response.double_clicked();
-    let active = response.hovered() || response.dragged();
-    let color = if active {
-        ui.visuals().selection.bg_fill
-    } else {
-        ui.visuals().weak_text_color().gamma_multiply(0.45)
-    };
-    ui.painter().vline(
-        rect.center().x,
-        rect.y_range(),
-        egui::Stroke::new(1.0_f32, color),
-    );
-    let _ = id;
-    double_clicked
-}
-
-fn tri_checkbox(ui: &mut egui::Ui, state: TriState, enabled: bool) -> egui::Response {
-    let sense = if enabled {
-        Sense::click()
-    } else {
-        Sense::hover()
-    };
-    let (rect, response) = ui.allocate_exact_size(egui::vec2(18.0, 18.0), sense);
-    let visuals = ui.style().interact(&response);
-    let fill = match state {
-        TriState::Checked | TriState::Partial => ui.visuals().selection.bg_fill,
-        TriState::Unchecked => visuals.bg_fill,
-    };
-    let fill = if response.hovered() && enabled {
-        shade(fill, 1.12)
-    } else {
-        fill
-    };
-    let box_rect = Rect::from_center_size(rect.center(), egui::vec2(16.0, 16.0));
-    let painter = ui.painter();
-    painter.rect_filled(box_rect, 3.0, fill);
-    painter.rect_stroke(
-        box_rect,
-        3.0,
-        egui::Stroke::new(1.0_f32, visuals.bg_stroke.color),
-    );
-    let mark_color = if enabled {
-        ui.visuals().selection.stroke.color
-    } else {
-        ui.visuals().weak_text_color()
-    };
-    match state {
-        TriState::Checked => {
-            let p = [
-                box_rect.left_center() + egui::vec2(3.0, 0.5),
-                box_rect.center() + egui::vec2(-1.0, 3.0),
-                box_rect.right_center() + egui::vec2(-3.0, -3.0),
-            ];
-            painter.add(egui::Shape::line(
-                p.to_vec(),
-                egui::Stroke::new(2.0_f32, mark_color),
-            ));
-        }
-        TriState::Partial => {
-            painter.rect_filled(
-                Rect::from_center_size(box_rect.center(), egui::vec2(7.0, 7.0)),
-                1.0,
-                mark_color,
-            );
-        }
-        TriState::Unchecked => {}
-    }
-    response
-}
-
-fn album_checked_state(album: &AlbumRow) -> TriState {
-    let available: Vec<bool> = album
-        .tracks
-        .iter()
-        .filter(|t| t.is_available)
-        .map(|t| t.selected)
-        .collect();
-    if available.is_empty() {
-        if album.selected {
-            TriState::Checked
-        } else if album.tracks.iter().any(|t| t.selected) {
-            TriState::Partial
-        } else {
-            TriState::Unchecked
-        }
-    } else if available.iter().all(|s| *s) {
-        TriState::Checked
-    } else if available.iter().any(|s| *s) {
-        TriState::Partial
-    } else {
-        TriState::Unchecked
-    }
-}
-
-fn splitter_interaction(
-    ui: &mut egui::Ui,
-    id: &'static str,
-    rect: Rect,
-    horizontal: bool,
-) -> egui::Response {
-    let response = ui.interact(rect, egui::Id::new(id), Sense::click_and_drag());
-    if response.hovered() || response.dragged() {
-        ui.ctx().set_cursor_icon(if horizontal {
-            egui::CursorIcon::ResizeHorizontal
-        } else {
-            egui::CursorIcon::ResizeVertical
-        });
-    }
-    response
-}
-
-fn paint_v_splitter(ui: &egui::Ui, rect: Rect, active: bool) {
-    let y0 = rect.top() + 4.0;
-    let y1 = rect.bottom() - 4.0;
-    let mid = rect.center().x;
-    let base = ui.visuals().weak_text_color().gamma_multiply(0.6);
-    let color = if active {
-        ui.visuals().selection.bg_fill
-    } else {
-        base
-    };
-    if active {
-        ui.painter().rect_filled(
-            rect,
-            2.0,
-            ui.visuals().selection.bg_fill.gamma_multiply(0.22),
-        );
-    }
-    ui.painter()
-        .vline(mid, y0..=y1, egui::Stroke::new(1.5_f32, color));
-}
-
-fn paint_h_splitter(ui: &egui::Ui, rect: Rect, active: bool) {
-    let x0 = rect.left() + 4.0;
-    let x1 = rect.right() - 4.0;
-    let mid = rect.center().y;
-    let base = ui.visuals().weak_text_color().gamma_multiply(0.6);
-    let color = if active {
-        ui.visuals().selection.bg_fill
-    } else {
-        base
-    };
-    if active {
-        ui.painter().rect_filled(
-            rect,
-            2.0,
-            ui.visuals().selection.bg_fill.gamma_multiply(0.22),
-        );
-    }
-    ui.painter()
-        .hline(x0..=x1, mid, egui::Stroke::new(1.5_f32, color));
-}
 
 fn log_color(level: LogLevel, visuals: &egui::Visuals) -> Color32 {
     match level {
@@ -8282,22 +4751,6 @@ fn format_speed(bps: f64) -> String {
     format!("{v} {u}")
 }
 
-/// Normal (non-maximized) window bounds may only be overwritten when
-/// the viewport explicitly reports non-maximized state.
-fn should_update_normal_bounds(maximized: Option<bool>) -> bool {
-    maximized == Some(false)
-}
-
-/// Outer window margin: at least 25 logical px at standard widths,
-/// tighter on small windows so the panes keep their minimum sizes.
-fn outer_pad(total_w: f32) -> f32 {
-    if total_w >= 1150.0 {
-        25.0
-    } else {
-        12.0
-    }
-}
-
 /// Pattern-help visibility across hover / drag / inside-popup states.
 /// Scrolling or dragging never dismisses the popup by itself.
 fn pattern_tip_should_show(field_hovered: bool, field_dragged: bool, pointer_in_tip: bool) -> bool {
@@ -8313,99 +4766,6 @@ fn next_sort(current: SortCol, asc: bool, clicked: SortCol) -> (SortCol, bool) {
     } else {
         (clicked, clicked != SortCol::Date)
     }
-}
-
-fn format_track_number(number: u32, total: usize) -> String {
-    let width = total.max(1).to_string().len();
-    format!("{number:0width$}")
-}
-
-fn format_duration(secs: f64) -> String {
-    if !secs.is_finite() || secs <= 0.0 {
-        return String::new();
-    }
-    let total = secs.round() as u64;
-    let h = total / 3600;
-    let m = (total % 3600) / 60;
-    let s = total % 60;
-    if h > 0 {
-        format!("{h}:{m:02}:{s:02}")
-    } else {
-        format!("{m}:{s:02}")
-    }
-}
-
-fn fit_aspect(width: f32, height: f32, max_w: f32, max_h: f32) -> Vec2 {
-    if width <= 0.0 || height <= 0.0 {
-        return egui::vec2(max_w, max_h);
-    }
-    let scale = (max_w / width).min(max_h / height);
-    egui::vec2((width * scale).max(1.0), (height * scale).max(1.0))
-}
-
-fn measured_text_width(ui: &mut egui::Ui, text: &str, size: f32) -> f32 {
-    ui.fonts(|f| {
-        f.layout_no_wrap(
-            text.to_owned(),
-            egui::FontId::proportional(size),
-            Color32::BLACK,
-        )
-        .size()
-        .x
-    })
-}
-
-fn compute_columns(total: f32, window: &freecamp_core::config::WindowState) -> Columns {
-    // Budget: checkbox + Year + Artist + Album + Title + Time +
-    // Audio + Format + status icons.
-    // All eight data columns keep persisted preferences (shrunk toward
-    // minimums under pressure, in a fixed order); leftover slack goes
-    // to Title (up to its maximum) so the table fills the pane.
-    let fixed = CHECK_W + ICONS_W + COL_GAP * 6.0;
-    let available = (total - fixed).max(120.0);
-    let mut year = window.col_date_w.clamp(58.0, 240.0);
-    let mut artist = window.col_artist_w.clamp(64.0, 420.0);
-    let mut album = window.col_album_w.clamp(80.0, 640.0);
-    let mut title = window.col_title_w.clamp(90.0, 700.0);
-    let mut duration = window.col_duration_w.clamp(54.0, 170.0);
-    let mut audio = window.col_audio_w.clamp(58.0, 160.0);
-    let mut format = window.col_format_w.clamp(84.0, 240.0);
-    let mut excess =
-        (year + artist + album + title + duration + audio + format - available).max(0.0);
-    for (value, min) in [
-        (&mut artist, 64.0f32),
-        (&mut year, 58.0),
-        (&mut album, 80.0),
-        (&mut title, 90.0),
-        (&mut audio, 58.0),
-        (&mut format, 84.0),
-        (&mut duration, 54.0),
-    ] {
-        let take = (*value - min).min(excess);
-        *value -= take;
-        excess -= take;
-    }
-    let used = year + artist + album + title + duration + audio + format;
-    let slack = (available - used).max(0.0);
-    title += slack.min(700.0 - title);
-    Columns {
-        year,
-        artist,
-        album,
-        title,
-        duration,
-        audio,
-        format,
-    }
-}
-
-/// Total duration over real (non-placeholder) tracks.
-fn album_duration_secs(a: &AlbumRow) -> f64 {
-    a.tracks
-        .iter()
-        .filter(|t| !t.is_placeholder)
-        .map(|t| t.duration_secs.max(0.0))
-        .sum()
 }
 
 fn compare_albums(a: &AlbumRow, b: &AlbumRow, col: SortCol, asc: bool) -> std::cmp::Ordering {
@@ -8441,56 +4801,6 @@ fn compare_albums(a: &AlbumRow, b: &AlbumRow, col: SortCol, asc: bool) -> std::c
     } else {
         ord.reverse()
     }
-}
-
-/// Exact Bandcamp source domain for grouping (host of the source page,
-/// falling back to the release URL host).
-fn source_domain(source: &str, fallback_url: &str) -> String {
-    for cand in [source, fallback_url] {
-        if let Some(h) = host_of(cand) {
-            return h.to_lowercase();
-        }
-    }
-    "unknown".to_string()
-}
-
-fn host_of(u: &str) -> Option<String> {
-    let rest = u.split("://").nth(1).unwrap_or(u);
-    let host = rest.split(['/', ':', '?', '#']).next()?;
-    if host.is_empty() {
-        None
-    } else {
-        Some(host.to_string())
-    }
-}
-
-/// Visible row window (start, end) for a scroll offset/viewport height,
-/// widened by a 30-row buffer on each side (spec: ~20-50 neighbours).
-/// Operates on prefix sums so cost is O(log n) regardless of catalogue size.
-fn visible_range_in(prefix: &[f32], offset: f32, viewport_h: f32) -> (usize, usize) {
-    let rows = prefix.len().saturating_sub(1);
-    if rows == 0 {
-        return (0, 0);
-    }
-    let start0 = prefix
-        .partition_point(|p| *p <= offset)
-        .saturating_sub(1)
-        .min(rows - 1);
-    let end0 = prefix
-        .partition_point(|p| *p < offset + viewport_h)
-        .min(rows);
-    (start0.saturating_sub(30), (end0 + 30).min(rows))
-}
-
-/// Visible window for a uniform-row-height list (Collection view):
-/// same 30-row buffer policy as the Free List prefix-sum version.
-fn visible_range_uniform(rows: usize, row_h: f32, offset: f32, viewport_h: f32) -> (usize, usize) {
-    if rows == 0 || row_h <= 0.0 {
-        return (0, 0);
-    }
-    let start0 = ((offset / row_h).floor() as usize).min(rows - 1);
-    let end0 = (((offset + viewport_h) / row_h).ceil() as usize).min(rows);
-    (start0.saturating_sub(30), (end0 + 30).min(rows))
 }
 
 fn upsert_album(albums: &mut Vec<AlbumRow>, row: AlbumRow) {
@@ -8545,12 +4855,6 @@ fn apply_shift_range(selection: &mut Vec<RowRef>, range: &[RowRef], mode: RangeS
     }
 }
 
-fn clamp_window_position(pos: [f32; 2], size: [f32; 2], monitor: [f32; 2]) -> (f32, f32) {
-    let x = pos[0].clamp(0.0, (monitor[0] - size[0]).max(0.0));
-    let y = pos[1].clamp(0.0, (monitor[1] - size[1]).max(0.0));
-    (x, y)
-}
-
 fn default_metadata() -> Vec<MetadataField> {
     freecamp_core::config::default_field_order()
         .into_iter()
@@ -8562,67 +4866,12 @@ fn default_metadata() -> Vec<MetadataField> {
         .collect()
 }
 
-fn shade(c: Color32, factor: f32) -> Color32 {
-    let f = |v: u8| ((v as f32 * factor).clamp(0.0, 255.0)) as u8;
-    Color32::from_rgba_unmultiplied(f(c.r()), f(c.g()), f(c.b()), c.a())
-}
-
-fn theme_color(c: freecamp_core::config::ThemeColor) -> Color32 {
-    Color32::from_rgba_unmultiplied(c.r, c.g, c.b, c.a)
-}
-
-fn color_to_hex(c: Color32) -> String {
-    format!("#{:02x}{:02x}{:02x}", c.r(), c.g(), c.b())
-}
-
 fn log_text(messages: &[(LogLevel, String)]) -> String {
     messages
         .iter()
         .map(|(_, m)| m.as_str())
         .collect::<Vec<_>>()
         .join("\n")
-}
-
-fn text_context_menu(_ui: &mut egui::Ui, response: &egui::Response, field: &mut String) {
-    text_context_menu_with_default(_ui, response, field, None);
-}
-
-fn text_context_menu_with_default(
-    _ui: &mut egui::Ui,
-    response: &egui::Response,
-    field: &mut String,
-    default: Option<&str>,
-) {
-    response.context_menu(|ui| {
-        if ui.button("Copy").clicked() {
-            ui.ctx().copy_text(field.clone());
-            ui.close_menu();
-        }
-        if ui.button("Paste").clicked() {
-            if let Ok(mut clipboard) = arboard::Clipboard::new() {
-                if let Ok(text) = clipboard.get_text() {
-                    field.push_str(&text);
-                }
-            }
-            ui.close_menu();
-        }
-        if ui.button("Cut").clicked() {
-            ui.ctx().copy_text(field.clone());
-            field.clear();
-            ui.close_menu();
-        }
-        if ui.button("Clear").clicked() {
-            field.clear();
-            ui.close_menu();
-        }
-        if let Some(default) = default {
-            ui.separator();
-            if ui.button("Default").clicked() {
-                *field = default.to_string();
-                ui.close_menu();
-            }
-        }
-    });
 }
 
 fn metadata_context_menu(
@@ -8633,28 +4882,28 @@ fn metadata_context_menu(
 ) {
     if ui.button("Add field").clicked() {
         actions.add = true;
-        ui.close_menu();
+        ui.close();
     }
     if ui.button("Remove field").clicked() {
         actions.remove = Some(index);
-        ui.close_menu();
+        ui.close();
     }
     if ui.button("Default").clicked() {
         actions.default = true;
-        ui.close_menu();
+        ui.close();
     }
     if ui.button("Clear value").clicked() {
         actions.clear_value = Some(index);
-        ui.close_menu();
+        ui.close();
     }
     if has_conflict {
         if ui.button("Keep my value").clicked() {
             actions.keep_mine = Some(index);
-            ui.close_menu();
+            ui.close();
         }
         if ui.button("Revert to Bandcamp value").clicked() {
             actions.revert = Some(index);
-            ui.close_menu();
+            ui.close();
         }
     }
 }
@@ -8772,220 +5021,6 @@ fn pattern_help_ui(ui: &mut egui::Ui) {
         });
 }
 
-fn buttons_reserve(ui: &egui::Ui, labels: &[&str]) -> f32 {
-    let padding = ui.spacing().button_padding.x * 2.0;
-    let gap = ui.spacing().item_spacing.x;
-    labels
-        .iter()
-        .map(|label| button_text_width(ui, label) + padding)
-        .sum::<f32>()
-        + gap * labels.len() as f32
-        + 10.0
-}
-
-fn button_text_width(ui: &egui::Ui, text: &str) -> f32 {
-    ui.fonts(|fonts| {
-        fonts
-            .layout_no_wrap(
-                text.to_owned(),
-                egui::FontId::proportional(14.0),
-                ui.visuals().text_color(),
-            )
-            .size()
-            .x
-    })
-}
-
-fn icon_texture(
-    ctx: &Context,
-    cache: &mut HashMap<String, egui::TextureHandle>,
-    icon: Icon,
-    color: Color32,
-) -> egui::TextureHandle {
-    let key = format!("{}|{}", icon, color_to_hex(color));
-    if let Some(t) = cache.get(&key) {
-        return t.clone();
-    }
-    let svg = std::str::from_utf8(icon.svg_bytes()).unwrap_or("");
-    let image = render_svg_colored(svg, 48.0, color)
-        .unwrap_or_else(|| egui::ColorImage::new([1, 1], Color32::TRANSPARENT));
-    let tex = ctx.load_texture(key.clone(), image, egui::TextureOptions::LINEAR);
-    cache.insert(key, tex.clone());
-    tex
-}
-
-fn icon_button(
-    ui: &mut egui::Ui,
-    cache: &mut HashMap<String, egui::TextureHandle>,
-    icon: Icon,
-    size: f32,
-) -> egui::Response {
-    let (rect, response) =
-        ui.allocate_exact_size(egui::vec2(size + 6.0, size + 6.0), Sense::click());
-    if ui.is_rect_visible(rect) {
-        let visuals = ui.style().interact(&response);
-        if response.hovered() && ui.is_enabled() {
-            ui.painter().rect_filled(rect, 4.0, visuals.weak_bg_fill);
-        }
-        let color = if !ui.is_enabled() {
-            ui.visuals().weak_text_color()
-        } else {
-            visuals.fg_stroke.color
-        };
-        let tex = icon_texture(ui.ctx(), cache, icon, color);
-        let image_rect = Rect::from_center_size(rect.center(), egui::vec2(size, size));
-        ui.painter().image(
-            tex.id(),
-            image_rect,
-            Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1.0, 1.0)),
-            Color32::WHITE,
-        );
-    }
-    response
-}
-
-fn icon_image(
-    ui: &mut egui::Ui,
-    cache: &mut HashMap<String, egui::TextureHandle>,
-    icon: Icon,
-    size: f32,
-) -> egui::Response {
-    let (rect, response) =
-        ui.allocate_exact_size(egui::vec2(size + 6.0, size + 6.0), Sense::hover());
-    if ui.is_rect_visible(rect) {
-        let color = ui.visuals().weak_text_color();
-        let tex = icon_texture(ui.ctx(), cache, icon, color);
-        let image_rect = Rect::from_center_size(rect.center(), egui::vec2(size, size));
-        ui.painter().image(
-            tex.id(),
-            image_rect,
-            Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1.0, 1.0)),
-            Color32::WHITE,
-        );
-    }
-    response
-}
-
-fn icon_image_colored(
-    ui: &mut egui::Ui,
-    cache: &mut HashMap<String, egui::TextureHandle>,
-    icon: Icon,
-    size: f32,
-    color: Color32,
-) -> egui::Response {
-    let (rect, response) =
-        ui.allocate_exact_size(egui::vec2(size + 6.0, size + 6.0), Sense::hover());
-    if ui.is_rect_visible(rect) {
-        let tex = icon_texture(ui.ctx(), cache, icon, color);
-        let image_rect = Rect::from_center_size(rect.center(), egui::vec2(size, size));
-        ui.painter().image(
-            tex.id(),
-            image_rect,
-            Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1.0, 1.0)),
-            Color32::WHITE,
-        );
-    }
-    response
-}
-
-fn icon_button_colored(
-    ui: &mut egui::Ui,
-    cache: &mut HashMap<String, egui::TextureHandle>,
-    icon: Icon,
-    size: f32,
-    color: Color32,
-) -> egui::Response {
-    let (rect, response) =
-        ui.allocate_exact_size(egui::vec2(size + 6.0, size + 6.0), Sense::click());
-    if ui.is_rect_visible(rect) {
-        if response.hovered() && ui.is_enabled() {
-            ui.painter()
-                .rect_filled(rect, 4.0, ui.style().interact(&response).weak_bg_fill);
-        }
-        let tex = icon_texture(ui.ctx(), cache, icon, color);
-        let image_rect = Rect::from_center_size(rect.center(), egui::vec2(size, size));
-        ui.painter().image(
-            tex.id(),
-            image_rect,
-            Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1.0, 1.0)),
-            Color32::WHITE,
-        );
-    }
-    response
-}
-
-fn render_svg_colored(svg: &str, max_size: f32, color: Color32) -> Option<egui::ColorImage> {
-    let svg = svg.replace("currentColor", &color_to_hex(color));
-    render_svg(&svg, max_size)
-}
-
-fn render_svg(svg: &str, max_size: f32) -> Option<egui::ColorImage> {
-    let tree = usvg::Tree::from_str(svg, &usvg::Options::default()).ok()?;
-    let size = tree.size();
-    let scale = max_size / size.width().max(size.height()).max(1.0);
-    let w = ((size.width() * scale).ceil() as u32).max(1);
-    let h = ((size.height() * scale).ceil() as u32).max(1);
-    let mut pixmap = resvg::tiny_skia::Pixmap::new(w, h)?;
-    resvg::render(
-        &tree,
-        resvg::tiny_skia::Transform::default(),
-        &mut pixmap.as_mut(),
-    );
-    let mut rgba = Vec::with_capacity((w * h * 4) as usize);
-    for px in pixmap.data().chunks_exact(4) {
-        rgba.extend_from_slice(px);
-    }
-    Some(egui::ColorImage::from_rgba_unmultiplied(
-        [w as usize, h as usize],
-        &rgba,
-    ))
-}
-
-fn app_icon() -> Option<egui::IconData> {
-    let icon = ico::IconDir::read(std::io::Cursor::new(include_bytes!(
-        "../../../assets/icons/freecamp_logo.ico"
-    )))
-    .ok()?;
-    let entry = icon
-        .entries()
-        .iter()
-        .max_by_key(|e| (e.width()) * (e.height()))?;
-    let image = entry.decode().ok()?;
-    let rgba = image.rgba_data().to_vec();
-    Some(egui::IconData {
-        rgba,
-        width: image.width(),
-        height: image.height(),
-    })
-}
-
-fn freecamp_logo_texture(
-    ctx: &Context,
-    cache: &mut HashMap<String, egui::TextureHandle>,
-) -> egui::TextureHandle {
-    let key = "freecamp_logo".to_string();
-    if let Some(t) = cache.get(&key) {
-        return t.clone();
-    }
-    let image = render_svg(
-        include_str!("../../../assets/icons/freecamp_logo.svg"),
-        256.0,
-    )
-    .unwrap_or_else(|| egui::ColorImage::new([1, 1], Color32::TRANSPARENT));
-    let tex = ctx.load_texture(key.clone(), image, egui::TextureOptions::LINEAR);
-    cache.insert(key, tex.clone());
-    tex
-}
-
-fn theme_is_dark(theme: freecamp_core::config::Theme) -> bool {
-    matches!(
-        theme,
-        freecamp_core::config::Theme::Dark
-            | freecamp_core::config::Theme::DarkGray
-            | freecamp_core::config::Theme::Neutral
-    ) || (matches!(theme, freecamp_core::config::Theme::System) && !is_system_light())
-}
-
 fn default_download_dir() -> String {
     if cfg!(windows) {
         let profile = std::env::var("USERPROFILE").unwrap_or_else(|_| ".".to_string());
@@ -9003,44 +5038,6 @@ fn exe_dir() -> PathBuf {
         .unwrap_or_else(|| PathBuf::from("."))
 }
 
-fn is_system_light() -> bool {
-    // Default to dark on headless/unknown.
-    false
-}
-
-fn color_row(
-    ui: &mut egui::Ui,
-    label: &str,
-    slot: &mut Option<freecamp_core::config::ThemeColor>,
-    default: Color32,
-) {
-    ui.horizontal(|ui| {
-        ui.label(label);
-        let mut c = slot.map(theme_color).unwrap_or(default);
-        ui.color_edit_button_srgba(&mut c);
-        *slot = Some(freecamp_core::config::ThemeColor {
-            r: c.r(),
-            g: c.g(),
-            b: c.b(),
-            a: c.a(),
-        });
-    });
-}
-
-fn status_color_row(ui: &mut egui::Ui, label: &str, slot: &mut freecamp_core::config::ThemeColor) {
-    ui.horizontal(|ui| {
-        ui.label(label);
-        let mut c = theme_color(*slot);
-        ui.color_edit_button_srgba(&mut c);
-        *slot = freecamp_core::config::ThemeColor {
-            r: c.r(),
-            g: c.g(),
-            b: c.b(),
-            a: c.a(),
-        };
-    });
-}
-
 /// Decode downloaded cover bytes into an egui ColorImage (UI thread).
 fn decode_cover(bytes: &[u8]) -> Option<egui::ColorImage> {
     let img = image::load_from_memory(bytes).ok()?;
@@ -9055,6 +5052,8 @@ fn decode_cover(bytes: &[u8]) -> Option<egui::ColorImage> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    use lucide_static_svg::Icon;
 
     fn album(id: u64, date: &str, artist: &str, title: &str) -> AlbumRow {
         AlbumRow {
@@ -9172,6 +5171,100 @@ mod tests {
     }
 
     #[test]
+    fn columns_adapt_to_narrow_panes_without_overflow() {
+        // No forced minimum content width: at any realistic pane
+        // width the adapted columns fit, so an empty table shows no
+        // horizontal scrollbar. Customized (persisted) widths only
+        // overflow when they genuinely exceed the pane after
+        // adaptation to minimums/floors.
+        let win = freecamp_core::config::WindowState::default();
+        for total in [520.0f32, 650.0, 900.0, 1400.0] {
+            let c = compute_columns(total, &win);
+            let used = CHECK_W
+                + ICONS_W
+                + COL_GAP * 6.0
+                + c.year
+                + c.artist
+                + c.album
+                + c.title
+                + c.duration
+                + c.audio
+                + c.format;
+            assert!(used <= total + 0.5, "total {total}: used {used}");
+            assert!(c.year > 0.0 && c.title > 0.0, "columns stay positive");
+        }
+    }
+
+    #[test]
+    fn sort_arrow_stays_inside_narrow_header_cells() {
+        // The arrow centre is fixed from the cell's right edge and
+        // the text width excludes the reserved arrow zone, at every
+        // column width (including the narrowest adapted ones).
+        for w in [29.0f32, 38.0, 54.0, 120.0, 320.0] {
+            let cell = Rect::from_min_size(egui::pos2(100.0, 0.0), egui::vec2(w, 28.0));
+            let cx = sort_arrow_center_x(cell);
+            assert!(cx - SORT_TRI_W / 2.0 >= cell.left(), "left edge w={w}");
+            assert!(
+                cx + SORT_TRI_W / 2.0 <= cell.right() - 2.0,
+                "right edge w={w}"
+            );
+            let tw = header_text_width(w, true);
+            assert!(tw <= w, "text width bounded w={w}");
+            assert!(
+                100.0 + 4.0 + tw <= cx - SORT_TRI_W / 2.0 + 0.5,
+                "text ends before arrow w={w}"
+            );
+        }
+        // Non-sortable headers reserve no arrow zone.
+        assert_eq!(header_text_width(100.0, false), 94.0);
+    }
+
+    #[test]
+    fn column_resize_width_is_clamped() {
+        assert_eq!(resized_column_width(100.0, 25.0, 58.0, 240.0), 125.0);
+        assert_eq!(resized_column_width(100.0, -500.0, 58.0, 240.0), 58.0);
+        assert_eq!(resized_column_width(100.0, 500.0, 58.0, 240.0), 240.0);
+    }
+
+    #[test]
+    fn logo_raster_has_safe_padding() {
+        // The About logo must not touch the raster edges: the source
+        // SVG viewBox carries a margin around the symbol (the old
+        // tight viewBox clipped it on three sides at render time).
+        let img = crate::widgets::render_svg(
+            include_str!("../../../assets/icons/freecamp_logo.svg"),
+            256.0,
+        )
+        .expect("logo renders");
+        let [w, h] = img.resolution();
+        let (mut minx, mut miny, mut maxx, mut maxy) = (w, h, 0usize, 0usize);
+        for y in 0..h {
+            for x in 0..w {
+                if img.pixels()[y * w + x].a() > 0 {
+                    minx = minx.min(x);
+                    miny = miny.min(y);
+                    maxx = maxx.max(x);
+                    maxy = maxy.max(y);
+                }
+            }
+        }
+        assert!(maxx > minx && maxy > miny, "logo has visible pixels");
+        let min_pad = (w.min(h) as f32 * 0.05) as usize;
+        assert!(minx >= min_pad, "left padding {minx}px < {min_pad}px");
+        assert!(miny >= min_pad, "top padding {miny}px < {min_pad}px");
+        assert!(
+            w - 1 - maxx >= min_pad,
+            "right padding {}px < {min_pad}px",
+            w - 1 - maxx
+        );
+        assert!(
+            h - 1 - maxy >= min_pad,
+            "bottom padding {}px < {min_pad}px",
+            h - 1 - maxy
+        );
+    }
+
+    #[test]
     fn window_position_is_clamped_to_monitor() {
         assert_eq!(
             clamp_window_position([-20.0, 5000.0], [800.0, 600.0], [1920.0, 1080.0]),
@@ -9188,11 +5281,7 @@ mod tests {
 
     #[test]
     fn ui_composes_at_minimum_and_large_sizes() {
-        let mut app = FreecampApp::new(
-            PathBuf::from("/tmp/freecamp-ui-test.toml"),
-            freecamp_core::config::Settings::default(),
-            None,
-        );
+        let mut app = test_app();
         app.albums.push(AlbumRow {
             id: 1,
             title: "Test album with a fairly long title".into(),
@@ -9244,9 +5333,12 @@ mod tests {
                 ..Default::default()
             };
             ctx.begin_pass(raw);
-            app.bottom_panel_ui(&ctx, Color32::from_rgb(46, 160, 90), Color32::RED);
-            app.main_workspace_ui(&ctx, Color32::from_rgb(46, 160, 90));
-            let _ = ctx.end_pass();
+            ctx.root_ui(|ui| {
+                app.bottom_panel_ui(ui, Color32::from_rgb(46, 160, 90), Color32::RED);
+                app.main_workspace_ui(ui, Color32::from_rgb(46, 160, 90));
+            });
+            let mut output = ctx.end_pass();
+            output.textures_delta.clear();
         }
     }
     #[test]
@@ -9326,8 +5418,19 @@ mod tests {
     }
 
     fn test_app() -> FreecampApp {
+        // Isolate each test app in its own directory: the session
+        // snapshot lives next to the config file (session.tmp.json),
+        // so sharing one config path in /tmp let UI tests' snapshots
+        // (written on debounced frames) pollute unrelated tests
+        // running in parallel.
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        static COUNTER: AtomicUsize = AtomicUsize::new(0);
+        let n = COUNTER.fetch_add(1, Ordering::Relaxed);
+        let dir = std::env::temp_dir().join(format!("freecamp-test-{}-{n}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).expect("create test config dir");
         FreecampApp::new(
-            PathBuf::from("/tmp/freecamp-stage2-test.toml"),
+            dir.join("config.toml"),
             freecamp_core::config::Settings::default(),
             None,
         )
@@ -10246,7 +6349,7 @@ mod tests {
         let dest = dir.path().join(format!("{stem}.wav"));
         let mut bytes = Vec::new();
         bytes.extend_from_slice(b"RIFF");
-        bytes.extend_from_slice(&36u32.to_le_bytes());
+        bytes.extend_from_slice(&44u32.to_le_bytes());
         bytes.extend_from_slice(b"WAVEfmt ");
         bytes.extend_from_slice(&16u32.to_le_bytes());
         bytes.extend_from_slice(&1u16.to_le_bytes());
@@ -10515,7 +6618,7 @@ mod tests {
         {
             let mut bytes = Vec::new();
             bytes.extend_from_slice(b"RIFF");
-            bytes.extend_from_slice(&36u32.to_le_bytes());
+            bytes.extend_from_slice(&44u32.to_le_bytes());
             bytes.extend_from_slice(b"WAVEfmt ");
             bytes.extend_from_slice(&16u32.to_le_bytes());
             bytes.extend_from_slice(&1u16.to_le_bytes());
@@ -10644,7 +6747,7 @@ mod tests {
         {
             let mut bytes = Vec::new();
             bytes.extend_from_slice(b"RIFF");
-            bytes.extend_from_slice(&36u32.to_le_bytes());
+            bytes.extend_from_slice(&44u32.to_le_bytes());
             bytes.extend_from_slice(b"WAVEfmt ");
             bytes.extend_from_slice(&16u32.to_le_bytes());
             bytes.extend_from_slice(&1u16.to_le_bytes());
@@ -12010,9 +8113,45 @@ mod tests {
     // ---- GUI redesign tranche 1 (design tokens, top bar, windows) ----
 
     #[test]
-    fn outer_pad_is_at_least_25_at_standard_width() {
-        assert_eq!(outer_pad(1280.0), 25.0);
-        assert_eq!(outer_pad(1150.0), 25.0);
+    fn density_tokens_shrink_monotonically() {
+        use freecamp_core::config::Density;
+        let std_t = theme::tokens_for(Density::Standard);
+        let cmp_t = theme::tokens_for(Density::Compact);
+        let ult_t = theme::tokens_for(Density::UltraCompact);
+        for (a, b, c, name) in [
+            (
+                std_t.panel_pad,
+                cmp_t.panel_pad,
+                ult_t.panel_pad,
+                "panel_pad",
+            ),
+            (
+                std_t.album_row_h,
+                cmp_t.album_row_h,
+                ult_t.album_row_h,
+                "album_row_h",
+            ),
+            (
+                std_t.track_row_h,
+                cmp_t.track_row_h,
+                ult_t.track_row_h,
+                "track_row_h",
+            ),
+            (std_t.header_h, cmp_t.header_h, ult_t.header_h, "header_h"),
+            (std_t.splitter, cmp_t.splitter, ult_t.splitter, "splitter"),
+            (std_t.indent, cmp_t.indent, ult_t.indent, "indent"),
+        ] {
+            assert!(a > b && b > c, "{name}: {a} > {b} > {c} must hold");
+        }
+        // Typography roles are density-independent by design.
+        assert_eq!(theme::FONT_BODY, 14.0);
+        assert_eq!(theme::FONT_TABLE_HEADER, 13.0);
+    }
+
+    #[test]
+    fn outer_pad_is_at_least_24_at_standard_width() {
+        assert_eq!(outer_pad(1280.0), 24.0);
+        assert_eq!(outer_pad(1150.0), 24.0);
         assert_eq!(outer_pad(1050.0), 12.0);
     }
 
@@ -12058,6 +8197,82 @@ mod tests {
         assert!(should_update_normal_bounds(Some(false)));
         assert!(!should_update_normal_bounds(Some(true)));
         assert!(!should_update_normal_bounds(None));
+    }
+
+    #[test]
+    fn stored_window_size_is_inner_not_outer() {
+        // Outer rect includes title bar/borders (16 px wider, 38 px
+        // taller here); the stored size must be the inner one, or
+        // `with_inner_size` would grow the window on every launch.
+        let inner = Rect::from_min_size(egui::pos2(108.0, 88.0), egui::vec2(1200.0, 800.0));
+        let outer = Rect::from_min_size(egui::pos2(100.0, 50.0), egui::vec2(1216.0, 838.0));
+        assert_eq!(
+            normal_window_bounds(Some(inner), Some(outer)),
+            Some((100.0, 50.0, 1200.0, 800.0))
+        );
+        // Without an outer rect, fall back to the inner position.
+        assert_eq!(
+            normal_window_bounds(Some(inner), None),
+            Some((108.0, 88.0, 1200.0, 800.0))
+        );
+        // Unknown inner size: keep previous geometry (no overwrite).
+        assert_eq!(normal_window_bounds(None, Some(outer)), None);
+        assert_eq!(normal_window_bounds(None, None), None);
+    }
+
+    #[test]
+    fn window_size_is_stable_over_ten_restarts() {
+        // Simulate launch/close cycles where the OS frame adds a
+        // constant decoration around the stored inner size: the
+        // persisted inner size must not drift or grow.
+        let deco = egui::vec2(16.0, 38.0);
+        let mut stored = (100.0f32, 50.0f32, 1280.0f32, 820.0f32);
+        for _ in 0..10 {
+            let inner = Rect::from_min_size(
+                egui::pos2(stored.0 + 8.0, stored.1 + 38.0),
+                egui::vec2(stored.2, stored.3),
+            );
+            let outer = Rect::from_min_size(
+                egui::pos2(stored.0, stored.1),
+                egui::vec2(stored.2 + deco.x, stored.3 + deco.y),
+            );
+            stored = normal_window_bounds(Some(inner), Some(outer)).expect("known rects");
+            assert!(
+                (stored.2 - 1280.0).abs() <= 1.0,
+                "width drifted: {stored:?}"
+            );
+            assert!(
+                (stored.3 - 820.0).abs() <= 1.0,
+                "height drifted: {stored:?}"
+            );
+        }
+        assert_eq!(stored, (100.0, 50.0, 1280.0, 820.0));
+    }
+
+    #[test]
+    fn dialog_size_fits_monitor_and_position_centres_on_parent() {
+        use crate::layout::{dialog_position, dialog_size};
+        // 768px-high monitor: dialog stays inside with margin.
+        let size = dialog_size(
+            Some(egui::vec2(1366.0, 768.0)),
+            egui::vec2(760.0, 900.0),
+            24.0,
+        );
+        assert_eq!(size, egui::vec2(760.0, 720.0));
+        // Unknown monitor: desired size unchanged.
+        assert_eq!(
+            dialog_size(None, egui::vec2(760.0, 560.0), 24.0),
+            egui::vec2(760.0, 560.0)
+        );
+        let parent = Rect::from_min_size(egui::pos2(100.0, 50.0), egui::vec2(1200.0, 800.0));
+        assert_eq!(
+            dialog_position(Some(parent), egui::vec2(400.0, 200.0)),
+            egui::pos2(500.0, 350.0)
+        );
+        assert_eq!(
+            dialog_position(None, egui::vec2(400.0, 200.0)),
+            egui::pos2(100.0, 100.0)
+        );
     }
 
     #[test]
@@ -12262,5 +8477,238 @@ mod tests {
             SETTINGS_INDEX.len() >= 40,
             "index covers the full settings inventory"
         );
+    }
+
+    #[test]
+    fn tablebuilder_prototype_measures_large_list() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        let total_rows = 5500usize;
+        let rendered = AtomicUsize::new(0);
+        let ctx = egui::Context::default();
+        let raw = egui::RawInput {
+            screen_rect: Some(Rect::from_min_size(
+                egui::Pos2::ZERO,
+                egui::vec2(1050.0, 640.0),
+            )),
+            ..Default::default()
+        };
+        let start = std::time::Instant::now();
+        ctx.begin_pass(raw);
+        ctx.root_ui(|ui| {
+            egui_extras::TableBuilder::new(ui)
+                .id_salt("proto_measure")
+                .resizable(true)
+                .column(egui_extras::Column::exact(28.0))
+                .column(egui_extras::Column::initial(58.0))
+                .column(egui_extras::Column::initial(180.0))
+                .column(egui_extras::Column::initial(320.0))
+                .column(egui_extras::Column::initial(220.0))
+                .column(egui_extras::Column::initial(54.0))
+                .column(egui_extras::Column::initial(76.0))
+                .column(egui_extras::Column::initial(84.0))
+                .header(26.0, |mut header| {
+                    for _ in 0..8 {
+                        header.col(|ui| {
+                            ui.label("x");
+                        });
+                    }
+                })
+                .body(|body| {
+                    body.rows(24.0, total_rows, |mut row| {
+                        rendered.fetch_add(1, Ordering::Relaxed);
+                        for _ in 0..8 {
+                            row.col(|ui| {
+                                ui.label("x");
+                            });
+                        }
+                    });
+                });
+        });
+        let mut output = ctx.end_pass();
+        output.textures_delta.clear();
+        let elapsed = start.elapsed();
+        let rendered = rendered.load(Ordering::Relaxed);
+        eprintln!(
+            "TableBuilder prototype: {total_rows} rows, {rendered} row closures rendered, {elapsed:?}"
+        );
+        assert!(rendered > 0, "prototype rendered at least one row");
+    }
+
+    #[test]
+    fn dock_prototype_tree_renders_headless() {
+        #[derive(Clone, Debug, PartialEq, Eq, Hash)]
+        enum ProtoTab {
+            Links,
+            Log,
+            Queue,
+            Metadata,
+        }
+        struct Viewer;
+        impl egui_dock::TabViewer for Viewer {
+            type Tab = ProtoTab;
+            fn id(&mut self, tab: &mut ProtoTab) -> egui::Id {
+                egui::Id::unique(match tab {
+                    ProtoTab::Links => "proto-links",
+                    ProtoTab::Log => "proto-log",
+                    ProtoTab::Queue => "proto-queue",
+                    ProtoTab::Metadata => "proto-metadata",
+                })
+            }
+            fn title(&mut self, tab: &mut ProtoTab) -> egui::WidgetText {
+                match tab {
+                    ProtoTab::Links => "Links",
+                    ProtoTab::Log => "Log",
+                    ProtoTab::Queue => "Queue",
+                    ProtoTab::Metadata => "Metadata",
+                }
+                .into()
+            }
+            fn ui(&mut self, ui: &mut egui::Ui, tab: &mut ProtoTab) {
+                ui.label(format!("{tab:?} pane"));
+            }
+            fn is_closeable(&self, _tab: &ProtoTab) -> bool {
+                false
+            }
+            fn allowed_in_windows(&self, _tab: &mut ProtoTab) -> bool {
+                false
+            }
+        }
+        let mut state = egui_dock::DockState::new(vec![ProtoTab::Queue]);
+        {
+            let surface = state.main_surface_mut();
+            let [center, left] =
+                surface.split_left(egui_dock::NodeIndex::root(), 0.75, vec![ProtoTab::Links]);
+            surface.split_below(left, 0.25, vec![ProtoTab::Log]);
+            surface.split_right(center, 0.70, vec![ProtoTab::Metadata]);
+        }
+        let mut viewer = Viewer;
+        let ctx = egui::Context::default();
+        let raw = egui::RawInput {
+            screen_rect: Some(Rect::from_min_size(
+                egui::Pos2::ZERO,
+                egui::vec2(1050.0, 640.0),
+            )),
+            ..Default::default()
+        };
+        ctx.begin_pass(raw);
+        ctx.root_ui(|ui| {
+            egui_dock::DockArea::new(&mut state)
+                .show_close_buttons(false)
+                .show_inside(ui, &mut viewer);
+        });
+        let mut output = ctx.end_pass();
+        output.textures_delta.clear();
+    }
+
+    #[test]
+    fn kittest_settings_dialog_escape_and_blocking() {
+        use egui_kittest::kittest::Queryable;
+        let mut harness = egui_kittest::Harness::builder()
+            .with_size([1200.0, 800.0])
+            .allow_missing_glyphs()
+            .build_eframe(|_cc| test_app());
+        harness.run();
+        harness.get_by_label("Settings").click();
+        harness.run();
+        assert!(harness.state().show_settings, "settings modal opened");
+        assert!(
+            harness.query_by_label("Apply").is_some(),
+            "settings dialog content visible"
+        );
+        // The open dialog blocks the background: Fetch Links must not fire.
+        harness.get_by_label("Fetch Links").click();
+        harness.run();
+        assert!(
+            !harness
+                .state()
+                .log
+                .iter()
+                .any(|(_, m)| m.contains("valid Bandcamp links")),
+            "open dialog blocks background clicks"
+        );
+        harness.key_press(egui::Key::Escape);
+        harness.run();
+        assert!(!harness.state().show_settings, "Escape cancels settings");
+    }
+
+    #[test]
+    fn kittest_settings_search_jumps_to_field() {
+        use egui_kittest::kittest::Queryable;
+        let mut harness = egui_kittest::Harness::builder()
+            .with_size([1200.0, 800.0])
+            .allow_missing_glyphs()
+            .build_eframe(|_cc| test_app());
+        harness.state_mut().settings_tab = SettingsTab::Downloads;
+        harness.run();
+        harness.get_by_label("Settings").click();
+        harness.run();
+        harness.run_steps(4);
+        let search =
+            harness.get_by_role_and_label(egui::accesskit::Role::TextInput, "Search settings:");
+        search.focus();
+        search.type_text("dark theme");
+        harness.run();
+        assert_eq!(harness.state().settings_search, "dark theme");
+        harness.get_by_label("Theme").click();
+        harness.run();
+        assert_eq!(harness.state().settings_tab, SettingsTab::Appearance);
+        assert!(
+            harness.state().settings_search.is_empty(),
+            "search cleared after jump"
+        );
+        assert!(
+            harness.state().settings_jump.is_none(),
+            "jump target consumed by scroll-to-field"
+        );
+    }
+
+    #[test]
+    fn kittest_bottom_panel_idle_has_no_duplicate_speed_text() {
+        use egui_kittest::kittest::Queryable;
+        let mut harness = egui_kittest::Harness::builder()
+            .with_size([1200.0, 800.0])
+            .allow_missing_glyphs()
+            .build_eframe(|_cc| test_app());
+        harness.run();
+        // Idle: the ring shows the speed numerically; no separate
+        // "Idle" or "0 B/s" labels next to it.
+        assert!(harness.query_by_label("Idle").is_none(), "no Idle label");
+        assert!(
+            harness.query_by_label("0 B/s").is_none(),
+            "no duplicate speed label"
+        );
+    }
+
+    #[test]
+    fn kittest_table_header_sort_click() {
+        use egui_kittest::kittest::Queryable;
+        let mut harness = egui_kittest::Harness::builder()
+            .with_size([1200.0, 800.0])
+            .allow_missing_glyphs()
+            .build_eframe(|_cc| test_app());
+        harness.state_mut().albums = vec![
+            album(2, "2024-01-01", "Zeta", "B"),
+            album(1, "2024-01-01", "Alpha", "A"),
+        ];
+        harness.run();
+        let header = harness
+            .get_all_by_label("Artist")
+            .min_by(|a, b| {
+                a.rect()
+                    .top()
+                    .partial_cmp(&b.rect().top())
+                    .unwrap_or(std::cmp::Ordering::Equal)
+            })
+            .expect("Artist header label");
+        header.click();
+        harness.run_steps(2);
+        assert_eq!(harness.state().sort_col, SortCol::Artist);
+        let groups = harness.state().filtered_groups();
+        let order: Vec<&str> = groups[0]
+            .1
+            .iter()
+            .map(|&i| harness.state().albums[i].artist.as_str())
+            .collect();
+        assert_eq!(order, vec!["Alpha", "Zeta"]);
     }
 }

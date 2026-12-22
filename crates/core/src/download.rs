@@ -201,7 +201,8 @@ pub fn verify_media_file(path: &Path) -> Result<VerifyInfo> {
         hasher.update(&buf[..n]);
     }
     let head = &head[..head_len];
-    let sha256 = format!("{:x}", hasher.finalize());
+    let digest = hasher.finalize();
+    let sha256: String = digest.iter().map(|b| format!("{b:02x}")).collect();
 
     let fail = |msg: &str| Error::VerifyFailed(format!("{}: {msg}", path.display()));
 

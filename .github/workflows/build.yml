@@ -14,9 +14,11 @@ jobs:
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v7
+      # Toolchain version comes from rust-toolchain.toml (pinned).
       - uses: dtolnay/rust-toolchain@v1
         with:
-          toolchain: stable
+          # Keep in sync with rust-toolchain.toml.
+          toolchain: "1.100.1"
           components: clippy, rustfmt
       - uses: actions/cache@v6
         with:
@@ -25,6 +27,8 @@ jobs:
             ~/.cargo/git
             target
           key: ${{ runner.os }}-cargo-${{ hashFiles('**/Cargo.lock') }}
+      - name: Install native Wayland/X11 build dependencies
+        run: sudo apt-get update && sudo apt-get install -y libwayland-dev libxkbcommon-dev
       - run: cargo fmt --all --check
       - run: cargo clippy --workspace --all-targets --locked -- -D warnings
       # GUI tests open the portable ledger beside the test executable.
@@ -68,7 +72,7 @@ jobs:
       - name: Install Rust toolchain
         uses: dtolnay/rust-toolchain@v1
         with:
-          toolchain: stable
+          toolchain: "1.100.1"
       - uses: actions/cache@v6
         with:
           path: |
@@ -154,8 +158,7 @@ jobs:
       - name: Install Rust toolchain
         uses: dtolnay/rust-toolchain@v1
         with:
-          toolchain: stable
-
+          toolchain: "1.100.1"
       - name: Cache cargo registry
         uses: actions/cache@v6
         with:

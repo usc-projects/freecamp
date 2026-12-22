@@ -270,7 +270,9 @@ pub fn profile_in_use(profile_dir: &Path) -> bool {
 
 /// True if a process with `pid` currently exists.
 pub fn process_running(pid: u32) -> bool {
-    let mut sys = sysinfo::System::new();
+    let Ok(mut sys) = sysinfo::System::new() else {
+        return false;
+    };
     sys.refresh_processes_specifics(
         sysinfo::ProcessesToUpdate::All,
         true,
@@ -282,7 +284,9 @@ pub fn process_running(pid: u32) -> bool {
 /// Find a pid whose command line references the temp profile (by unique dir name).
 /// Matching is case-insensitive and tolerant of path separators/quoting.
 fn find_pid_by_cmdline(needle: &str) -> Option<u32> {
-    let mut sys = sysinfo::System::new();
+    let Ok(mut sys) = sysinfo::System::new() else {
+        return None;
+    };
     sys.refresh_processes_specifics(
         sysinfo::ProcessesToUpdate::All,
         true,
@@ -310,7 +314,9 @@ fn find_pid_by_cmdline(needle: &str) -> Option<u32> {
 
 /// Kill a process by pid (best-effort, cross-platform via sysinfo).
 fn kill_pid(pid: u32) {
-    let mut sys = sysinfo::System::new();
+    let Ok(mut sys) = sysinfo::System::new() else {
+        return;
+    };
     sys.refresh_processes_specifics(
         sysinfo::ProcessesToUpdate::All,
         true,
@@ -323,7 +329,9 @@ fn kill_pid(pid: u32) {
 
 /// Log running processes whose name suggests a browser (diagnostics only).
 pub fn log_process_diagnostics() {
-    let mut sys = sysinfo::System::new();
+    let Ok(mut sys) = sysinfo::System::new() else {
+        return;
+    };
     sys.refresh_processes_specifics(
         sysinfo::ProcessesToUpdate::All,
         true,

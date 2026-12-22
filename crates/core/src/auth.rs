@@ -56,10 +56,13 @@ fn derive_key(dir: &Path) -> [u8; 32] {
 fn encrypt(key: &[u8; 32], plaintext: &[u8]) -> Vec<u8> {
     let cipher = Aes256Gcm::new(key.into());
     let mut nonce_bytes = [0u8; 12];
-    rand::RngCore::fill_bytes(&mut rand::thread_rng(), &mut nonce_bytes);
-    let nonce = Nonce::from_slice(&nonce_bytes);
+    {
+        use rand::Rng as _;
+        rand::rng().fill_bytes(&mut nonce_bytes);
+    }
+    let nonce = Nonce::try_from(&nonce_bytes[..]).expect("12-byte nonce");
     let ct = cipher
-        .encrypt(nonce, plaintext)
+        .encrypt(&nonce, plaintext)
         .unwrap_or_else(|_| Vec::new());
     let mut out = nonce_bytes.to_vec();
     out.extend_from_slice(&ct);
@@ -72,8 +75,8 @@ fn decrypt(key: &[u8; 32], data: &[u8]) -> Option<Vec<u8>> {
         return None;
     }
     let cipher = Aes256Gcm::new(key.into());
-    let nonce = Nonce::from_slice(&data[..12]);
-    cipher.decrypt(nonce, &data[12..]).ok()
+    let nonce = Nonce::try_from(&data[..12]).ok()?;
+    cipher.decrypt(&nonce, &data[12..]).ok()
 }
 
 /// Load the stored identity from `dir`, if any.
@@ -373,6 +376,7 @@ impl LoginSession {
 
     /// Session against an explicit origin (tests use a local server).
     pub fn with_base(base: &str) -> Result<Self> {
+        crate::http::ensure_rustls_provider();
         let jar = std::sync::Arc::new(reqwest::cookie::Jar::default());
         let client = reqwest::Client::builder()
             .cookie_provider(jar.clone())

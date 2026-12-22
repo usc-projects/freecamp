@@ -358,18 +358,7 @@ function onSubmit(t){{fetch('{TOKEN_PATH}',{{method:'POST',body:t}});}}
 /// Install the ring CryptoProvider once (reqwest + our rustls may enable both
 /// ring and aws-lc-rs, so rustls cannot auto-select). Safe to call repeatedly.
 fn ensure_crypto_provider() {
-    use std::sync::atomic::{AtomicBool, Ordering};
-    static DONE: AtomicBool = AtomicBool::new(false);
-    if DONE.swap(true, Ordering::SeqCst) {
-        return;
-    }
-    if rustls::crypto::ring::default_provider()
-        .install_default()
-        .is_err()
-    {
-        // Another provider was already installed; that is fine.
-        tracing::debug!("a CryptoProvider was already installed");
-    }
+    crate::http::ensure_rustls_provider();
 }
 
 /// Build a proper TLS config for the target host (MITM only for it):
@@ -413,8 +402,9 @@ fn tls_config(host: &str) -> Result<TlsMaterial> {
     srv.not_before = now - time::Duration::days(1);
     srv.not_after = now + time::Duration::days(365);
     let srv_key = KeyPair::generate().map_err(|e| Error::other(format!("srv key: {e}")))?;
+    let issuer = rcgen::Issuer::from_params(&ca, &ca_key);
     let srv_cert = srv
-        .signed_by(&srv_key, &ca_cert, &ca_key)
+        .signed_by(&srv_key, &issuer)
         .map_err(|e| Error::other(format!("srv sign: {e}")))?;
 
     let cert_der = srv_cert.der().to_vec();
@@ -422,10 +412,14 @@ fn tls_config(host: &str) -> Result<TlsMaterial> {
     let leaf = CertificateDer::from(cert_der.clone());
     let ca = CertificateDer::from(ca_der.clone());
     let privkey = PrivateKeyDer::Pkcs8(srv_key.serialize_der().into());
-    let cfg = rustls::ServerConfig::builder()
-        .with_no_client_auth()
-        .with_single_cert(vec![leaf, ca], privkey)
-        .map_err(|e| Error::other(format!("tls config: {e}")))?;
+    let cfg = rustls::ServerConfig::builder_with_provider(std::sync::Arc::new(
+        crate::http::ring_crypto_provider(),
+    ))
+    .with_protocol_versions(&[&rustls::version::TLS13])
+    .map_err(|e| Error::other(format!("tls versions: {e}")))?
+    .with_no_client_auth()
+    .with_single_cert(vec![leaf, ca], privkey)
+    .map_err(|e| Error::other(format!("tls config: {e}")))?;
 
     // SHA-256 of the leaf SubjectPublicKeyInfo (for Chromium SPKI exception).
     let spki = build_spki(srv_key.public_key_raw());

@@ -72,8 +72,7 @@ pub fn probe_audio_file(path: &Path) -> Option<AudioProps> {
         .and_then(|h| parse_wav_fmt(h).map(|(_, _, pcm)| pcm));
     // 1) lofty primary.
     if let Ok(tagged) = lofty::read_from_path(path) {
-        use lofty::AudioFile as _;
-        use lofty::TaggedFileExt as _;
+        use lofty::file::{AudioFile as _, TaggedFileExt as _};
         let p = tagged.properties();
         props.sample_rate_hz = p.sample_rate();
         props.bit_depth = p.bit_depth();
@@ -108,8 +107,8 @@ pub fn probe_audio_file(path: &Path) -> Option<AudioProps> {
     }
 }
 
-fn file_type_label(ft: lofty::FileType) -> String {
-    // Debug names in lofty 0.18: Flac, Wav, Mpeg, Aiff, Vorbis, Opus,
+fn file_type_label(ft: lofty::file::FileType) -> String {
+    // Debug names in lofty: Flac, Wav, Mpeg, Aiff, Vorbis, Opus,
     // Mp4, Aac, ... Normalize common ones to display labels.
     let raw = format!("{ft:?}");
     match raw.as_str() {

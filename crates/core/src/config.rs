@@ -58,6 +58,20 @@ pub enum RangeSelection {
     Invert,
 }
 
+/// Interface density preset (GUI acceptance corrections §6): one
+/// persisted choice that scales spacing, padding and row heights
+/// through the GUI token system. Typography sizes are unaffected.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+pub enum Density {
+    /// Default rhythm: panel padding 12, album rows 28.
+    #[default]
+    Standard,
+    /// Tighter spacing and rows for small screens.
+    Compact,
+    /// Minimum spacing for maximum content on small displays.
+    UltraCompact,
+}
+
 /// A custom colour used by the user's skin.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
@@ -402,6 +416,8 @@ pub struct Settings {
     pub cover_size: u32,
     /// Shift-click behaviour in the release list.
     pub range_selection: RangeSelection,
+    /// Interface density preset (spacing/row-height scale).
+    pub density: Density,
     /// Download engine tuning.
     pub download: DownloadSettings,
     /// Artwork handling.
@@ -437,6 +453,7 @@ impl Default for Settings {
             ),
             cover_size: 250,
             range_selection: RangeSelection::default(),
+            density: Density::default(),
             download: DownloadSettings::default(),
             artwork: ArtworkSettings::default(),
             tags: TagSettings::default(),
@@ -1199,6 +1216,17 @@ mod tests {
         let text = toml::to_string_pretty(&s).unwrap();
         let back: Settings = toml::from_str(&text).unwrap();
         assert_eq!(back.range_selection, RangeSelection::Invert);
+    }
+
+    #[test]
+    fn old_configs_get_default_density() {
+        // Configs written before the density setting existed fall
+        // back to Standard and round-trip explicitly afterwards.
+        let s: Settings = toml::from_str("theme = \"Dark\"\n").unwrap();
+        assert_eq!(s.density, Density::Standard);
+        let text = toml::to_string_pretty(&s).unwrap();
+        let back: Settings = toml::from_str(&text).unwrap();
+        assert_eq!(back.density, Density::Standard);
     }
 
     #[test]

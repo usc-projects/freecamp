@@ -8,7 +8,7 @@ members = ["crates/core", "crates/cli", "crates/gui"]
 # combined at compile time by build script.
 version = "0.3.1"
 edition = "2021"
-rust-version = "1.82"
+rust-version = "1.95"
 license = "GPL-3.0-or-later"
 repository = "https://github.com/freecamp/freecamp"
 authors = ["Peter Sølvert (concept)", "Baidu ERNIE-5.5-Flash (code)"]
@@ -16,20 +16,20 @@ authors = ["Peter Sølvert (concept)", "Baidu ERNIE-5.5-Flash (code)"]
 [workspace.dependencies]
 # Async runtime & HTTP
 tokio = { version = "1", features = ["rt-multi-thread", "macros", "sync", "time", "fs", "signal", "process"] }
-reqwest = { version = "0.12", default-features = false, features = ["rustls-tls", "stream", "gzip", "brotli", "cookies", "json", "socks"] }
+reqwest = { version = "0.13", default-features = false, features = ["rustls-no-provider", "stream", "gzip", "brotli", "cookies", "json", "form", "query", "socks"] }
 futures = "0.3"
 async-trait = "0.1"
 
 # Serialization
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
-toml = "0.8"
+toml = "1"
 
 # HTML / parsing
-html-escape = "0.2"
+html-escape = "0.3"
 
 # Audio tags & media
-lofty = "0.18"
+lofty = "0.26"
 
 # Image processing (alpha strip / resize)
 image = { version = "0.25", default-features = false, features = ["jpeg", "png", "webp", "gif"] }
@@ -38,36 +38,36 @@ image = { version = "0.25", default-features = false, features = ["jpeg", "png",
 clap = { version = "4", features = ["derive", "env"] }
 
 # GUI
-lucide-static-svg = { version = "1.86", default-features = false, features = ["svg"] }
-usvg = "0.50"
-resvg = "0.50"
+lucide-static-svg = { version = "1.94", default-features = false, features = ["svg"] }
+usvg = "0.51"
+resvg = "0.51"
 ico = "0.6"
-eframe = { version = "0.29", default-features = false, features = ["default_fonts", "glow"] }
-egui = "0.29"
+eframe = { version = "0.38", default-features = false, features = ["default_fonts", "glow", "wayland", "x11", "clipboard"] }
+egui = "0.38"
 arboard = "3"
-rfd = "0.15"
+rfd = "0.18"
 
 # Localisation
 mlua = { version = "0.12", features = ["lua54", "vendored"] }
 
 # Utilities
-thiserror = "1"
+thiserror = "2"
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }
 url = { version = "2", features = ["serde"] }
-parking_lot = "0.12"
-directories = "5"
-rand = "0.8"
-sha2 = "0.10"
-aes-gcm = "0.10"
-zip = { version = "2", default-features = false, features = ["deflate"] }
-rusqlite = { version = "0.32", features = ["bundled", "backup"] }
+parking_lot = "0.13"
+directories = "6"
+rand = "0.10"
+sha2 = "0.11"
+aes-gcm = "0.11"
+zip = { version = "9", default-features = false, features = ["deflate"] }
+rusqlite = { version = "0.44", features = ["bundled", "backup"] }
 rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
-rcgen = "0.13"
+rcgen = "0.14"
 ring = "0.17"
 time = "0.3"
-base64 = "0.22"
-sysinfo = "0.33"
+base64 = "0.23"
+sysinfo = "0.40"
 fs2 = "0.4"
 
 [profile.dev]

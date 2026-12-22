@@ -36,6 +36,16 @@
 - [Вторая очередь редизайна](tasks/gui-redesign-phase-2.md) — компактная таблица,
   поиск Settings, portable `data/` без миграции, SQLite cleanup и новые имена
   GUI/CLI бинарников.
+- [Модернизация GUI и зависимостей](tasks/gui-foundation-modernization.md) —
+  переход на последние стабильные версии Rust и всего workspace, штатные
+  компоненты и сохранение функций Queue/Collection. Реализация миграции
+  завершена, но пользовательская приёмка выявила блокирующие регрессии.
+- [Исправление регрессий и приёмка GUI](tasks/gui-acceptance-corrections.md) —
+  геометрия окна, системный clipboard, нативные модальные окна, Settings/About,
+  единые отступы и типографика, поле ссылок и таблица.
+- [Аудит зависимостей модернизации GUI](tasks/gui-foundation-modernization-audit.md) —
+  датированный снимок current/latest/MSRV по всем прямым зависимостям,
+  OSV advisories и решения по группам миграции.
 
 ### Обслуживание
 
