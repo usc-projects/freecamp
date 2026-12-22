@@ -1,5 +1,17 @@
 # GUI foundation modernization
 
+> **Статус (2026-12-22):** миграция toolchain/dependencies и рефакторинг
+> структуры GUI реализованы в ветке. Однако это не означает приёмку
+> пользовательского интерфейса. После desktop-проверки maintainer обнаружил
+> блокирующие функциональные и визуальные регрессии: неверное сохранение
+> размера окна, отключённый OS clipboard backend, неподходящую in-window
+> модальность вместо отдельных native dialogs, проблемы Settings/About,
+> таблицы, scrollbars и неунифицированную геометрию. Все эти пункты собраны в
+> обязательном продолжении
+> [gui-acceptance-corrections.md](gui-acceptance-corrections.md).
+> До выполнения этой очереди и реальной Windows-приёмки GUI не считается
+> завершённым или принятым.
+
 > **Статус (2026-12-22):** этапы 1–12 реализованы в ветке (аудит
 > зависимостей — см. [gui-foundation-modernization-audit.md](gui-foundation-modernization-audit.md);
 > toolchain 1.100.1 и MSRV 1.95; миграция на egui 0.38 и latest stable
