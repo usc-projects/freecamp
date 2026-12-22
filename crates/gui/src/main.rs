@@ -12249,4 +12249,125 @@ mod tests {
             "index covers the full settings inventory"
         );
     }
+
+    #[test]
+    fn tablebuilder_prototype_measures_large_list() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        let total_rows = 5500usize;
+        let rendered = AtomicUsize::new(0);
+        let ctx = egui::Context::default();
+        let raw = egui::RawInput {
+            screen_rect: Some(Rect::from_min_size(
+                egui::Pos2::ZERO,
+                egui::vec2(1050.0, 640.0),
+            )),
+            ..Default::default()
+        };
+        let start = std::time::Instant::now();
+        ctx.begin_pass(raw);
+        ctx.root_ui(|ui| {
+            egui_extras::TableBuilder::new(ui)
+                .id_salt("proto_measure")
+                .resizable(true)
+                .column(egui_extras::Column::exact(28.0))
+                .column(egui_extras::Column::initial(58.0))
+                .column(egui_extras::Column::initial(180.0))
+                .column(egui_extras::Column::initial(320.0))
+                .column(egui_extras::Column::initial(220.0))
+                .column(egui_extras::Column::initial(54.0))
+                .column(egui_extras::Column::initial(76.0))
+                .column(egui_extras::Column::initial(84.0))
+                .header(26.0, |mut header| {
+                    for _ in 0..8 {
+                        header.col(|ui| {
+                            ui.label("x");
+                        });
+                    }
+                })
+                .body(|body| {
+                    body.rows(24.0, total_rows, |mut row| {
+                        rendered.fetch_add(1, Ordering::Relaxed);
+                        for _ in 0..8 {
+                            row.col(|ui| {
+                                ui.label("x");
+                            });
+                        }
+                    });
+                });
+        });
+        let mut output = ctx.end_pass();
+        output.textures_delta.clear();
+        let elapsed = start.elapsed();
+        let rendered = rendered.load(Ordering::Relaxed);
+        eprintln!(
+            "TableBuilder prototype: {total_rows} rows, {rendered} row closures rendered, {elapsed:?}"
+        );
+        assert!(rendered > 0, "prototype rendered at least one row");
+    }
+
+    #[test]
+    fn dock_prototype_tree_renders_headless() {
+        #[derive(Clone, Debug, PartialEq, Eq, Hash)]
+        enum ProtoTab {
+            Links,
+            Log,
+            Queue,
+            Metadata,
+        }
+        struct Viewer;
+        impl egui_dock::TabViewer for Viewer {
+            type Tab = ProtoTab;
+            fn id(&mut self, tab: &mut ProtoTab) -> egui::Id {
+                egui::Id::unique(match tab {
+                    ProtoTab::Links => "proto-links",
+                    ProtoTab::Log => "proto-log",
+                    ProtoTab::Queue => "proto-queue",
+                    ProtoTab::Metadata => "proto-metadata",
+                })
+            }
+            fn title(&mut self, tab: &mut ProtoTab) -> egui::WidgetText {
+                match tab {
+                    ProtoTab::Links => "Links",
+                    ProtoTab::Log => "Log",
+                    ProtoTab::Queue => "Queue",
+                    ProtoTab::Metadata => "Metadata",
+                }
+                .into()
+            }
+            fn ui(&mut self, ui: &mut egui::Ui, tab: &mut ProtoTab) {
+                ui.label(format!("{tab:?} pane"));
+            }
+            fn is_closeable(&self, _tab: &ProtoTab) -> bool {
+                false
+            }
+            fn allowed_in_windows(&self, _tab: &mut ProtoTab) -> bool {
+                false
+            }
+        }
+        let mut state = egui_dock::DockState::new(vec![ProtoTab::Queue]);
+        {
+            let surface = state.main_surface_mut();
+            let [center, left] =
+                surface.split_left(egui_dock::NodeIndex::root(), 0.75, vec![ProtoTab::Links]);
+            surface.split_below(left, 0.25, vec![ProtoTab::Log]);
+            surface.split_right(center, 0.70, vec![ProtoTab::Metadata]);
+        }
+        let mut viewer = Viewer;
+        let ctx = egui::Context::default();
+        let raw = egui::RawInput {
+            screen_rect: Some(Rect::from_min_size(
+                egui::Pos2::ZERO,
+                egui::vec2(1050.0, 640.0),
+            )),
+            ..Default::default()
+        };
+        ctx.begin_pass(raw);
+        ctx.root_ui(|ui| {
+            egui_dock::DockArea::new(&mut state)
+                .show_close_buttons(false)
+                .show_inside(ui, &mut viewer);
+        });
+        let mut output = ctx.end_pass();
+        output.textures_delta.clear();
+    }
 }

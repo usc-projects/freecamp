@@ -105,10 +105,18 @@ fn add_cookie_file(jar: &reqwest::cookie::Jar, path: &std::path::Path) -> Result
 /// Install the ring crypto provider once (reqwest 0.13 with the
 /// `rustls-no-provider` feature requires an explicit provider before
 /// building any client).
+pub(crate) fn ring_crypto_provider() -> rustls::crypto::CryptoProvider {
+    // Deliberate ring choice (no aws-lc C build on any target); rustls
+    // deprecates this helper only for lacking post-quantum groups,
+    // which Bandcamp endpoints do not require.
+    #[allow(deprecated)]
+    rustls::crypto::ring::default_provider()
+}
+
 pub(crate) fn ensure_rustls_provider() {
     static ONCE: std::sync::Once = std::sync::Once::new();
     ONCE.call_once(|| {
-        let _ = rustls::crypto::ring::default_provider().install_default();
+        let _ = ring_crypto_provider().install_default();
     });
 }
 
