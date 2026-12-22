@@ -91,9 +91,6 @@ jobs:
           rustc -vV | grep -Fx "host: x86_64-unknown-linux-gnu"
           getconf GNU_LIBC_VERSION | grep -Fx "glibc 2.35"
 
-      - name: Install native Wayland/X11 build dependencies
-        run: sudo apt-get update && sudo apt-get install -y libwayland-dev libxkbcommon-dev
-
       - name: Build release binaries
         run: cargo build --release --workspace --locked
         env:
