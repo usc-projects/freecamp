@@ -78,6 +78,13 @@ pub(crate) const SETTINGS_INDEX: &[SettingsIndexEntry] = &[
     },
     SettingsIndexEntry {
         tab: SettingsTab::Appearance,
+        field: "density",
+        title: "Density",
+        description: "Interface density: standard, compact or ultra-compact spacing and row heights.",
+        keywords: "density compact spacing плотностью компактная плотность интерфейс",
+    },
+    SettingsIndexEntry {
+        tab: SettingsTab::Appearance,
         field: "range_selection",
         title: "Range selection",
         description: "Shift-click behaviour in the release list: add or invert.",
@@ -617,6 +624,7 @@ impl crate::FreecampApp {
                 ui,
                 "No settings match",
                 "Try different words, or clear the search to browse by category.",
+                self.tokens().panel_pad + 4.0,
             );
             return;
         }
@@ -810,6 +818,30 @@ impl crate::FreecampApp {
                                             this.settings.cover_size = size;
                                         });
                                         ui.add_space(6.0);
+                                        ui.horizontal(|ui| {
+                                            this.jump_to(ui, "density", ui.cursor().min);
+                                            ui.label("Density:");
+                                            for (value, label) in [
+                                                (
+                                                    freecamp_core::config::Density::Standard,
+                                                    "Standard",
+                                                ),
+                                                (
+                                                    freecamp_core::config::Density::Compact,
+                                                    "Compact",
+                                                ),
+                                                (
+                                                    freecamp_core::config::Density::UltraCompact,
+                                                    "Ultra-compact",
+                                                ),
+                                            ] {
+                                                ui.selectable_value(
+                                                    &mut this.settings.density,
+                                                    value,
+                                                    label,
+                                                );
+                                            }
+                                        });
                                         this.jump_to(ui, "range_selection", ui.cursor().min);
                                         ui.label("Range selection in release list:");
                                         ui.horizontal(|ui| {

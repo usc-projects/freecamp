@@ -3,8 +3,6 @@
 
 use egui::{Rect, Sense, Vec2};
 
-pub(crate) const SPLITTER: f32 = 9.0;
-
 pub(crate) fn splitter_interaction(
     ui: &mut egui::Ui,
     id: &'static str,
@@ -97,11 +95,12 @@ pub(crate) fn normal_window_bounds(
     Some((pos.x, pos.y, w, h))
 }
 
-/// Outer window margin: at least 25 logical px at standard widths,
-/// tighter on small windows so the panes keep their minimum sizes.
+/// Outer window margin (token scale): 24 logical px at standard
+/// widths, 12 on small windows so the panes keep minimum sizes.
+/// The same value insets all four sides of the workspace.
 pub(crate) fn outer_pad(total_w: f32) -> f32 {
     if total_w >= 1150.0 {
-        25.0
+        24.0
     } else {
         12.0
     }

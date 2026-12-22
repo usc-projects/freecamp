@@ -6,7 +6,7 @@ use std::collections::HashMap;
 use egui::{Align, Color32, Layout, Rect, RichText, Sense};
 use lucide_static_svg::Icon;
 
-use crate::theme::theme_color;
+use crate::theme::{theme_color, UiTokens};
 use crate::widgets::{
     icon_button, icon_button_colored, icon_image, icon_image_colored, tri_checkbox, TriState,
 };
@@ -24,10 +24,6 @@ pub(crate) const ICONS_W: f32 = 132.0;
 /// + audio 58 + format 84 + status 132 + gaps 36
 ///   Sum of minimums is 680; rounded up for breathing room.
 pub(crate) const MIN_CONTENT_W: f32 = 720.0;
-
-pub(crate) const ALBUM_ROW_H: f32 = 28.0;
-
-pub(crate) const TRACK_ROW_H: f32 = 24.0;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum SortCol {
@@ -628,23 +624,24 @@ pub(crate) fn album_row_ui(
     divider: Color32,
     colors: &freecamp_core::config::StatusColors,
     configured_format: &str,
+    tokens: UiTokens,
 ) -> AlbumRowAction {
     let mut action = AlbumRowAction::default();
     let row_rect = Rect::from_min_size(
         ui.cursor().min,
-        egui::vec2(ui.available_width(), ALBUM_ROW_H),
+        egui::vec2(ui.available_width(), tokens.album_row_h),
     );
     if highlighted {
         ui.painter().rect_filled(row_rect, 2.0, selection_bg);
     }
     let all = album_checked_state(album);
     ui.allocate_ui_with_layout(
-        egui::vec2(ui.available_width(), ALBUM_ROW_H),
+        egui::vec2(ui.available_width(), tokens.album_row_h),
         Layout::left_to_right(Align::Center),
         |ui| {
             ui.spacing_mut().item_spacing.x = 0.0;
             ui.allocate_ui_with_layout(
-                egui::vec2(CHECK_W, ALBUM_ROW_H),
+                egui::vec2(CHECK_W, tokens.album_row_h),
                 Layout::left_to_right(Align::Center),
                 |ui| {
                     ui.add_space(2.0);
@@ -657,28 +654,42 @@ pub(crate) fn album_row_ui(
             if clickable_table_cell(
                 ui,
                 columns.year,
-                ALBUM_ROW_H,
+                tokens.album_row_h,
                 &album_year(album),
                 false,
                 true,
             ) {
                 action.clicked_row = true;
             }
-            data_gap(ui, ALBUM_ROW_H, divider);
-            if clickable_table_cell(ui, columns.artist, ALBUM_ROW_H, &album.artist, false, true) {
+            data_gap(ui, tokens.album_row_h, divider);
+            if clickable_table_cell(
+                ui,
+                columns.artist,
+                tokens.album_row_h,
+                &album.artist,
+                false,
+                true,
+            ) {
                 action.clicked_row = true;
             }
-            data_gap(ui, ALBUM_ROW_H, divider);
-            if clickable_table_cell(ui, columns.album, ALBUM_ROW_H, &album.title, true, true) {
+            data_gap(ui, tokens.album_row_h, divider);
+            if clickable_table_cell(
+                ui,
+                columns.album,
+                tokens.album_row_h,
+                &album.title,
+                true,
+                true,
+            ) {
                 action.clicked_row = true;
             }
-            data_gap(ui, ALBUM_ROW_H, divider);
+            data_gap(ui, tokens.album_row_h, divider);
             ui.allocate_ui_with_layout(
-                egui::vec2(columns.title, ALBUM_ROW_H),
+                egui::vec2(columns.title, tokens.album_row_h),
                 Layout::left_to_right(Align::Center),
                 |_ui| {},
             );
-            data_gap(ui, ALBUM_ROW_H, divider);
+            data_gap(ui, tokens.album_row_h, divider);
             // Duration: sum over real tracks.
             let total_dur: f64 = album_duration_secs(album);
             let dur_text = if total_dur > 0.0 {
@@ -687,7 +698,7 @@ pub(crate) fn album_row_ui(
                 String::new()
             };
             ui.allocate_ui_with_layout(
-                egui::vec2(columns.duration, ALBUM_ROW_H),
+                egui::vec2(columns.duration, tokens.album_row_h),
                 Layout::right_to_left(Align::Center),
                 |ui| {
                     ui.add_space(4.0);
@@ -698,10 +709,10 @@ pub(crate) fn album_row_ui(
                     );
                 },
             );
-            data_gap(ui, ALBUM_ROW_H, divider);
+            data_gap(ui, tokens.album_row_h, divider);
             let ((sr_text, sr_tip), (bd_text, bd_tip)) = album_quality_cells(album);
             let audio_resp = ui.allocate_ui_with_layout(
-                egui::vec2(columns.audio, ALBUM_ROW_H),
+                egui::vec2(columns.audio, tokens.album_row_h),
                 Layout::left_to_right(Align::Center),
                 |ui| {
                     ui.add_space(4.0);
@@ -715,10 +726,10 @@ pub(crate) fn album_row_ui(
             audio_resp
                 .response
                 .on_hover_text(format!("{sr_tip}\n{bd_tip}"));
-            data_gap(ui, ALBUM_ROW_H, divider);
+            data_gap(ui, tokens.album_row_h, divider);
             let fmt_text = album_format_label(album, configured_format);
             let fmt_resp = ui.allocate_ui_with_layout(
-                egui::vec2(columns.format, ALBUM_ROW_H),
+                egui::vec2(columns.format, tokens.album_row_h),
                 Layout::left_to_right(Align::Center),
                 |ui| {
                     ui.add_space(4.0);
@@ -909,12 +920,13 @@ pub(crate) fn track_row_ui(
     divider: Color32,
     colors: &freecamp_core::config::StatusColors,
     configured_format: &str,
+    tokens: UiTokens,
 ) -> TrackRowAction {
     let mut action = TrackRowAction::default();
     let track = &album.tracks[ti];
     let row_rect = Rect::from_min_size(
         ui.cursor().min,
-        egui::vec2(ui.available_width(), TRACK_ROW_H),
+        egui::vec2(ui.available_width(), tokens.track_row_h),
     );
     if highlighted {
         ui.painter().rect_filled(row_rect, 2.0, selection_bg);
@@ -924,12 +936,12 @@ pub(crate) fn track_row_ui(
     let duration = format_duration(track.duration_secs);
     let enabled = !downloading && track.is_available && !track.is_placeholder;
     ui.allocate_ui_with_layout(
-        egui::vec2(ui.available_width(), TRACK_ROW_H),
+        egui::vec2(ui.available_width(), tokens.track_row_h),
         Layout::left_to_right(Align::Center),
         |ui| {
             ui.spacing_mut().item_spacing.x = 0.0;
             ui.allocate_ui_with_layout(
-                egui::vec2(CHECK_W, TRACK_ROW_H),
+                egui::vec2(CHECK_W, tokens.track_row_h),
                 Layout::left_to_right(Align::Center),
                 |ui| {
                     ui.add_space(6.0);
@@ -949,11 +961,11 @@ pub(crate) fn track_row_ui(
             );
             // Year is an album-level fact: blank on track rows.
             ui.allocate_ui_with_layout(
-                egui::vec2(columns.year, TRACK_ROW_H),
+                egui::vec2(columns.year, tokens.track_row_h),
                 Layout::left_to_right(Align::Center),
                 |_ui| {},
             );
-            data_gap(ui, TRACK_ROW_H, divider);
+            data_gap(ui, tokens.track_row_h, divider);
             // Artist: per-track artist when the payload carries one.
             let artist_text = track
                 .artist
@@ -963,18 +975,18 @@ pub(crate) fn track_row_ui(
             if clickable_table_cell(
                 ui,
                 columns.artist,
-                TRACK_ROW_H,
+                tokens.track_row_h,
                 artist_text,
                 false,
                 track.is_available,
             ) {
                 action.clicked_row = true;
             }
-            data_gap(ui, TRACK_ROW_H, divider);
+            data_gap(ui, tokens.track_row_h, divider);
             if clickable_table_cell_colored(
                 ui,
                 columns.album,
-                TRACK_ROW_H,
+                tokens.track_row_h,
                 &album.title,
                 false,
                 track.is_available,
@@ -982,7 +994,7 @@ pub(crate) fn track_row_ui(
             ) {
                 action.clicked_row = true;
             }
-            data_gap(ui, TRACK_ROW_H, divider);
+            data_gap(ui, tokens.track_row_h, divider);
             let color = if track.is_available {
                 ui.visuals().text_color()
             } else {
@@ -991,7 +1003,7 @@ pub(crate) fn track_row_ui(
             if clickable_table_cell_colored(
                 ui,
                 columns.title,
-                TRACK_ROW_H,
+                tokens.track_row_h,
                 &title,
                 false,
                 track.is_available,
@@ -999,9 +1011,9 @@ pub(crate) fn track_row_ui(
             ) {
                 action.clicked_row = true;
             }
-            data_gap(ui, TRACK_ROW_H, divider);
+            data_gap(ui, tokens.track_row_h, divider);
             ui.allocate_ui_with_layout(
-                egui::vec2(columns.duration, TRACK_ROW_H),
+                egui::vec2(columns.duration, tokens.track_row_h),
                 Layout::right_to_left(Align::Center),
                 |ui| {
                     ui.add_space(4.0);
@@ -1012,10 +1024,10 @@ pub(crate) fn track_row_ui(
                     );
                 },
             );
-            data_gap(ui, TRACK_ROW_H, divider);
+            data_gap(ui, tokens.track_row_h, divider);
             let ((sr_text, sr_tip), (bd_text, bd_tip)) = track_quality_cells(track);
             let audio_resp = ui.allocate_ui_with_layout(
-                egui::vec2(columns.audio, TRACK_ROW_H),
+                egui::vec2(columns.audio, tokens.track_row_h),
                 Layout::left_to_right(Align::Center),
                 |ui| {
                     ui.add_space(4.0);
@@ -1029,10 +1041,10 @@ pub(crate) fn track_row_ui(
             audio_resp
                 .response
                 .on_hover_text(format!("{sr_tip}\n{bd_tip}"));
-            data_gap(ui, TRACK_ROW_H, divider);
+            data_gap(ui, tokens.track_row_h, divider);
             let fmt_text = track_format_label(track, configured_format, album.acquisition);
             let fmt_resp = ui.allocate_ui_with_layout(
-                egui::vec2(columns.format, TRACK_ROW_H),
+                egui::vec2(columns.format, tokens.track_row_h),
                 Layout::left_to_right(Align::Center),
                 |ui| {
                     ui.add_space(4.0);

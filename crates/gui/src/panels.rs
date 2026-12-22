@@ -4,8 +4,8 @@
 use egui::containers::scroll_area::ScrollBarVisibility;
 use egui::{Align, Color32, Key, Layout, Rect, RichText, Sense};
 
-use crate::layout::{fit_aspect, paint_h_splitter, splitter_interaction, SPLITTER};
-use crate::theme::PANEL_PAD;
+use crate::layout::{fit_aspect, paint_h_splitter, splitter_interaction};
+use crate::theme::{tokens_for, UiTokens, FONT_LOG, FONT_METADATA_LABEL, FONT_MONO};
 use crate::widgets::{text_context_menu, text_context_menu_with_default};
 use crate::worker::{Command, LogLevel};
 use crate::{
@@ -14,6 +14,11 @@ use crate::{
 };
 
 impl crate::FreecampApp {
+    /// Geometry tokens for the active density preset.
+    pub(crate) fn tokens(&self) -> UiTokens {
+        tokens_for(self.settings.density)
+    }
+
     pub(crate) fn current_speed_bps(&self) -> f64 {
         let (Some(first), Some(last)) = (self.speed_samples.first(), self.speed_samples.last())
         else {
@@ -224,31 +229,38 @@ impl crate::FreecampApp {
     }
 
     pub(crate) fn left_panel_ui(&mut self, ui: &mut egui::Ui, rect: Rect) {
-        let rect = rect.shrink(PANEL_PAD);
+        let tokens = self.tokens();
+        let rect = rect.shrink(tokens.panel_pad);
         let avail_h = rect.height();
         let min_link = 108.0;
         let min_log = 78.0;
-        let mut link_h = (avail_h * self.link_ratio)
-            .clamp(min_link, (avail_h - min_log - SPLITTER).max(min_link));
+        let mut link_h = (avail_h * self.link_ratio).clamp(
+            min_link,
+            (avail_h - min_log - tokens.splitter).max(min_link),
+        );
         let mut split_rect = Rect::from_min_size(
             egui::pos2(rect.left(), rect.top() + link_h),
-            egui::vec2(rect.width(), SPLITTER),
+            egui::vec2(rect.width(), tokens.splitter),
         );
         let split_resp = splitter_interaction(ui, "left_split", split_rect, false);
         if split_resp.double_clicked() {
             self.link_ratio = 0.25;
         } else if split_resp.dragged() {
             if let Some(p) = ui.input(|i| i.pointer.interact_pos()) {
-                let new = (p.y - rect.top())
-                    .clamp(min_link, (avail_h - min_log - SPLITTER).max(min_link));
+                let new = (p.y - rect.top()).clamp(
+                    min_link,
+                    (avail_h - min_log - tokens.splitter).max(min_link),
+                );
                 self.link_ratio = (new / avail_h.max(1.0)).clamp(0.08, 0.92);
             }
         }
-        link_h = (avail_h * self.link_ratio)
-            .clamp(min_link, (avail_h - min_log - SPLITTER).max(min_link));
+        link_h = (avail_h * self.link_ratio).clamp(
+            min_link,
+            (avail_h - min_log - tokens.splitter).max(min_link),
+        );
         split_rect = Rect::from_min_size(
             egui::pos2(rect.left(), rect.top() + link_h),
-            egui::vec2(rect.width(), SPLITTER),
+            egui::vec2(rect.width(), tokens.splitter),
         );
         let input_h = link_h.max(48.0);
 
@@ -279,7 +291,7 @@ impl crate::FreecampApp {
                             |ui: &egui::Ui, text: &dyn egui::TextBuffer, _wrap: f32| {
                                 let job = egui::text::LayoutJob::simple(
                                     text.as_str().to_owned(),
-                                    egui::FontId::monospace(13.0),
+                                    egui::FontId::monospace(FONT_MONO),
                                     ui.visuals().text_color(),
                                     f32::INFINITY,
                                 );
@@ -350,7 +362,7 @@ impl crate::FreecampApp {
                             let color = log_color(*lvl, ui.visuals());
                             let mut job = egui::text::LayoutJob::simple(
                                 msg.clone(),
-                                egui::FontId::monospace(11.0),
+                                egui::FontId::monospace(FONT_LOG),
                                 color,
                                 f32::INFINITY,
                             );
@@ -394,7 +406,7 @@ impl crate::FreecampApp {
             .fill(ui.visuals().panel_fill)
             .stroke(ui.visuals().widgets.noninteractive.bg_stroke)
             .corner_radius(egui::CornerRadius::same(6))
-            .inner_margin(egui::Margin::same(PANEL_PAD as i8));
+            .inner_margin(egui::Margin::same(self.tokens().panel_pad as i8));
         frame.show(ui, |ui| {
             self.cover_ui(ui);
             ui.add_space(6.0);
@@ -518,7 +530,7 @@ impl crate::FreecampApp {
                                                     } else {
                                                         name.clone()
                                                     })
-                                                    .size(13.0)
+                                                    .size(FONT_METADATA_LABEL)
                                                         .strong()
                                                         .color(ui.visuals().weak_text_color()),
                                                 )
@@ -593,7 +605,7 @@ impl crate::FreecampApp {
                                     let value = self.metadata[i].value.clone();
                                     let mut job = egui::text::LayoutJob::simple(
                                         value,
-                                        egui::FontId::proportional(14.0),
+                                        egui::FontId::proportional(crate::theme::FONT_BODY),
                                         ui.visuals().text_color(),
                                         f32::INFINITY,
                                     );
@@ -601,7 +613,7 @@ impl crate::FreecampApp {
                                     let response = ui.add(
                                         egui::Label::new(job)
                                             .wrap()
-                                            .selectable(false)
+                                            .selectable(true)
                                             .sense(Sense::click()),
                                     );
                                     if response.clicked() {

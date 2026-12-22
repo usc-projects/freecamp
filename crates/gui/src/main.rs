@@ -35,7 +35,6 @@ use freecamp_core::config::RangeSelection;
 use freecamp_core::sanitize::sanitize_text;
 
 const BUTTON_ROW_H: f32 = 28.0;
-const COLLECTION_ROW_H: f32 = 28.0;
 
 /// About-dialog credits: single source mirrored from README `## Authors`.
 /// A test asserts every entry matches README.md verbatim, so the two
@@ -452,7 +451,7 @@ struct FreecampApp {
     view: CatalogueView,
     row_cache: Vec<FlatRow>,
     row_prefix: Vec<f32>,
-    cache_key: Option<(String, SortCol, bool, u64)>,
+    cache_key: Option<(String, SortCol, bool, u64, freecamp_core::config::Density)>,
     list_version: u64,
     limit_warned: bool,
     pending_confirm: Option<PendingConfirm>,
@@ -3159,28 +3158,41 @@ impl eframe::App for FreecampApp {
         }
         ctx.set_visuals(visuals);
 
+        let tokens = self.tokens();
         ctx.style_mut_of(ctx.theme(), |s| {
-            s.spacing.item_spacing = egui::vec2(8.0, 6.0);
-            s.spacing.button_padding = egui::vec2(9.0, 5.0);
-            s.spacing.indent = 12.0;
-            s.spacing.interact_size = egui::vec2(14.0, 14.0).max(s.spacing.interact_size);
+            s.spacing.item_spacing = tokens.item_spacing;
+            s.spacing.button_padding = tokens.button_padding;
+            s.spacing.indent = tokens.indent;
+            s.spacing.interact_size = tokens.interact_size;
             s.spacing.scroll = egui::style::ScrollStyle::solid();
-            s.spacing.scroll.bar_width = 8.0;
+            s.spacing.scroll.bar_width = tokens.scroll_bar_width;
             s.spacing.scroll.bar_inner_margin = 3.0;
             s.spacing.scroll.bar_outer_margin = 2.0;
             s.spacing.scroll.handle_min_length = 28.0;
-            s.text_styles
-                .insert(egui::TextStyle::Body, egui::FontId::proportional(14.0));
-            s.text_styles
-                .insert(egui::TextStyle::Button, egui::FontId::proportional(14.0));
-            s.text_styles
-                .insert(egui::TextStyle::Heading, egui::FontId::proportional(19.0));
-            s.text_styles
-                .insert(egui::TextStyle::Monospace, egui::FontId::monospace(13.5));
-            s.text_styles
-                .insert(egui::TextStyle::Small, egui::FontId::proportional(12.5));
+            s.text_styles.insert(
+                egui::TextStyle::Body,
+                egui::FontId::proportional(theme::FONT_BODY),
+            );
+            s.text_styles.insert(
+                egui::TextStyle::Button,
+                egui::FontId::proportional(theme::FONT_BODY),
+            );
+            s.text_styles.insert(
+                egui::TextStyle::Heading,
+                egui::FontId::proportional(theme::FONT_HEADING),
+            );
+            s.text_styles.insert(
+                egui::TextStyle::Monospace,
+                egui::FontId::monospace(theme::FONT_MONO),
+            );
+            s.text_styles.insert(
+                egui::TextStyle::Small,
+                egui::FontId::proportional(theme::FONT_SECONDARY),
+            );
             s.interaction.tooltip_delay = 0.5;
-            s.interaction.selectable_labels = true;
+            // Ordinary labels/headings are not mouse-selectable;
+            // log and metadata values opt in explicitly.
+            s.interaction.selectable_labels = false;
         });
 
         let accent = palette
@@ -3313,6 +3325,7 @@ impl FreecampApp {
     }
 
     fn main_workspace_ui(&mut self, ui: &mut egui::Ui, accent: Color32) {
+        let tokens = self.tokens();
         {
             let rect = ui.available_rect_before_wrap();
             if rect.width().max(rect.height()) < 1.0 {
@@ -3323,11 +3336,11 @@ impl FreecampApp {
             let pad = outer_pad(rect.width());
             let rect = Rect::from_min_max(
                 egui::pos2(rect.left() + pad, rect.top() + pad),
-                egui::pos2(rect.right() - pad, rect.bottom() - 8.0),
+                egui::pos2(rect.right() - pad, rect.bottom() - pad),
             );
             let total_w = rect.width();
             let total_h = rect.height();
-            let avail_w = (total_w - 2.0 * SPLITTER).max(1.0);
+            let avail_w = (total_w - 2.0 * tokens.splitter).max(1.0);
             let left_min = 240.0;
             let center_min = 430.0;
             let right_min = self.right_panel_min_width();
@@ -3342,11 +3355,11 @@ impl FreecampApp {
             // drag error or direction inversion.
             let s1 = Rect::from_min_size(
                 egui::pos2(rect.left() + left_w, rect.top()),
-                egui::vec2(SPLITTER, total_h),
+                egui::vec2(tokens.splitter, total_h),
             );
             let s2 = Rect::from_min_size(
                 egui::pos2(rect.left() + avail_w - right_w, rect.top()),
-                egui::vec2(SPLITTER, total_h),
+                egui::vec2(tokens.splitter, total_h),
             );
             let r1 = splitter_interaction(ui, "main_left_split", s1, true);
             let r2 = splitter_interaction(ui, "main_right_split", s2, true);
@@ -3376,11 +3389,11 @@ impl FreecampApp {
             let center_w = (avail_w - left_w - right_w).max(1.0);
             let s1 = Rect::from_min_size(
                 egui::pos2(rect.left() + left_w, rect.top()),
-                egui::vec2(SPLITTER, total_h),
+                egui::vec2(tokens.splitter, total_h),
             );
             let s2 = Rect::from_min_size(
                 egui::pos2(s1.right() + center_w, rect.top()),
-                egui::vec2(SPLITTER, total_h),
+                egui::vec2(tokens.splitter, total_h),
             );
             let left_rect = Rect::from_min_size(rect.min, egui::vec2(left_w, total_h));
             let center_rect = Rect::from_min_size(
@@ -3452,7 +3465,7 @@ impl FreecampApp {
             .fill(ui.visuals().faint_bg_color)
             .stroke(ui.visuals().widgets.noninteractive.bg_stroke)
             .corner_radius(egui::CornerRadius::same(6))
-            .inner_margin(egui::Margin::symmetric(PANEL_PAD as i8, 6));
+            .inner_margin(egui::Margin::symmetric(self.tokens().panel_pad as i8, 6));
         frame.show(ui, |ui| {
             ui.horizontal(|ui| {
                 fetch = ui
@@ -3511,6 +3524,8 @@ impl FreecampApp {
     }
 
     fn collection_list_ui(&mut self, ui: &mut egui::Ui, rect: Rect, _accent: Color32) {
+        let row_h = self.tokens().collection_row_h;
+        let tokens = self.tokens();
         ui.set_clip_rect(rect.intersect(ui.clip_rect()));
         let indices = self.collection_indices();
         let mut retry = false;
@@ -3554,24 +3569,32 @@ impl FreecampApp {
                     ui,
                     "Collection is incomplete",
                     "Enumeration was interrupted before completion. Use Retry above to finish it.",
+                    self.tokens().panel_pad + 4.0,
                 );
             } else if self.identity_input.trim().is_empty() {
                 framed_empty_state(
                     ui,
                     "Collection",
                     "Sign in with Bandcamp in Settings → Configuration; the collection then refreshes automatically.",
+                    self.tokens().panel_pad + 4.0,
                 );
             } else {
                 framed_empty_state(
                     ui,
                     "Collection",
                     "No purchased items yet. The collection refreshes automatically after sign-in; use Retry to fetch now.",
+                    self.tokens().panel_pad + 4.0,
                 );
             }
             return;
         }
         if indices.is_empty() {
-            framed_empty_state(ui, "Collection", "No collection items match the filter.");
+            framed_empty_state(
+                ui,
+                "Collection",
+                "No collection items match the filter.",
+                self.tokens().panel_pad + 4.0,
+            );
             return;
         }
         // Same shared table component as Queue (redesign §4.3): same
@@ -3624,6 +3647,7 @@ impl FreecampApp {
                 !self.downloading,
                 header_active,
                 header_sortable,
+                tokens,
             );
             if toggle_all {
                 header_toggle_all = true;
@@ -3653,9 +3677,8 @@ impl FreecampApp {
                 let offset = (clip.min.y - content_top).max(0.0);
                 cap_coll_y = offset;
                 let total = indices.len();
-                let (start, end) =
-                    visible_range_uniform(total, COLLECTION_ROW_H, offset, clip.height());
-                let top_h = start as f32 * COLLECTION_ROW_H;
+                let (start, end) = visible_range_uniform(total, row_h, offset, clip.height());
+                let top_h = start as f32 * row_h;
                 if top_h > 0.0 {
                     ui.allocate_space(egui::vec2(1.0, top_h));
                 }
@@ -3664,13 +3687,13 @@ impl FreecampApp {
                     let c = &mut self.collection[idx];
                     let mut toggled = false;
                     ui.allocate_ui_with_layout(
-                        egui::vec2(ui.available_width(), COLLECTION_ROW_H),
+                        egui::vec2(ui.available_width(), row_h),
                         Layout::left_to_right(Align::Center),
                         |ui| {
                             ui.spacing_mut().item_spacing.y = 0.0;
                             ui.spacing_mut().item_spacing.x = 0.0;
                             ui.allocate_ui_with_layout(
-                                egui::vec2(CHECK_W, COLLECTION_ROW_H),
+                                egui::vec2(CHECK_W, row_h),
                                 Layout::left_to_right(Align::Center),
                                 |ui| {
                                     ui.add_space(3.0);
@@ -3682,29 +3705,22 @@ impl FreecampApp {
                             clickable_table_cell_colored(
                                 ui,
                                 columns.year,
-                                COLLECTION_ROW_H,
+                                row_h,
                                 "—",
                                 false,
                                 false,
                                 weak,
                             );
-                            data_gap(ui, COLLECTION_ROW_H, divider);
+                            data_gap(ui, row_h, divider);
                             let artist = c.artist.as_deref().unwrap_or("—");
-                            clickable_table_cell(
-                                ui,
-                                columns.artist,
-                                COLLECTION_ROW_H,
-                                artist,
-                                false,
-                                false,
-                            );
-                            data_gap(ui, COLLECTION_ROW_H, divider);
+                            clickable_table_cell(ui, columns.artist, row_h, artist, false, false);
+                            data_gap(ui, row_h, divider);
                             let is_album = c.item_type == "album";
                             if is_album {
                                 clickable_table_cell(
                                     ui,
                                     columns.album,
-                                    COLLECTION_ROW_H,
+                                    row_h,
                                     &c.title,
                                     true,
                                     false,
@@ -3713,14 +3729,14 @@ impl FreecampApp {
                                 clickable_table_cell_colored(
                                     ui,
                                     columns.album,
-                                    COLLECTION_ROW_H,
+                                    row_h,
                                     "—",
                                     false,
                                     false,
                                     weak,
                                 );
                             }
-                            data_gap(ui, COLLECTION_ROW_H, divider);
+                            data_gap(ui, row_h, divider);
                             let title_text = if is_album {
                                 if c.tracks.is_empty() {
                                     "—".to_string()
@@ -3733,18 +3749,18 @@ impl FreecampApp {
                             clickable_table_cell(
                                 ui,
                                 columns.title,
-                                COLLECTION_ROW_H,
+                                row_h,
                                 &title_text,
                                 false,
                                 false,
                             );
-                            data_gap(ui, COLLECTION_ROW_H, divider);
+                            data_gap(ui, row_h, divider);
                             let dur = collection_item_duration(c);
                             if dur > 0.0 {
                                 clickable_table_cell(
                                     ui,
                                     columns.duration,
-                                    COLLECTION_ROW_H,
+                                    row_h,
                                     &format_duration(dur),
                                     false,
                                     false,
@@ -3753,28 +3769,28 @@ impl FreecampApp {
                                 clickable_table_cell_colored(
                                     ui,
                                     columns.duration,
-                                    COLLECTION_ROW_H,
+                                    row_h,
                                     "—",
                                     false,
                                     false,
                                     weak,
                                 );
                             }
-                            data_gap(ui, COLLECTION_ROW_H, divider);
+                            data_gap(ui, row_h, divider);
                             clickable_table_cell_colored(
                                 ui,
                                 columns.audio,
-                                COLLECTION_ROW_H,
+                                row_h,
                                 "—",
                                 false,
                                 false,
                                 weak,
                             );
-                            data_gap(ui, COLLECTION_ROW_H, divider);
+                            data_gap(ui, row_h, divider);
                             clickable_table_cell_colored(
                                 ui,
                                 columns.format,
-                                COLLECTION_ROW_H,
+                                row_h,
                                 "—",
                                 false,
                                 false,
@@ -3786,7 +3802,7 @@ impl FreecampApp {
                         toggled_any = true;
                     }
                 }
-                let bottom_h = (total - end) as f32 * COLLECTION_ROW_H;
+                let bottom_h = (total - end) as f32 * row_h;
                 if bottom_h > 0.0 {
                     ui.allocate_space(egui::vec2(1.0, bottom_h));
                 }
@@ -3867,6 +3883,7 @@ impl FreecampApp {
             } else {
                 "No albums match the filter."
             };
+            let tokens = self.tokens();
             let albums = &self.albums;
             let focused = &self.focused_rows;
             let collapsed = &self.collapsed_groups;
@@ -3902,6 +3919,7 @@ impl FreecampApp {
                     header_enabled,
                     header_active,
                     header_sortable,
+                    tokens,
                 );
                 if let Some(c) = autosize_click {
                     header_autosize = Some(c);
@@ -3941,7 +3959,12 @@ impl FreecampApp {
                         ui.allocate_space(egui::vec2(1.0, top_h));
                     }
                     if row_cache.is_empty() {
-                        framed_empty_state(ui, "Queue", queue_empty_message);
+                        framed_empty_state(
+                            ui,
+                            "Queue",
+                            queue_empty_message,
+                            tokens.panel_pad + 4.0,
+                        );
                     }
                     for flat in &row_cache[start..end] {
                         match flat {
@@ -3984,6 +4007,7 @@ impl FreecampApp {
                                     divider,
                                     &status_colors,
                                     &configured_format,
+                                    tokens,
                                 );
                                 if action.clicked_row {
                                     actions.clicked_row = Some(row);
@@ -4028,6 +4052,7 @@ impl FreecampApp {
                                     divider,
                                     &status_colors,
                                     &configured_format,
+                                    tokens,
                                 );
                                 if taction.clicked_row {
                                     actions.clicked_row = Some(row);
@@ -4167,8 +4192,9 @@ impl FreecampApp {
         select_enabled: bool,
         active: Option<(TableCol, bool)>,
         sortable: &[TableCol],
+        tokens: theme::UiTokens,
     ) -> (bool, Option<TableCol>, Option<TableCol>) {
-        let h = 26.0;
+        let h = tokens.header_h;
         let mut toggle_all = false;
         let mut clicked_sort: Option<TableCol> = None;
         let mut autosize_click: Option<TableCol> = None;
@@ -4365,9 +4391,14 @@ impl FreecampApp {
                     ui.spacing_mut().item_spacing.x = 0.0;
                     ui.add_space(4.0);
                     let lab = ui.add(
-                        egui::Label::new(RichText::new(text).size(13.0).strong().color(color))
-                            .truncate()
-                            .sense(Sense::click()),
+                        egui::Label::new(
+                            RichText::new(text)
+                                .size(theme::FONT_TABLE_HEADER)
+                                .strong()
+                                .color(color),
+                        )
+                        .truncate()
+                        .sense(Sense::click()),
                     );
                     (lab.rect, lab.clicked())
                 },
@@ -4584,6 +4615,7 @@ impl FreecampApp {
             self.sort_col,
             self.sort_asc,
             self.list_version,
+            self.settings.density,
         );
         if self.cache_key.as_ref() == Some(&key) {
             return;
@@ -4608,13 +4640,14 @@ impl FreecampApp {
             }
             rows.push(FlatRow::Gap);
         }
+        let tokens = self.tokens();
         let mut prefix: Vec<f32> = Vec::with_capacity(rows.len() + 1);
         prefix.push(0.0);
         for r in &rows {
             let h = match r {
-                FlatRow::Group { .. } => 25.0,
-                FlatRow::Album { .. } => ALBUM_ROW_H,
-                FlatRow::Track { .. } => TRACK_ROW_H,
+                FlatRow::Group { .. } => tokens.group_row_h,
+                FlatRow::Album { .. } => tokens.album_row_h,
+                FlatRow::Track { .. } => tokens.track_row_h,
                 FlatRow::Gap => 3.0,
             };
             prefix.push(prefix.last().copied().unwrap_or(0.0) + h);
@@ -5174,11 +5207,7 @@ mod tests {
 
     #[test]
     fn ui_composes_at_minimum_and_large_sizes() {
-        let mut app = FreecampApp::new(
-            PathBuf::from("/tmp/freecamp-ui-test.toml"),
-            freecamp_core::config::Settings::default(),
-            None,
-        );
+        let mut app = test_app();
         app.albums.push(AlbumRow {
             id: 1,
             title: "Test album with a fairly long title".into(),
@@ -5315,8 +5344,19 @@ mod tests {
     }
 
     fn test_app() -> FreecampApp {
+        // Isolate each test app in its own directory: the session
+        // snapshot lives next to the config file (session.tmp.json),
+        // so sharing one config path in /tmp let UI tests' snapshots
+        // (written on debounced frames) pollute unrelated tests
+        // running in parallel.
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        static COUNTER: AtomicUsize = AtomicUsize::new(0);
+        let n = COUNTER.fetch_add(1, Ordering::Relaxed);
+        let dir = std::env::temp_dir().join(format!("freecamp-test-{}-{n}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).expect("create test config dir");
         FreecampApp::new(
-            PathBuf::from("/tmp/freecamp-stage2-test.toml"),
+            dir.join("config.toml"),
             freecamp_core::config::Settings::default(),
             None,
         )
@@ -7999,9 +8039,45 @@ mod tests {
     // ---- GUI redesign tranche 1 (design tokens, top bar, windows) ----
 
     #[test]
-    fn outer_pad_is_at_least_25_at_standard_width() {
-        assert_eq!(outer_pad(1280.0), 25.0);
-        assert_eq!(outer_pad(1150.0), 25.0);
+    fn density_tokens_shrink_monotonically() {
+        use freecamp_core::config::Density;
+        let std_t = theme::tokens_for(Density::Standard);
+        let cmp_t = theme::tokens_for(Density::Compact);
+        let ult_t = theme::tokens_for(Density::UltraCompact);
+        for (a, b, c, name) in [
+            (
+                std_t.panel_pad,
+                cmp_t.panel_pad,
+                ult_t.panel_pad,
+                "panel_pad",
+            ),
+            (
+                std_t.album_row_h,
+                cmp_t.album_row_h,
+                ult_t.album_row_h,
+                "album_row_h",
+            ),
+            (
+                std_t.track_row_h,
+                cmp_t.track_row_h,
+                ult_t.track_row_h,
+                "track_row_h",
+            ),
+            (std_t.header_h, cmp_t.header_h, ult_t.header_h, "header_h"),
+            (std_t.splitter, cmp_t.splitter, ult_t.splitter, "splitter"),
+            (std_t.indent, cmp_t.indent, ult_t.indent, "indent"),
+        ] {
+            assert!(a > b && b > c, "{name}: {a} > {b} > {c} must hold");
+        }
+        // Typography roles are density-independent by design.
+        assert_eq!(theme::FONT_BODY, 14.0);
+        assert_eq!(theme::FONT_TABLE_HEADER, 13.0);
+    }
+
+    #[test]
+    fn outer_pad_is_at_least_24_at_standard_width() {
+        assert_eq!(outer_pad(1280.0), 24.0);
+        assert_eq!(outer_pad(1150.0), 24.0);
         assert_eq!(outer_pad(1050.0), 12.0);
     }
 

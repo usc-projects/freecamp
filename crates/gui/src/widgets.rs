@@ -18,12 +18,12 @@ pub(crate) enum TriState {
 
 /// Framed empty state for catalogue tables (redesign §4.3): explicit
 /// panel with title + hint, no fake rows or stray scrollbars.
-pub(crate) fn framed_empty_state(ui: &mut egui::Ui, title: &str, hint: &str) {
+pub(crate) fn framed_empty_state(ui: &mut egui::Ui, title: &str, hint: &str, pad: f32) {
     let frame = egui::Frame::default()
         .fill(ui.visuals().faint_bg_color)
         .stroke(ui.visuals().widgets.noninteractive.bg_stroke)
         .corner_radius(egui::CornerRadius::same(6))
-        .inner_margin(egui::Margin::same(16));
+        .inner_margin(egui::Margin::same(pad as i8));
     frame.show(ui, |ui| {
         ui.vertical_centered(|ui| {
             ui.add_space(10.0);
