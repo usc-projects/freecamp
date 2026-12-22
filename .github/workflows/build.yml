@@ -25,6 +25,8 @@ jobs:
             ~/.cargo/git
             target
           key: ${{ runner.os }}-cargo-${{ hashFiles('**/Cargo.lock') }}
+      - name: Install native Wayland/X11 build dependencies
+        run: sudo apt-get update && sudo apt-get install -y libwayland-dev libxkbcommon-dev
       - run: cargo fmt --all --check
       - run: cargo clippy --workspace --all-targets --locked -- -D warnings
       # GUI tests open the portable ledger beside the test executable.
@@ -85,6 +87,9 @@ jobs:
         run: |
           rustc -vV | grep -Fx "host: x86_64-unknown-linux-gnu"
           getconf GNU_LIBC_VERSION | grep -Fx "glibc 2.35"
+
+      - name: Install native Wayland/X11 build dependencies
+        run: sudo apt-get update && sudo apt-get install -y libwayland-dev libxkbcommon-dev
 
       - name: Build release binaries
         run: cargo build --release --workspace --locked

@@ -3743,7 +3743,8 @@ impl FreecampApp {
 }
 
 impl eframe::App for FreecampApp {
-    fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
+    fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
+        let ctx = ui.ctx();
         self.drain_events();
         if self.snapshot_dirty
             && self.last_snapshot_write.elapsed() > std::time::Duration::from_secs(1)
@@ -3854,7 +3855,7 @@ impl eframe::App for FreecampApp {
         }
         ctx.set_visuals(visuals);
 
-        ctx.style_mut(|s| {
+        ctx.style_mut_of(ctx.theme(), |s| {
             s.spacing.item_spacing = egui::vec2(8.0, 6.0);
             s.spacing.button_padding = egui::vec2(9.0, 5.0);
             s.spacing.indent = 12.0;
@@ -3885,25 +3886,25 @@ impl eframe::App for FreecampApp {
         let danger = Color32::from_rgb(200, 60, 60);
 
         if self.show_settings || self.show_about {
-            egui::Area::new("modal_blocker".into())
+            egui::Area::new(egui::Id::unique("modal_blocker"))
                 .fixed_pos(egui::pos2(0.0, 0.0))
                 .order(egui::Order::Foreground)
                 .show(ctx, |ui| {
                     let (rect, _) =
-                        ui.allocate_exact_size(ctx.screen_rect().size(), Sense::click());
+                        ui.allocate_exact_size(ctx.content_rect().size(), Sense::click());
                     ui.painter()
                         .rect_filled(rect, 0.0, Color32::from_black_alpha(80));
                 });
         }
 
-        self.bottom_panel_ui(ctx, accent, danger);
-        self.main_workspace_ui(ctx, accent);
+        self.bottom_panel_ui(ui, accent, danger);
+        self.main_workspace_ui(ui, accent);
 
-        self.settings_ui(ctx);
-        self.about_ui(ctx);
-        self.add_field_window(ctx);
-        self.confirm_ui(ctx);
-        self.info_viewer_ui(ctx);
+        self.settings_ui(ui.ctx());
+        self.about_ui(ui.ctx());
+        self.add_field_window(ui.ctx());
+        self.confirm_ui(ui.ctx());
+        self.info_viewer_ui(ui.ctx());
     }
 
     fn on_exit(&mut self, _gl: Option<&eframe::glow::Context>) {
@@ -4019,19 +4020,19 @@ impl FreecampApp {
         }
     }
 
-    fn bottom_panel_ui(&mut self, ctx: &Context, accent: Color32, danger: Color32) {
+    fn bottom_panel_ui(&mut self, ui: &mut egui::Ui, accent: Color32, danger: Color32) {
         let default_path = default_download_dir();
         let default_pattern = freecamp_core::config::Settings::default().pattern;
         let mut pattern_rect: Option<Rect> = None;
         let mut pattern_hovered = false;
         let mut pattern_dragged = false;
-        egui::TopBottomPanel::bottom("bottom")
+        egui::Panel::bottom("bottom")
             .frame(
-                egui::Frame::none()
-                    .fill(ctx.style().visuals.panel_fill)
-                    .inner_margin(egui::Margin::symmetric(16.0, 8.0)),
+                egui::Frame::default()
+                    .fill(ui.visuals().panel_fill)
+                    .inner_margin(egui::Margin::symmetric(16, 8)),
             )
-            .show(ctx, |ui| {
+            .show(ui, |ui| {
                 ui.horizontal(|ui| {
                     let total_w = ui.available_width();
                     let left_w = (total_w * 0.44).clamp(300.0, 620.0);
@@ -4130,6 +4131,7 @@ impl FreecampApp {
                     });
                 });
             });
+        let ctx = ui.ctx().clone();
         // Pattern help popup (redesign §5.2): stays open while the field
         // is hovered/dragged or the pointer is inside the popup itself
         // (scrolling wheel / scrollbar drag never dismisses it).
@@ -4140,10 +4142,10 @@ impl FreecampApp {
         if pattern_tip_should_show(pattern_hovered, pattern_dragged, pointer_in_tip) {
             if let Some(rect) = pattern_rect {
                 let tip_y = (rect.top() - 458.0).max(8.0);
-                let resp = egui::Area::new(egui::Id::new("pattern_help_area"))
+                let resp = egui::Area::new(egui::Id::unique("pattern_help_area"))
                     .order(egui::Order::Foreground)
                     .fixed_pos(egui::pos2(rect.left(), tip_y))
-                    .show(ctx, |ui| {
+                    .show(&ctx, |ui| {
                         egui::Frame::popup(ui.style()).show(ui, |ui| {
                             pattern_help_ui(ui);
                         })
@@ -4198,8 +4200,8 @@ impl FreecampApp {
         );
     }
 
-    fn main_workspace_ui(&mut self, ctx: &Context, accent: Color32) {
-        egui::CentralPanel::default().show(ctx, |ui| {
+    fn main_workspace_ui(&mut self, ui: &mut egui::Ui, accent: Color32) {
+        {
             let rect = ui.available_rect_before_wrap();
             if rect.width().max(rect.height()) < 1.0 {
                 return;
@@ -4320,7 +4322,7 @@ impl FreecampApp {
 
             paint_v_splitter(ui, s1, r1.hovered() || r1.dragged());
             paint_v_splitter(ui, s2, r2.hovered() || r2.dragged());
-        });
+        }
     }
 
     fn right_panel_min_width(&self) -> f32 {
@@ -4372,18 +4374,23 @@ impl FreecampApp {
                     .max_height(input_rect.height())
                     .auto_shrink([false, false])
                     .scroll_bar_visibility(ScrollBarVisibility::VisibleWhenNeeded)
-                    .drag_to_scroll(false)
+                    .scroll_source(egui::scroll_area::ScrollSource {
+                        scroll_bar: true,
+                        drag: egui::scroll_area::DragScroll::Never,
+                        mouse_wheel: true,
+                    })
                     .show(ui, |ui| {
                         let width = ui.available_width().max(80.0);
-                        let mut layouter = |ui: &egui::Ui, text: &str, _wrap: f32| {
-                            let job = egui::text::LayoutJob::simple(
-                                text.to_owned(),
-                                egui::FontId::monospace(13.0),
-                                ui.visuals().text_color(),
-                                f32::INFINITY,
-                            );
-                            ui.fonts(|f| f.layout_job(job))
-                        };
+                        let mut layouter =
+                            |ui: &egui::Ui, text: &dyn egui::TextBuffer, _wrap: f32| {
+                                let job = egui::text::LayoutJob::simple(
+                                    text.as_str().to_owned(),
+                                    egui::FontId::monospace(13.0),
+                                    ui.visuals().text_color(),
+                                    f32::INFINITY,
+                                );
+                                ui.fonts_mut(|f| f.layout_job(job))
+                            };
                         let response = ui.add(
                             egui::TextEdit::multiline(&mut self.link_input)
                                 .id_salt("links_input")
@@ -4403,6 +4410,7 @@ impl FreecampApp {
             input_rect.shrink(0.5),
             6.0,
             egui::Stroke::new(1.0_f32, ui.visuals().widgets.noninteractive.bg_stroke.color),
+            egui::StrokeKind::Middle,
         );
 
         // Log.
@@ -4425,19 +4433,23 @@ impl FreecampApp {
                 ui.set_min_size(inner.size());
                 ui.spacing_mut().item_spacing.y = 2.0;
                 let log_background =
-                    ui.interact(inner, egui::Id::new("log_context_area"), Sense::click());
+                    ui.interact(inner, egui::Id::unique("log_context_area"), Sense::click());
                 log_background.context_menu(|ui| {
                     ui.checkbox(&mut autoscroll, "Auto-scroll");
                     if ui.button("Clear").clicked() {
                         clear_log = true;
-                        ui.close_menu();
+                        ui.close();
                     }
                 });
                 egui::ScrollArea::vertical()
                     .id_salt("log_scroll")
                     .auto_shrink([false, false])
                     .scroll_bar_visibility(ScrollBarVisibility::VisibleWhenNeeded)
-                    .drag_to_scroll(false)
+                    .scroll_source(egui::scroll_area::ScrollSource {
+                        scroll_bar: true,
+                        drag: egui::scroll_area::DragScroll::Never,
+                        mouse_wheel: true,
+                    })
                     .stick_to_bottom(autoscroll)
                     .show(ui, |ui| {
                         for (lvl, msg) in &messages {
@@ -4460,7 +4472,7 @@ impl FreecampApp {
                                 ui.checkbox(&mut autoscroll, "Auto-scroll");
                                 if ui.button("Clear").clicked() {
                                     clear_log = true;
-                                    ui.close_menu();
+                                    ui.close();
                                 }
                             });
                         }
@@ -4476,6 +4488,7 @@ impl FreecampApp {
             log_rect.shrink(0.5),
             6.0,
             egui::Stroke::new(1.0_f32, ui.visuals().widgets.noninteractive.bg_stroke.color),
+            egui::StrokeKind::Middle,
         );
         paint_h_splitter(ui, split_rect, split_resp.hovered() || split_resp.dragged());
     }
@@ -4487,11 +4500,11 @@ impl FreecampApp {
         let mut fetch = false;
         let mut switch: Option<CatalogueView> = None;
         let mut clear_queue = false;
-        let frame = egui::Frame::none()
+        let frame = egui::Frame::default()
             .fill(ui.visuals().faint_bg_color)
             .stroke(ui.visuals().widgets.noninteractive.bg_stroke)
-            .rounding(egui::Rounding::same(6.0))
-            .inner_margin(egui::Margin::symmetric(PANEL_PAD, 6.0));
+            .corner_radius(egui::CornerRadius::same(6))
+            .inner_margin(egui::Margin::symmetric(PANEL_PAD as i8, 6));
         frame.show(ui, |ui| {
             ui.horizontal(|ui| {
                 fetch = ui
@@ -4528,7 +4541,7 @@ impl FreecampApp {
                     qresp.context_menu(|ui| {
                         if ui.button("Clear list").clicked() {
                             clear_queue = true;
-                            ui.close_menu();
+                            ui.close();
                         }
                     });
                 });
@@ -4677,7 +4690,11 @@ impl FreecampApp {
                 .id_salt("collection_scroll")
                 .auto_shrink([false, false])
                 .scroll_bar_visibility(ScrollBarVisibility::VisibleWhenNeeded)
-                .drag_to_scroll(false);
+                .scroll_source(egui::scroll_area::ScrollSource {
+                    scroll_bar: true,
+                    drag: egui::scroll_area::DragScroll::Never,
+                    mouse_wheel: true,
+                });
             if let Some(y) = pending_coll {
                 v_area = v_area.vertical_scroll_offset(y);
             }
@@ -4956,7 +4973,11 @@ impl FreecampApp {
                     .id_salt("release_list_scroll")
                     .auto_shrink([false, false])
                     .scroll_bar_visibility(ScrollBarVisibility::VisibleWhenNeeded)
-                    .drag_to_scroll(false);
+                    .scroll_source(egui::scroll_area::ScrollSource {
+                        scroll_bar: true,
+                        drag: egui::scroll_area::DragScroll::Never,
+                        mouse_wheel: true,
+                    });
                 if let Some((_, py)) = pending_free {
                     v_area = v_area.vertical_scroll_offset(py);
                 }
@@ -5386,7 +5407,7 @@ impl FreecampApp {
         let font = egui::FontId::proportional(13.0);
         let color = ui.visuals().weak_text_color();
         let text_w = if dir.is_some() {
-            ui.fonts(|f| {
+            ui.fonts_mut(|f| {
                 f.layout_no_wrap(text.to_owned(), font.clone(), color)
                     .size()
                     .x
@@ -5674,11 +5695,11 @@ impl FreecampApp {
     fn right_panel_ui(&mut self, ui: &mut egui::Ui) {
         let rect = ui.max_rect();
         ui.set_clip_rect(rect.intersect(ui.clip_rect()));
-        let frame = egui::Frame::none()
+        let frame = egui::Frame::default()
             .fill(ui.visuals().panel_fill)
             .stroke(ui.visuals().widgets.noninteractive.bg_stroke)
-            .rounding(egui::Rounding::same(6.0))
-            .inner_margin(egui::Margin::same(PANEL_PAD));
+            .corner_radius(egui::CornerRadius::same(6))
+            .inner_margin(egui::Margin::same(PANEL_PAD as i8));
         frame.show(ui, |ui| {
             self.cover_ui(ui);
             ui.add_space(6.0);
@@ -5696,7 +5717,14 @@ impl FreecampApp {
         let target = self
             .cover_color
             .as_ref()
-            .map(|c| fit_aspect(c.size[0] as f32, c.size[1] as f32, max_w, max_h))
+            .map(|c| {
+                fit_aspect(
+                    c.resolution()[0] as f32,
+                    c.resolution()[1] as f32,
+                    max_w,
+                    max_h,
+                )
+            })
             .unwrap_or_else(|| egui::vec2(max_w, max_w.min(max_h)));
         if self.cover_image.is_none() {
             if let Some(c) = self.cover_color.clone() {
@@ -5757,11 +5785,11 @@ impl FreecampApp {
     fn tag_ui(&mut self, ui: &mut egui::Ui) {
         self.refresh_metadata_values();
         let remaining = ui.available_height();
-        let frame = egui::Frame::none()
+        let frame = egui::Frame::default()
             .fill(ui.visuals().faint_bg_color)
             .stroke(ui.visuals().widgets.noninteractive.bg_stroke)
-            .rounding(egui::Rounding::same(4.0))
-            .inner_margin(egui::Margin::same(6.0));
+            .corner_radius(egui::CornerRadius::same(4))
+            .inner_margin(egui::Margin::same(6));
         let mut meta = MetaActions::default();
         frame.show(ui, |ui| {
             egui::ScrollArea::vertical()
@@ -5769,7 +5797,11 @@ impl FreecampApp {
                 .max_height((remaining - 12.0).max(60.0))
                 .auto_shrink([false, false])
                 .scroll_bar_visibility(ScrollBarVisibility::VisibleWhenNeeded)
-                .drag_to_scroll(false)
+                .scroll_source(egui::scroll_area::ScrollSource {
+                        scroll_bar: true,
+                        drag: egui::scroll_area::DragScroll::Never,
+                        mouse_wheel: true,
+                    })
                 .show(ui, |ui| {
                     egui::Grid::new("metadata_table")
                         .num_columns(2)
@@ -5811,7 +5843,7 @@ impl FreecampApp {
                                 }
                                 let multiline = self.metadata[i].multiline;
                                 if self.editing_metadata == Some(i) {
-                                    let id = egui::Id::new(format!("metadata_edit_{i}"));
+                                    let id = egui::Id::unique(format!("metadata_edit_{i}"));
                                     let mut buf = std::mem::take(&mut self.edit_buffer);
                                     let edit_width = (ui.available_width() - 4.0).max(80.0);
                                     let response = if multiline {
@@ -5825,7 +5857,7 @@ impl FreecampApp {
                                                         .desired_rows(4)
                                                         .desired_width(edit_width)
                                                         .clip_text(true)
-                                                        .frame(false),
+                                                        .frame(egui::Frame::default()),
                                                 )
                                             })
                                             .inner
@@ -5835,7 +5867,7 @@ impl FreecampApp {
                                                 .id(id)
                                                 .desired_width(edit_width)
                                                 .clip_text(true)
-                                                .frame(false),
+                                                .frame(egui::Frame::default()),
                                         )
                                     };
                                     if self.editing_from_sentinel {
@@ -6084,11 +6116,11 @@ impl FreecampApp {
                     return;
                 }
                 let this = &mut *this;
-                egui::CentralPanel::default().show(child_ctx, |ui| {
+                child_ctx.root_ui(|ui| {
                     ui.horizontal(|ui| {
-                        egui::SidePanel::left("settings_tabs")
-                            .exact_width(170.0)
-                            .show_inside(ui, |ui| {
+                        egui::Panel::left("settings_tabs")
+                            .exact_size(170.0)
+                            .show(ui, |ui| {
                                 ui.add_space(8.0);
                                 ui.vertical(|ui| {
                                     for (tab, label) in [
@@ -6852,7 +6884,7 @@ impl FreecampApp {
                                             this.link_ratio = this.settings.window.link_ratio;
                                             this.metadata = default_metadata();
                                             this.metadata_focus_sig.clear();
-                                            ui.close_menu();
+                                            ui.close();
                                         }
                                     });
                                 });
@@ -6920,11 +6952,11 @@ impl FreecampApp {
                     return;
                 }
                 let this = &mut *this;
-                egui::CentralPanel::default().show(child_ctx, |ui| {
+                child_ctx.root_ui(|ui| {
                     ui.add_space(12.0);
                     ui.vertical_centered(|ui| {
                         let logo = freecamp_logo_texture(ui.ctx(), &mut this.icons);
-                        let logo_size = logo.size();
+                        let logo_size = logo.resolution();
                         let target =
                             fit_aspect(logo_size[0] as f32, logo_size[1] as f32, 200.0, 150.0);
                         ui.add(egui::Image::new(&logo).fit_to_exact_size(target));
@@ -7094,7 +7126,7 @@ fn album_year(a: &AlbumRow) -> String {
 }
 
 fn fmt_sr(v: u32) -> String {
-    if v % 1000 == 0 {
+    if v.is_multiple_of(1000) {
         format!("{} kHz", v / 1000)
     } else {
         let s = format!("{:.1}", v as f64 / 1000.0);
@@ -7990,11 +8022,11 @@ fn group_header_ui(
 /// Framed empty state for catalogue tables (redesign §4.3): explicit
 /// panel with title + hint, no fake rows or stray scrollbars.
 fn framed_empty_state(ui: &mut egui::Ui, title: &str, hint: &str) {
-    let frame = egui::Frame::none()
+    let frame = egui::Frame::default()
         .fill(ui.visuals().faint_bg_color)
         .stroke(ui.visuals().widgets.noninteractive.bg_stroke)
-        .rounding(egui::Rounding::same(6.0))
-        .inner_margin(egui::Margin::same(16.0));
+        .corner_radius(egui::CornerRadius::same(6))
+        .inner_margin(egui::Margin::same(16));
     frame.show(ui, |ui| {
         ui.vertical_centered(|ui| {
             ui.add_space(10.0);
@@ -8129,6 +8161,7 @@ fn tri_checkbox(ui: &mut egui::Ui, state: TriState, enabled: bool) -> egui::Resp
         box_rect,
         3.0,
         egui::Stroke::new(1.0_f32, visuals.bg_stroke.color),
+        egui::StrokeKind::Middle,
     );
     let mark_color = if enabled {
         ui.visuals().selection.stroke.color
@@ -8189,7 +8222,7 @@ fn splitter_interaction(
     rect: Rect,
     horizontal: bool,
 ) -> egui::Response {
-    let response = ui.interact(rect, egui::Id::new(id), Sense::click_and_drag());
+    let response = ui.interact(rect, egui::Id::unique(id), Sense::click_and_drag());
     if response.hovered() || response.dragged() {
         ui.ctx().set_cursor_icon(if horizontal {
             egui::CursorIcon::ResizeHorizontal
@@ -8344,7 +8377,7 @@ fn fit_aspect(width: f32, height: f32, max_w: f32, max_h: f32) -> Vec2 {
 }
 
 fn measured_text_width(ui: &mut egui::Ui, text: &str, size: f32) -> f32 {
-    ui.fonts(|f| {
+    ui.fonts_mut(|f| {
         f.layout_no_wrap(
             text.to_owned(),
             egui::FontId::proportional(size),
@@ -8596,7 +8629,7 @@ fn text_context_menu_with_default(
     response.context_menu(|ui| {
         if ui.button("Copy").clicked() {
             ui.ctx().copy_text(field.clone());
-            ui.close_menu();
+            ui.close();
         }
         if ui.button("Paste").clicked() {
             if let Ok(mut clipboard) = arboard::Clipboard::new() {
@@ -8604,22 +8637,22 @@ fn text_context_menu_with_default(
                     field.push_str(&text);
                 }
             }
-            ui.close_menu();
+            ui.close();
         }
         if ui.button("Cut").clicked() {
             ui.ctx().copy_text(field.clone());
             field.clear();
-            ui.close_menu();
+            ui.close();
         }
         if ui.button("Clear").clicked() {
             field.clear();
-            ui.close_menu();
+            ui.close();
         }
         if let Some(default) = default {
             ui.separator();
             if ui.button("Default").clicked() {
                 *field = default.to_string();
-                ui.close_menu();
+                ui.close();
             }
         }
     });
@@ -8633,28 +8666,28 @@ fn metadata_context_menu(
 ) {
     if ui.button("Add field").clicked() {
         actions.add = true;
-        ui.close_menu();
+        ui.close();
     }
     if ui.button("Remove field").clicked() {
         actions.remove = Some(index);
-        ui.close_menu();
+        ui.close();
     }
     if ui.button("Default").clicked() {
         actions.default = true;
-        ui.close_menu();
+        ui.close();
     }
     if ui.button("Clear value").clicked() {
         actions.clear_value = Some(index);
-        ui.close_menu();
+        ui.close();
     }
     if has_conflict {
         if ui.button("Keep my value").clicked() {
             actions.keep_mine = Some(index);
-            ui.close_menu();
+            ui.close();
         }
         if ui.button("Revert to Bandcamp value").clicked() {
             actions.revert = Some(index);
-            ui.close_menu();
+            ui.close();
         }
     }
 }
@@ -8784,7 +8817,7 @@ fn buttons_reserve(ui: &egui::Ui, labels: &[&str]) -> f32 {
 }
 
 fn button_text_width(ui: &egui::Ui, text: &str) -> f32 {
-    ui.fonts(|fonts| {
+    ui.fonts_mut(|fonts| {
         fonts
             .layout_no_wrap(
                 text.to_owned(),
@@ -8808,7 +8841,7 @@ fn icon_texture(
     }
     let svg = std::str::from_utf8(icon.svg_bytes()).unwrap_or("");
     let image = render_svg_colored(svg, 48.0, color)
-        .unwrap_or_else(|| egui::ColorImage::new([1, 1], Color32::TRANSPARENT));
+        .unwrap_or_else(|| egui::ColorImage::new([1, 1], vec![Color32::TRANSPARENT]));
     let tex = ctx.load_texture(key.clone(), image, egui::TextureOptions::LINEAR);
     cache.insert(key, tex.clone());
     tex
@@ -8920,7 +8953,8 @@ fn render_svg_colored(svg: &str, max_size: f32, color: Color32) -> Option<egui::
 }
 
 fn render_svg(svg: &str, max_size: f32) -> Option<egui::ColorImage> {
-    let tree = usvg::Tree::from_str(svg, &usvg::Options::default()).ok()?;
+    let tree =
+        usvg::Tree::from_str(svg, &usvg::Options::default(), &usvg::Resolvers::default()).ok()?;
     let size = tree.size();
     let scale = max_size / size.width().max(size.height()).max(1.0);
     let w = ((size.width() * scale).ceil() as u32).max(1);
@@ -8932,7 +8966,7 @@ fn render_svg(svg: &str, max_size: f32) -> Option<egui::ColorImage> {
         &mut pixmap.as_mut(),
     );
     let mut rgba = Vec::with_capacity((w * h * 4) as usize);
-    for px in pixmap.data().chunks_exact(4) {
+    for px in pixmap.data().as_chunks::<4>().0 {
         rgba.extend_from_slice(px);
     }
     Some(egui::ColorImage::from_rgba_unmultiplied(
@@ -8971,7 +9005,7 @@ fn freecamp_logo_texture(
         include_str!("../../../assets/icons/freecamp_logo.svg"),
         256.0,
     )
-    .unwrap_or_else(|| egui::ColorImage::new([1, 1], Color32::TRANSPARENT));
+    .unwrap_or_else(|| egui::ColorImage::new([1, 1], vec![Color32::TRANSPARENT]));
     let tex = ctx.load_texture(key.clone(), image, egui::TextureOptions::LINEAR);
     cache.insert(key, tex.clone());
     tex
@@ -9244,9 +9278,12 @@ mod tests {
                 ..Default::default()
             };
             ctx.begin_pass(raw);
-            app.bottom_panel_ui(&ctx, Color32::from_rgb(46, 160, 90), Color32::RED);
-            app.main_workspace_ui(&ctx, Color32::from_rgb(46, 160, 90));
-            let _ = ctx.end_pass();
+            ctx.root_ui(|ui| {
+                app.bottom_panel_ui(ui, Color32::from_rgb(46, 160, 90), Color32::RED);
+                app.main_workspace_ui(ui, Color32::from_rgb(46, 160, 90));
+            });
+            let mut output = ctx.end_pass();
+            output.textures_delta.clear();
         }
     }
     #[test]
@@ -10246,7 +10283,7 @@ mod tests {
         let dest = dir.path().join(format!("{stem}.wav"));
         let mut bytes = Vec::new();
         bytes.extend_from_slice(b"RIFF");
-        bytes.extend_from_slice(&36u32.to_le_bytes());
+        bytes.extend_from_slice(&44u32.to_le_bytes());
         bytes.extend_from_slice(b"WAVEfmt ");
         bytes.extend_from_slice(&16u32.to_le_bytes());
         bytes.extend_from_slice(&1u16.to_le_bytes());
@@ -10515,7 +10552,7 @@ mod tests {
         {
             let mut bytes = Vec::new();
             bytes.extend_from_slice(b"RIFF");
-            bytes.extend_from_slice(&36u32.to_le_bytes());
+            bytes.extend_from_slice(&44u32.to_le_bytes());
             bytes.extend_from_slice(b"WAVEfmt ");
             bytes.extend_from_slice(&16u32.to_le_bytes());
             bytes.extend_from_slice(&1u16.to_le_bytes());
@@ -10644,7 +10681,7 @@ mod tests {
         {
             let mut bytes = Vec::new();
             bytes.extend_from_slice(b"RIFF");
-            bytes.extend_from_slice(&36u32.to_le_bytes());
+            bytes.extend_from_slice(&44u32.to_le_bytes());
             bytes.extend_from_slice(b"WAVEfmt ");
             bytes.extend_from_slice(&16u32.to_le_bytes());
             bytes.extend_from_slice(&1u16.to_le_bytes());

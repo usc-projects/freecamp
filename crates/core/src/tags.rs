@@ -457,8 +457,22 @@ fn apply_picture(tag: &mut Tag, intent: &PictureIntent) {
 /// without an existing ID3v2 tag use RIFF INFO. Files that already
 /// carry ID3v2 (the usual Bandcamp WAV shape) keep editing that
 /// primary tag. Secondary formats, when present, are never edited.
+fn tag_is_empty(tag: &Tag) -> bool {
+    tag.items().next().is_none() && tag.pictures().is_empty()
+}
+
 fn read_primary_tag(tagged: &lofty::file::TaggedFile) -> Option<&Tag> {
     let primary = tagged.file_type().primary_tag_type();
+    // WAV: lofty 0.26 may synthesize an empty Id3v2 tag alongside a
+    // populated RIFF INFO tag (which is where our writer stores WAV
+    // metadata). Prefer a populated RIFF tag over an empty primary.
+    if matches!(tagged.file_type(), lofty::file::FileType::Wav) {
+        if let Some(riff) = tagged.tag(TagType::RiffInfo) {
+            if !tag_is_empty(riff) && tagged.tag(primary).map(tag_is_empty).unwrap_or(true) {
+                return Some(riff);
+            }
+        }
+    }
     if let Some(t) = tagged.tag(primary) {
         return Some(t);
     }
@@ -607,7 +621,16 @@ pub fn write_tags_atomic(path: &Path, data: &TagData) -> Result<AtomicWriteOutco
                 let ft = bound.file_type();
                 edit_ft = Some(ft);
                 let primary = ft.primary_tag_type();
-                if bound.tag(primary).is_some() {
+                // Mirror read_primary_tag: a populated RIFF INFO tag
+                // wins over a synthesized empty Id3v2 tag on WAV.
+                let riff_populated = matches!(ft, lofty::file::FileType::Wav)
+                    && bound
+                        .tag(TagType::RiffInfo)
+                        .map(|t| !tag_is_empty(t))
+                        .unwrap_or(false);
+                if riff_populated && bound.tag(primary).map(tag_is_empty).unwrap_or(true) {
+                    TagType::RiffInfo
+                } else if bound.tag(primary).is_some() {
                     primary
                 } else if matches!(ft, lofty::file::FileType::Wav) {
                     TagType::RiffInfo

@@ -122,3 +122,20 @@ Evidence по каждой строке: страница крейта на crat
 manifests и пересоздание `Cargo.lock` средствами Cargo, затем API-миграция
 группами (GUI family → network → serialization/media/crypto/storage →
 remaining) с fmt/clippy/test после каждой группы.
+
+## Перепроверка после миграции (2026-12-22)
+
+Миграция выполнена (toolchain 1.100.1 запиннен, MSRV 1.95, все прямые
+зависимости обновлены до latest stable из таблицы выше, lock пересоздан).
+Повторный OSV `querybatch` по новому lockfile (549 пакетов):
+
+- `zip`, `libsqlite3-sys`, `ttf-parser`, `zbus*` advisories ушли вместе
+  с upgrade (zip 9.10, rusqlite 0.44, egui 0.38-стек).
+- `serde_json` обновлён патчем 1.0.154 → 1.0.157, три advisory закрыты.
+- Остался только RUSTSEC-2024-0436 (`paste` 1.0.15, unmaintained-нотификация,
+  не уязвимость): транзитивная proc-macro зависимость lofty 0.26.
+  Прямого контроля нет; переоценка — при следующем обновлении lofty.
+
+Linux CI дополнительно устанавливает `libwayland-dev`/`libxkbcommon-dev`
+(требования сборки winit 0.38); glibc 2.35 baseline проверяется
+Linux-job CI для коммита миграции.
