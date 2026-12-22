@@ -48,10 +48,6 @@ its policies here.
   and per-screen variations of common controls.
 - Hover must not change widget geometry or border thickness. Keyboard focus
   must remain visible and accessible without causing layout shifts.
-- Prefer in-viewport modal dialogs for ordinary Settings/About/confirmation
-  dialogs. Do not combine a hand-drawn modal blocker with separate native
-  viewports to simulate modality. Use independent native viewports only when
-  the user experience requires a genuinely independent window.
 - Preserve existing Queue/Collection behavior when replacing their renderer.
   A table implementation is not equivalent until selection, hierarchy,
   sorting, resizing, autosize, scrolling, metadata synchronization, context
@@ -64,10 +60,11 @@ its policies here.
 - Do not report visual acceptance unless it was actually performed. Include
   reproducible screenshots for significant GUI changes.
 
-For the current GUI foundation work, follow
-[GUI foundation modernization](docs/tasks/gui-foundation-modernization.md).
-That task defines the selected Rust/egui upgrade, component evaluation,
-compatibility boundaries and acceptance criteria.
+For the current GUI acceptance fixes, follow
+[GUI acceptance corrections](docs/tasks/gui-acceptance-corrections.md).
+This task supersedes earlier assumptions that Settings/About should be
+in-window egui::Modal overlays: the required behavior is separate movable
+native top-level dialogs that block their owner window.
 
 ## Git and release boundaries
 
