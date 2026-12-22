@@ -4305,27 +4305,30 @@ impl FreecampApp {
             Sense::hover()
         };
         let (rect, response) = ui.allocate_exact_size(egui::vec2(width, height), sense);
-        let font = egui::FontId::proportional(13.0);
         let color = ui.visuals().weak_text_color();
-        let text_w = if dir.is_some() {
-            ui.fonts_mut(|f| {
-                f.layout_no_wrap(text.to_owned(), font.clone(), color)
-                    .size()
-                    .x
-            })
-        } else {
-            0.0
-        };
+        // A real Label widget (not painter text) so the header cell has
+        // an accessibility node and kittest can target it by name.
+        let (label_rect, label_clicked) = ui
+            .scope_builder(
+                egui::UiBuilder::new()
+                    .max_rect(rect)
+                    .layout(Layout::left_to_right(Align::Center)),
+                |ui| {
+                    ui.set_clip_rect(rect.intersect(ui.clip_rect()));
+                    ui.spacing_mut().item_spacing.x = 0.0;
+                    ui.add_space(4.0);
+                    let lab = ui.add(
+                        egui::Label::new(RichText::new(text).size(13.0).strong().color(color))
+                            .truncate()
+                            .sense(Sense::click()),
+                    );
+                    (lab.rect, lab.clicked())
+                },
+            )
+            .inner;
         let painter = ui.painter();
-        painter.text(
-            egui::pos2(rect.left() + 4.0, rect.center().y),
-            egui::Align2::LEFT_CENTER,
-            text,
-            font,
-            color,
-        );
         if let Some(asc) = dir {
-            let cx = rect.left() + 4.0 + text_w + 4.0 + SORT_TRI_W / 2.0;
+            let cx = label_rect.right() + 4.0 + SORT_TRI_W / 2.0;
             let cy = rect.center().y;
             let left = cx - SORT_TRI_W / 2.0;
             let right = cx + SORT_TRI_W / 2.0;
@@ -4350,7 +4353,7 @@ impl FreecampApp {
                 egui::Stroke::NONE,
             ));
         }
-        sortable && response.clicked()
+        sortable && (response.clicked() || label_clicked)
     }
 
     fn columns_for(&self, total: f32) -> Columns {
@@ -8284,5 +8287,100 @@ mod tests {
         });
         let mut output = ctx.end_pass();
         output.textures_delta.clear();
+    }
+
+    #[test]
+    fn kittest_settings_modal_escape_and_backdrop() {
+        use egui_kittest::kittest::Queryable;
+        let mut harness = egui_kittest::Harness::builder()
+            .with_size([1200.0, 800.0])
+            .allow_missing_glyphs()
+            .build_eframe(|_cc| test_app());
+        harness.run();
+        harness.get_by_label("Settings").click();
+        harness.run();
+        assert!(harness.state().show_settings, "settings modal opened");
+        assert!(
+            harness.query_by_label("Apply").is_some(),
+            "settings dialog content visible"
+        );
+        // Backdrop blocks the background: Fetch Links must not fire.
+        harness.get_by_label("Fetch Links").click();
+        harness.run();
+        assert!(
+            !harness
+                .state()
+                .log
+                .iter()
+                .any(|(_, m)| m.contains("valid Bandcamp links")),
+            "modal backdrop blocks background clicks"
+        );
+        harness.key_press(egui::Key::Escape);
+        harness.run();
+        assert!(!harness.state().show_settings, "Escape cancels settings");
+    }
+
+    #[test]
+    fn kittest_settings_search_jumps_to_field() {
+        use egui_kittest::kittest::Queryable;
+        let mut harness = egui_kittest::Harness::builder()
+            .with_size([1200.0, 800.0])
+            .allow_missing_glyphs()
+            .build_eframe(|_cc| test_app());
+        harness.state_mut().settings_tab = SettingsTab::Downloads;
+        harness.run();
+        harness.get_by_label("Settings").click();
+        harness.run();
+        harness.run_steps(4);
+        let search =
+            harness.get_by_role_and_label(egui::accesskit::Role::TextInput, "Search settings:");
+        search.focus();
+        search.type_text("dark theme");
+        harness.run();
+        assert_eq!(harness.state().settings_search, "dark theme");
+        harness.get_by_label("Theme").click();
+        harness.run();
+        assert_eq!(harness.state().settings_tab, SettingsTab::Appearance);
+        assert!(
+            harness.state().settings_search.is_empty(),
+            "search cleared after jump"
+        );
+        assert!(
+            harness.state().settings_jump.is_none(),
+            "jump target consumed by scroll-to-field"
+        );
+    }
+
+    #[test]
+    fn kittest_table_header_sort_click() {
+        use egui_kittest::kittest::Queryable;
+        let mut harness = egui_kittest::Harness::builder()
+            .with_size([1200.0, 800.0])
+            .allow_missing_glyphs()
+            .build_eframe(|_cc| test_app());
+        harness.state_mut().albums = vec![
+            album(2, "2024-01-01", "Zeta", "B"),
+            album(1, "2024-01-01", "Alpha", "A"),
+        ];
+        harness.run();
+        let header = harness
+            .get_all_by_label("Artist")
+            .min_by(|a, b| {
+                a.rect()
+                    .top()
+                    .partial_cmp(&b.rect().top())
+                    .unwrap_or(std::cmp::Ordering::Equal)
+            })
+            .expect("Artist header label");
+        header.click();
+        harness.run();
+        assert_eq!(harness.state().sort_col, SortCol::Artist);
+        let groups = harness.state().filtered_groups();
+        let order: Vec<&str> = groups[0]
+            .1
+            .iter()
+            .map(|&i| harness.state().albums[i].artist.as_str())
+            .collect();
+        assert_eq!(order, vec!["Alpha", "Zeta"]);
     }
 }

@@ -652,13 +652,10 @@ impl crate::FreecampApp {
             }
             ui.set_width(720.0);
                     ui.horizontal(|ui| {
-                        egui::Panel::left("settings_tabs")
-                            .exact_size(170.0)
-                            .show(ui, |ui| {
-                              ui.allocate_ui_with_layout(
-                                egui::vec2(170.0, 440.0),
-                                Layout::top_down(Align::Min),
-                                |ui| {
+                        ui.allocate_ui_with_layout(
+                            egui::vec2(170.0, 440.0),
+                            Layout::top_down(Align::Min),
+                            |ui| {
                                 ui.add_space(8.0);
                                 ui.vertical(|ui| {
                                     for (tab, label) in [
@@ -682,13 +679,13 @@ impl crate::FreecampApp {
                                             .desired_width(150.0)
                                             .hint_text("Search settings..."),
                                     );
+                                    let search_label = ui.label("Search settings:");
+                                    let resp = resp.labelled_by(search_label.id);
                                     resp.on_hover_text(
                                         "Filters settings by title, description and keywords. Word order does not matter.",
                                     );
-                                    ui.label("Search settings:");
                                 });
                                 });
-                            });
                         egui::ScrollArea::vertical()
                             .id_salt("settings_scroll")
                             .auto_shrink([false, false])
@@ -704,9 +701,10 @@ impl crate::FreecampApp {
                                         ui.heading(this.translator.t("heading.appearance"));
                                         ui.horizontal(|ui| {
                                             this.jump_to(ui, "theme", ui.cursor().min);
-                                            ui.label(this.translator.t("label.theme"));
+                                            let theme_label =
+                                                ui.label(this.translator.t("label.theme"));
                                             let mut theme = this.settings.theme;
-                                            egui::ComboBox::from_id_salt("theme")
+                                            let theme_combo = egui::ComboBox::from_id_salt("theme")
                                                 .selected_text(format!("{theme:?}"))
                                                 .show_ui(ui, |ui| {
                                                     use freecamp_core::config::Theme;
@@ -741,14 +739,17 @@ impl crate::FreecampApp {
                                                         "Neutral",
                                                     );
                                                 });
+                                            theme_combo.response.labelled_by(theme_label.id);
                                             this.settings.theme = theme;
                                             this.dark = theme_is_dark(theme);
                                         });
                                         ui.horizontal(|ui| {
                                             this.jump_to(ui, "cover_size", ui.cursor().min);
-                                            ui.label(this.translator.t("label.cover_size"));
+                                            let cover_label =
+                                                ui.label(this.translator.t("label.cover_size"));
                                             let mut size = this.settings.cover_size;
-                                            egui::ComboBox::from_id_salt("cover_size")
+                                            let cover_combo =
+                                                egui::ComboBox::from_id_salt("cover_size")
                                                 .selected_text(format!("{size} px"))
                                                 .show_ui(ui, |ui| {
                                                     for s in [200u32, 250, 300] {
@@ -759,6 +760,7 @@ impl crate::FreecampApp {
                                                         );
                                                     }
                                                 });
+                                            cover_combo.response.labelled_by(cover_label.id);
                                             this.settings.cover_size = size;
                                         });
                                         ui.add_space(6.0);
@@ -885,10 +887,12 @@ impl crate::FreecampApp {
                                         }
                                         ui.horizontal(|ui| {
                                             this.jump_to(ui, "progress_gradient", ui.cursor().min);
-                                            ui.label(this.translator.t("label.gradient"));
+                                            let gradient_label =
+                                                ui.label(this.translator.t("label.gradient"));
                                             let mut g =
                                                 this.settings.progress_style.gradient.clone();
-                                            egui::ComboBox::from_id_salt("gradient")
+                                            let gradient_combo =
+                                                egui::ComboBox::from_id_salt("gradient")
                                                 .selected_text(if g.is_empty() {
                                                     "none"
                                                 } else {
@@ -903,30 +907,37 @@ impl crate::FreecampApp {
                                                         );
                                                     }
                                                 });
+                                            gradient_combo
+                                                .response
+                                                .labelled_by(gradient_label.id);
                                             this.settings.progress_style.gradient = g;
                                         });
                                         ui.horizontal(|ui| {
                                             this.jump_to(ui, "progress_preset", ui.cursor().min);
-                                            ui.label(this.translator.t("label.preset"));
-                                            ui.add(
+                                            let preset_label =
+                                                ui.label(this.translator.t("label.preset"));
+                                            let preset_resp = ui.add(
                                                 egui::TextEdit::singleline(
                                                     &mut this.settings.progress_style.preset,
                                                 )
                                                 .desired_width(160.0),
                                             );
+                                            preset_resp.labelled_by(preset_label.id);
                                         });
                                     }
                                     SettingsTab::Downloads => {
                                         ui.heading(this.translator.t("heading.downloads"));
                                         ui.horizontal(|ui| {
-                                            ui.label(this.translator.t("label.path"));
+                                            let path_label =
+                                                ui.label(this.translator.t("label.path"));
                                             this.jump_to(ui, "download_path", ui.cursor().min);
-                                            ui.add(
+                                            let path_resp = ui.add(
                                                 egui::TextEdit::singleline(
                                                     &mut this.settings.download_path,
                                                 )
                                                 .desired_width(360.0),
                                             );
+                                            path_resp.labelled_by(path_label.id);
                                             if icon_button(
                                                 ui,
                                                 &mut this.icons,
@@ -944,20 +955,22 @@ impl crate::FreecampApp {
                                             }
                                         });
                                         ui.horizontal(|ui| {
-                                            ui.label(this.translator.t("label.pattern"));
+                                            let pattern_label =
+                                                ui.label(this.translator.t("label.pattern"));
                                             this.jump_to(ui, "pattern", ui.cursor().min);
-                                            ui.add(
+                                            let pattern_resp = ui.add(
                                                 egui::TextEdit::singleline(
                                                     &mut this.settings.pattern,
                                                 )
                                                 .desired_width(420.0),
                                             );
+                                            pattern_resp.labelled_by(pattern_label.id);
                                         });
                                         ui.horizontal(|ui| {
                                             this.jump_to(ui, "concurrent_files", ui.cursor().min);
                                             this.jump_to(ui, "connections_per_file", ui.cursor().min);
-                                            ui.label("Concurrent files:");
-                                            ui.add(
+                                            let conc_label = ui.label("Concurrent files:");
+                                            let conc_resp = ui.add(
                                                 egui::DragValue::new(
                                                     &mut this
                                                         .settings
@@ -966,8 +979,9 @@ impl crate::FreecampApp {
                                                 )
                                                 .range(1..=16),
                                             );
-                                            ui.label("Connections/file:");
-                                            ui.add(
+                                            conc_resp.labelled_by(conc_label.id);
+                                            let conn_label = ui.label("Connections/file:");
+                                            let conn_resp = ui.add(
                                                 egui::DragValue::new(
                                                     &mut this
                                                         .settings
@@ -976,25 +990,28 @@ impl crate::FreecampApp {
                                                 )
                                                 .range(1..=16),
                                             );
+                                            conn_resp.labelled_by(conn_label.id);
                                         });
                                         ui.horizontal(|ui| {
                                             this.jump_to(ui, "retries", ui.cursor().min);
                                             this.jump_to(ui, "retry_cooldown", ui.cursor().min);
                                             this.jump_to(ui, "resume_downloads", ui.cursor().min);
-                                            ui.label("Retries:");
-                                            ui.add(
+                                            let retries_label = ui.label("Retries:");
+                                            let retries_resp = ui.add(
                                                 egui::DragValue::new(
                                                     &mut this.settings.download.max_retries,
                                                 )
                                                 .range(0..=20),
                                             );
-                                            ui.label("Cooldown (s):");
-                                            ui.add(
+                                            retries_resp.labelled_by(retries_label.id);
+                                            let cooldown_label = ui.label("Cooldown (s):");
+                                            let cooldown_resp = ui.add(
                                                 egui::DragValue::new(
                                                     &mut this.settings.download.retry_cooldown_secs,
                                                 )
                                                 .range(0..=120),
                                             );
+                                            cooldown_resp.labelled_by(cooldown_label.id);
                                             ui.checkbox(
                                                 &mut this.settings.download.resume,
                                                 "Resume",
@@ -1137,14 +1154,15 @@ impl crate::FreecampApp {
                                             this.settings.free.country = country;
                                         });
                                         ui.horizontal(|ui| {
-                                            ui.label("Postcode:");
+                                            let postcode_label = ui.label("Postcode:");
                                             this.jump_to(ui, "free_postcode", ui.cursor().min);
-                                            ui.add(
+                                            let postcode_resp = ui.add(
                                                 egui::TextEdit::singleline(
                                                     &mut this.settings.free.postcode,
                                                 )
                                                 .desired_width(120.0),
                                             );
+                                            postcode_resp.labelled_by(postcode_label.id);
                                             this.jump_to(ui, "check_providers", ui.cursor().min);
                                             ui.checkbox(
                                                 &mut this.settings.free.check_providers,
@@ -1200,14 +1218,15 @@ impl crate::FreecampApp {
                                     SettingsTab::Config => {
                                         ui.heading(this.translator.t("heading.configuration"));
                                         ui.horizontal(|ui| {
-                                            ui.label("Language:");
+                                            let language_label = ui.label("Language:");
                                             this.jump_to(ui, "language", ui.cursor().min);
-                                            ui.add(
+                                            let language_resp = ui.add(
                                                 egui::TextEdit::singleline(
                                                     &mut this.settings.language,
                                                 )
                                                 .desired_width(100.0),
                                             );
+                                            language_resp.labelled_by(language_label.id);
                                         });
                                         ui.heading(this.translator.t("heading.bandcamp_account"));
                                         ui.horizontal(|ui| {

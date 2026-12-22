@@ -60,12 +60,13 @@ impl crate::FreecampApp {
                     ui.vertical(|ui| {
                         ui.set_width(left_w);
                         ui.horizontal(|ui| {
-                            ui.label(self.translator.t("label.path"));
+                            let path_label = ui.label(self.translator.t("label.path"));
                             let width = (left_w - 150.0).max(120.0);
                             let path_response = ui.add(
                                 egui::TextEdit::singleline(&mut self.edit_settings().download_path)
                                     .desired_width(width),
                             );
+                            let path_response = path_response.labelled_by(path_label.id);
                             text_context_menu_with_default(
                                 ui,
                                 &path_response,
@@ -79,12 +80,13 @@ impl crate::FreecampApp {
                             }
                         });
                         ui.horizontal(|ui| {
-                            ui.label(self.translator.t("label.pattern"));
+                            let pattern_label = ui.label(self.translator.t("label.pattern"));
                             let width = (left_w - 72.0).max(120.0);
                             let pattern_response = ui.add(
                                 egui::TextEdit::singleline(&mut self.edit_settings().pattern)
                                     .desired_width(width),
                             );
+                            let pattern_response = pattern_response.labelled_by(pattern_label.id);
                             text_context_menu_with_default(
                                 ui,
                                 &pattern_response,
