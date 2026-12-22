@@ -1,8 +1,13 @@
 # GUI foundation modernization
 
-> **Статус:** аудит зависимостей выполнен 2026-12-21, см.
-> [gui-foundation-modernization-audit.md](gui-foundation-modernization-audit.md).
-> Следующий шаг — этап 2 (toolchain и manifests).
+> **Статус (2026-12-22):** этапы 1–12 реализованы в ветке (аудит
+> зависимостей — см. [gui-foundation-modernization-audit.md](gui-foundation-modernization-audit.md);
+> toolchain 1.100.1 и MSRV 1.95; миграция на egui 0.38 и latest stable
+> остальных зависимостей; штатные Modal-диалоги; прототипы docking и
+> TableBuilder с документированными решениями; модульная структура GUI;
+> kittest-тесты). Осталась только визуальная приёмка на реальном
+> desktop (Windows, DPI, фокус, сворачивание/восстановление) —
+> headless-окружение разработки её выполнить не может.
 
 ## 1. Цель
 

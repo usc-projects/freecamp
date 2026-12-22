@@ -24,6 +24,9 @@
 - Settings gained a search field at the bottom of the category list:
   it finds individual parameters by title, description and keywords
   (in any word order) and jumps straight to the field.
+- Settings and About are now standard in-window modal dialogs
+  (centered in the main window, Escape to close) instead of separate
+  native windows.
 - Portable installs now keep all data in a `data/` folder next to the
   executable (configuration, database, session, identity and lock).
   Files from the old location inside the executable folder are left
