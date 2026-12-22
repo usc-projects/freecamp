@@ -3606,8 +3606,11 @@ impl FreecampApp {
         // dividers. Metadata the collection never exposed (Year,
         // Sample Rate, Bit Depth, Download Format) shows an explicit
         // placeholder; Duration is summed from the persisted tracklist.
-        let pane_w = (ui.available_width() - 16.0).max(120.0);
-        let content_w = pane_w.max(MIN_CONTENT_W);
+        // Table width follows the pane exactly: columns adapt via
+        // compute_columns, and a horizontal scrollbar appears only
+        // on real overflow (no forced minimum content width, so an
+        // empty table at standard widths never scrolls sideways).
+        let content_w = ui.available_width().max(120.0);
         let columns = self.columns_for(content_w);
         let header_state = {
             let all = indices.iter().all(|&i| self.collection[i].selected);
@@ -3861,8 +3864,11 @@ impl FreecampApp {
     fn release_list_ui(&mut self, ui: &mut egui::Ui, rect: Rect, accent: Color32) {
         ui.set_clip_rect(rect.intersect(ui.clip_rect()));
         self.queue_filter_row_ui(ui);
-        let pane_w = (ui.available_width() - 16.0).max(120.0);
-        let content_w = pane_w.max(MIN_CONTENT_W);
+        // Table width follows the pane exactly: columns adapt via
+        // compute_columns, and a horizontal scrollbar appears only
+        // on real overflow (no forced minimum content width, so an
+        // empty table at standard widths never scrolls sideways).
+        let content_w = ui.available_width().max(120.0);
         let columns = self.columns_for(content_w);
         self.ensure_row_cache();
         let mut actions = ReleaseActions::default();
@@ -4383,15 +4389,23 @@ impl FreecampApp {
         };
         let (rect, response) = ui.allocate_exact_size(egui::vec2(width, height), sense);
         let color = ui.visuals().weak_text_color();
-        // A real Label widget (not painter text) so the header cell has
-        // an accessibility node and kittest can target it by name.
-        let (label_rect, label_clicked) = ui
+        // The text gets only the width left after the reserved arrow
+        // zone (sortable columns), so the triangle always has its
+        // fixed place inside the cell and text truncates inside the
+        // remaining space. A real Label widget (not painter text)
+        // keeps an accessibility node kittest can target by name.
+        let text_w = header_text_width(width, sortable);
+        let text_rect = Rect::from_min_max(
+            egui::pos2(rect.left() + 4.0, rect.top()),
+            egui::pos2(rect.left() + 4.0 + text_w, rect.bottom()),
+        );
+        let label_clicked = ui
             .scope_builder(
                 egui::UiBuilder::new()
-                    .max_rect(rect)
+                    .max_rect(text_rect)
                     .layout(Layout::left_to_right(Align::Center)),
                 |ui| {
-                    ui.set_clip_rect(rect.intersect(ui.clip_rect()));
+                    ui.set_clip_rect(text_rect.intersect(ui.clip_rect()));
                     ui.spacing_mut().item_spacing.x = 0.0;
                     ui.add_space(4.0);
                     let lab = ui.add(
@@ -4404,13 +4418,13 @@ impl FreecampApp {
                         .truncate()
                         .sense(Sense::click()),
                     );
-                    (lab.rect, lab.clicked())
+                    lab.clicked()
                 },
             )
             .inner;
         let painter = ui.painter();
         if let Some(asc) = dir {
-            let cx = label_rect.right() + 4.0 + SORT_TRI_W / 2.0;
+            let cx = sort_arrow_center_x(rect);
             let cy = rect.center().y;
             let left = cx - SORT_TRI_W / 2.0;
             let right = cx + SORT_TRI_W / 2.0;
@@ -5154,6 +5168,62 @@ mod tests {
         assert!((used - 720.0).abs() < 0.5, "columns use {used} px");
         assert!(columns.title >= 90.0);
         assert!(columns.duration >= 54.0);
+    }
+
+    #[test]
+    fn columns_adapt_to_narrow_panes_without_overflow() {
+        // No forced minimum content width: at any realistic pane
+        // width the adapted columns fit, so an empty table shows no
+        // horizontal scrollbar. Customized (persisted) widths only
+        // overflow when they genuinely exceed the pane after
+        // adaptation to minimums/floors.
+        let win = freecamp_core::config::WindowState::default();
+        for total in [520.0f32, 650.0, 900.0, 1400.0] {
+            let c = compute_columns(total, &win);
+            let used = CHECK_W
+                + ICONS_W
+                + COL_GAP * 6.0
+                + c.year
+                + c.artist
+                + c.album
+                + c.title
+                + c.duration
+                + c.audio
+                + c.format;
+            assert!(used <= total + 0.5, "total {total}: used {used}");
+            assert!(c.year > 0.0 && c.title > 0.0, "columns stay positive");
+        }
+    }
+
+    #[test]
+    fn sort_arrow_stays_inside_narrow_header_cells() {
+        // The arrow centre is fixed from the cell's right edge and
+        // the text width excludes the reserved arrow zone, at every
+        // column width (including the narrowest adapted ones).
+        for w in [29.0f32, 38.0, 54.0, 120.0, 320.0] {
+            let cell = Rect::from_min_size(egui::pos2(100.0, 0.0), egui::vec2(w, 28.0));
+            let cx = sort_arrow_center_x(cell);
+            assert!(cx - SORT_TRI_W / 2.0 >= cell.left(), "left edge w={w}");
+            assert!(
+                cx + SORT_TRI_W / 2.0 <= cell.right() - 2.0,
+                "right edge w={w}"
+            );
+            let tw = header_text_width(w, true);
+            assert!(tw <= w, "text width bounded w={w}");
+            assert!(
+                100.0 + 4.0 + tw <= cx - SORT_TRI_W / 2.0 + 0.5,
+                "text ends before arrow w={w}"
+            );
+        }
+        // Non-sortable headers reserve no arrow zone.
+        assert_eq!(header_text_width(100.0, false), 94.0);
+    }
+
+    #[test]
+    fn column_resize_width_is_clamped() {
+        assert_eq!(resized_column_width(100.0, 25.0, 58.0, 240.0), 125.0);
+        assert_eq!(resized_column_width(100.0, -500.0, 58.0, 240.0), 58.0);
+        assert_eq!(resized_column_width(100.0, 500.0, 58.0, 240.0), 240.0);
     }
 
     #[test]
@@ -8631,7 +8701,7 @@ mod tests {
             })
             .expect("Artist header label");
         header.click();
-        harness.run();
+        harness.run_steps(2);
         assert_eq!(harness.state().sort_col, SortCol::Artist);
         let groups = harness.state().filtered_groups();
         let order: Vec<&str> = groups[0]

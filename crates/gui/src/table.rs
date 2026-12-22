@@ -6,7 +6,7 @@ use std::collections::HashMap;
 use egui::{Align, Color32, Layout, Rect, RichText, Sense};
 use lucide_static_svg::Icon;
 
-use crate::theme::{theme_color, UiTokens};
+use crate::theme::{theme_color, UiTokens, SORT_TRI_W};
 use crate::widgets::{
     icon_button, icon_button_colored, icon_image, icon_image_colored, tri_checkbox, TriState,
 };
@@ -15,15 +15,12 @@ use crate::{AlbumRow, CollectionRow, RowRef};
 
 pub(crate) const CHECK_W: f32 = 24.0;
 
-pub(crate) const COL_GAP: f32 = 6.0;
+/// Divider width between columns: 10px hit target for the resize
+/// handles (the painted line stays 1px in the middle). Header
+/// handles and body gaps share this width so dividers line up.
+pub(crate) const COL_GAP: f32 = 10.0;
 
 pub(crate) const ICONS_W: f32 = 132.0;
-
-/// Minimum readable content width of the catalogue table:
-/// checkbox 24 + year 58 + artist 64 + album 80 + title 90 + time 54
-/// + audio 58 + format 84 + status 132 + gaps 36
-///   Sum of minimums is 680; rounded up for breathing room.
-pub(crate) const MIN_CONTENT_W: f32 = 720.0;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum SortCol {
@@ -1342,7 +1339,7 @@ pub(crate) fn column_resize_handle(
     }
     if response.dragged() {
         let dx = ui.input(|i| i.pointer.delta().x);
-        *width = (*width + dx).clamp(min_w, max_w);
+        *width = resized_column_width(*width, dx, min_w, max_w);
     }
     let double_clicked = response.double_clicked();
     let active = response.hovered() || response.dragged();
@@ -1416,6 +1413,26 @@ pub(crate) fn measured_text_width(ui: &mut egui::Ui, text: &str, size: f32) -> f
     })
 }
 
+/// Width available for header text inside a sortable cell: the
+/// arrow zone (triangle + gaps) is always reserved for sortable
+/// columns so text truncation never depends on the sort state and
+/// the arrow can never leave the cell.
+pub(crate) fn header_text_width(cell_w: f32, sortable: bool) -> f32 {
+    let arrow_zone = if sortable { SORT_TRI_W + 8.0 } else { 0.0 };
+    (cell_w - 4.0 - arrow_zone - 2.0).max(0.0)
+}
+
+/// X centre of the sort triangle: fixed inside the cell's right
+/// edge, independent of the header text length.
+pub(crate) fn sort_arrow_center_x(cell: Rect) -> f32 {
+    cell.right() - 4.0 - SORT_TRI_W / 2.0
+}
+
+/// New persisted width after a resize drag, clamped to bounds.
+pub(crate) fn resized_column_width(current: f32, dx: f32, min_w: f32, max_w: f32) -> f32 {
+    (current + dx).clamp(min_w, max_w)
+}
+
 pub(crate) fn compute_columns(total: f32, window: &freecamp_core::config::WindowState) -> Columns {
     // Budget: checkbox + Year + Artist + Album + Title + Time +
     // Audio + Format + status icons.
@@ -1445,6 +1462,38 @@ pub(crate) fn compute_columns(total: f32, window: &freecamp_core::config::Window
         let take = (*value - min).min(excess);
         *value -= take;
         excess -= take;
+    }
+    if excess > 0.5 {
+        // Even the minimums do not fit this pane (narrow window):
+        // scale every column proportionally from its minimum
+        // (floor: 55% of the minimum) so the table adapts to the
+        // pane instead of forcing a horizontal scrollbar. Only a
+        // pane narrower than the floors summed keeps overflowing.
+        let pairs: [(&mut f32, f32); 7] = [
+            (&mut year, 58.0),
+            (&mut artist, 64.0),
+            (&mut album, 80.0),
+            (&mut title, 90.0),
+            (&mut duration, 54.0),
+            (&mut audio, 58.0),
+            (&mut format, 84.0),
+        ];
+        let sum_min: f32 = pairs.iter().map(|(_, m)| *m).sum();
+        let scale = (available / sum_min).clamp(0.0, 1.0);
+        for (value, min) in pairs {
+            *value = (min * scale).max(min * 0.55);
+        }
+        let used_now = year + artist + album + title + duration + audio + format;
+        if used_now > available && used_now > 0.0 {
+            let s2 = available / used_now;
+            year *= s2;
+            artist *= s2;
+            album *= s2;
+            title *= s2;
+            duration *= s2;
+            audio *= s2;
+            format *= s2;
+        }
     }
     let used = year + artist + album + title + duration + audio + format;
     let slack = (available - used).max(0.0);
