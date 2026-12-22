@@ -3241,11 +3241,16 @@ impl FreecampApp {
         // viewport report) must not clobber them with maximized
         // geometry.
         if should_update_normal_bounds(viewport.maximized) {
-            if let Some(rect) = viewport.outer_rect {
-                self.settings.window.x = rect.min.x;
-                self.settings.window.y = rect.min.y;
-                self.settings.window.width = rect.width();
-                self.settings.window.height = rect.height();
+            // Persist the inner size (what `with_inner_size` restores)
+            // with the outer position (what `with_position` restores);
+            // unknown rects keep the previously stored geometry.
+            if let Some((x, y, w, h)) =
+                normal_window_bounds(viewport.inner_rect, viewport.outer_rect)
+            {
+                self.settings.window.x = x;
+                self.settings.window.y = y;
+                self.settings.window.width = w;
+                self.settings.window.height = h;
             }
         }
         if !self.position_checked {
@@ -7962,6 +7967,56 @@ mod tests {
         assert!(should_update_normal_bounds(Some(false)));
         assert!(!should_update_normal_bounds(Some(true)));
         assert!(!should_update_normal_bounds(None));
+    }
+
+    #[test]
+    fn stored_window_size_is_inner_not_outer() {
+        // Outer rect includes title bar/borders (16 px wider, 38 px
+        // taller here); the stored size must be the inner one, or
+        // `with_inner_size` would grow the window on every launch.
+        let inner = Rect::from_min_size(egui::pos2(108.0, 88.0), egui::vec2(1200.0, 800.0));
+        let outer = Rect::from_min_size(egui::pos2(100.0, 50.0), egui::vec2(1216.0, 838.0));
+        assert_eq!(
+            normal_window_bounds(Some(inner), Some(outer)),
+            Some((100.0, 50.0, 1200.0, 800.0))
+        );
+        // Without an outer rect, fall back to the inner position.
+        assert_eq!(
+            normal_window_bounds(Some(inner), None),
+            Some((108.0, 88.0, 1200.0, 800.0))
+        );
+        // Unknown inner size: keep previous geometry (no overwrite).
+        assert_eq!(normal_window_bounds(None, Some(outer)), None);
+        assert_eq!(normal_window_bounds(None, None), None);
+    }
+
+    #[test]
+    fn window_size_is_stable_over_ten_restarts() {
+        // Simulate launch/close cycles where the OS frame adds a
+        // constant decoration around the stored inner size: the
+        // persisted inner size must not drift or grow.
+        let deco = egui::vec2(16.0, 38.0);
+        let mut stored = (100.0f32, 50.0f32, 1280.0f32, 820.0f32);
+        for _ in 0..10 {
+            let inner = Rect::from_min_size(
+                egui::pos2(stored.0 + 8.0, stored.1 + 38.0),
+                egui::vec2(stored.2, stored.3),
+            );
+            let outer = Rect::from_min_size(
+                egui::pos2(stored.0, stored.1),
+                egui::vec2(stored.2 + deco.x, stored.3 + deco.y),
+            );
+            stored = normal_window_bounds(Some(inner), Some(outer)).expect("known rects");
+            assert!(
+                (stored.2 - 1280.0).abs() <= 1.0,
+                "width drifted: {stored:?}"
+            );
+            assert!(
+                (stored.3 - 820.0).abs() <= 1.0,
+                "height drifted: {stored:?}"
+            );
+        }
+        assert_eq!(stored, (100.0, 50.0, 1280.0, 820.0));
     }
 
     #[test]

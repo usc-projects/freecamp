@@ -70,6 +70,33 @@ pub(crate) fn should_update_normal_bounds(maximized: Option<bool>) -> bool {
     maximized == Some(false)
 }
 
+/// Normal-window geometry to persist, as `(x, y, width, height)`.
+///
+/// The size comes from `inner_rect` because startup passes the stored
+/// size to `with_inner_size` (inner size excludes system decorations);
+/// the position comes from `outer_rect.min` because
+/// `ViewportBuilder::with_position` expects the outer (frame) position.
+/// Mixing the two (storing the outer size, restoring it as an inner
+/// size) grows the window by the decoration thickness on every
+/// launch. Returns `None` when the inner size is unknown or invalid,
+/// so callers keep the previously stored geometry untouched.
+pub(crate) fn normal_window_bounds(
+    inner: Option<Rect>,
+    outer: Option<Rect>,
+) -> Option<(f32, f32, f32, f32)> {
+    let inner = inner?;
+    let w = inner.width();
+    let h = inner.height();
+    if !w.is_finite() || !h.is_finite() || w <= 0.0 || h <= 0.0 {
+        return None;
+    }
+    let pos = outer.map_or(inner.min, |r| r.min);
+    if !pos.x.is_finite() || !pos.y.is_finite() {
+        return None;
+    }
+    Some((pos.x, pos.y, w, h))
+}
+
 /// Outer window margin: at least 25 logical px at standard widths,
 /// tighter on small windows so the panes keep their minimum sizes.
 pub(crate) fn outer_pad(total_w: f32) -> f32 {
