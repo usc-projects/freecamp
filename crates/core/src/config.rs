@@ -415,8 +415,11 @@ pub fn validate_slug(
         return Err("Slug cannot be empty.".to_string());
     }
     if normalized != slug {
-        return Err("Slug may only contain lowercase letters, digits and dashes, with no leading \
-                    or trailing dash (e.g. \"release-country\").".to_string());
+        return Err(
+            "Slug may only contain lowercase letters, digits and dashes, with no leading \
+                    or trailing dash (e.g. \"release-country\")."
+                .to_string(),
+        );
     }
     let lower = slug.to_lowercase();
     if reserved.contains(&lower) {

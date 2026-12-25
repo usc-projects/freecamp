@@ -9,9 +9,7 @@ use freecamp_core::sanitize::sanitize_text;
 
 use crate::layout::fit_aspect;
 use crate::theme::theme_is_dark;
-use crate::widgets::{
-    color_row, framed_empty_state, freecamp_logo_texture, status_color_row,
-};
+use crate::widgets::{color_row, framed_empty_state, freecamp_logo_texture, status_color_row};
 use crate::worker::{self, LogLevel};
 use crate::{default_metadata, MetadataField, ABOUT_CREDITS, COUNTRIES};
 
@@ -639,21 +637,25 @@ impl crate::FreecampApp {
         let existing: Vec<String> = self
             .metadata
             .iter()
-            .filter_map(|f| if f.slug.is_empty() { None } else { Some(f.slug.clone()) })
+            .filter_map(|f| {
+                if f.slug.is_empty() {
+                    None
+                } else {
+                    Some(f.slug.clone())
+                }
+            })
             .collect();
         egui::Modal::new(egui::Id::unique("add_field_dialog")).show(ctx, |ui| {
             ui.set_width(320.0);
             ui.heading("Add field");
             ui.add_space(4.0);
             ui.label("Display name:");
-            let name_resp = ui.add(
-                egui::TextEdit::singleline(&mut self.new_field_name).desired_width(260.0),
-            );
+            let name_resp =
+                ui.add(egui::TextEdit::singleline(&mut self.new_field_name).desired_width(260.0));
             ui.add_space(4.0);
             ui.label("Slug (pattern token %slug%):");
-            let _slug_resp = ui.add(
-                egui::TextEdit::singleline(&mut self.new_field_slug).desired_width(260.0),
-            );
+            let _slug_resp =
+                ui.add(egui::TextEdit::singleline(&mut self.new_field_slug).desired_width(260.0));
             if let Some(e) = &add_error {
                 ui.add_space(2.0);
                 ui.colored_label(egui::Color32::from_rgb(220, 80, 80), e);
@@ -680,7 +682,11 @@ impl crate::FreecampApp {
                 };
                 if name.is_empty() {
                     add_error = Some("Enter a display name.".to_string());
-                } else if self.metadata.iter().any(|f| f.name.eq_ignore_ascii_case(&name)) {
+                } else if self
+                    .metadata
+                    .iter()
+                    .any(|f| f.name.eq_ignore_ascii_case(&name))
+                {
                     add_error = Some(format!("A field named “{name}” already exists."));
                 } else if let Err(e) =
                     freecamp_core::config::validate_slug(&slug, &reserved, &existing)
@@ -1642,11 +1648,7 @@ impl crate::FreecampApp {
         // Separate native top-level window (acceptance corrections
         // §5): fixed size, no maximize, movable anywhere, kept above
         // the owner (see the modality note in `settings_ui`).
-        sync_dialog_with_owner(
-            ctx,
-            about_viewport_id,
-            &mut self.about_parent_minimized,
-        );
+        sync_dialog_with_owner(ctx, about_viewport_id, &mut self.about_parent_minimized);
         let this = self;
         let parent = ctx.input(|i| i.viewport().clone());
         let size = crate::layout::dialog_size(parent.monitor_size, egui::vec2(400.0, 500.0), 24.0);

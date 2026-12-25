@@ -9,8 +9,8 @@
 //! components, and interactions with realistic sample data.
 
 use egui::{
-    Align, Align2, Color32, Context, FontFamily, FontId, Frame, Id, Layout, RichText, Sense, Stroke,
-    StrokeKind, TextStyle, Ui, Vec2, ViewportBuilder,
+    Align, Align2, Color32, Context, FontFamily, FontId, Frame, Id, Layout, RichText, Sense,
+    Stroke, StrokeKind, TextStyle, Ui, Vec2, ViewportBuilder,
 };
 use egui_extras::{Column, TableBuilder};
 
@@ -321,81 +321,207 @@ struct SampleCollectionAlbum {
 
 fn generate_queue_data() -> Vec<SampleAlbum> {
     let albums = [
-        ("2024", "Jenny Hval", "Iris Silver Mist", 9, "FLAC", "44.1/16", Color32::from_rgb(90, 60, 120)),
-        ("2023", "FKA twigs", "Eusexua", 11, "FLAC", "48/24", Color32::from_rgb(180, 40, 60)),
-        ("2024", "André 3000", "New Blue Sun", 8, "MP3", "44.1/16", Color32::from_rgb(40, 120, 160)),
-        ("2023", "Caroline Polachek", "Desire, I Want to Turn Into You", 12, "FLAC", "48/24", Color32::from_rgb(220, 180, 60)),
-        ("2024", "Jessica Pratt", "Here in the Pitch", 10, "FLAC", "44.1/16", Color32::from_rgb(100, 160, 90)),
-        ("2023", "Kali Malone", "All Life Long", 6, "FLAC", "96/24", Color32::from_rgb(60, 60, 60)),
+        (
+            "2024",
+            "Jenny Hval",
+            "Iris Silver Mist",
+            9,
+            "FLAC",
+            "44.1/16",
+            Color32::from_rgb(90, 60, 120),
+        ),
+        (
+            "2023",
+            "FKA twigs",
+            "Eusexua",
+            11,
+            "FLAC",
+            "48/24",
+            Color32::from_rgb(180, 40, 60),
+        ),
+        (
+            "2024",
+            "André 3000",
+            "New Blue Sun",
+            8,
+            "MP3",
+            "44.1/16",
+            Color32::from_rgb(40, 120, 160),
+        ),
+        (
+            "2023",
+            "Caroline Polachek",
+            "Desire, I Want to Turn Into You",
+            12,
+            "FLAC",
+            "48/24",
+            Color32::from_rgb(220, 180, 60),
+        ),
+        (
+            "2024",
+            "Jessica Pratt",
+            "Here in the Pitch",
+            10,
+            "FLAC",
+            "44.1/16",
+            Color32::from_rgb(100, 160, 90),
+        ),
+        (
+            "2023",
+            "Kali Malone",
+            "All Life Long",
+            6,
+            "FLAC",
+            "96/24",
+            Color32::from_rgb(60, 60, 60),
+        ),
     ];
 
     albums
         .into_iter()
         .enumerate()
-        .map(|(i, (year, artist, album, track_count, format, audio, cover_color))| {
-            let tracks = (1..=track_count)
-                .map(|n| SampleTrack {
-                    number: n,
-                    title: format!("Track {n}"),
-                    duration: format!("{}:{:02}", 3 + (n % 5), (n * 7) % 60),
-                    audio: audio.to_string(),
-                    format: format.to_string(),
-                    selected: n <= 2,
-                    download_state: if n <= 2 { DownloadState::Completed } else { DownloadState::Idle },
-                })
-                .collect();
+        .map(
+            |(i, (year, artist, album, track_count, format, audio, cover_color))| {
+                let tracks = (1..=track_count)
+                    .map(|n| SampleTrack {
+                        number: n,
+                        title: format!("Track {n}"),
+                        duration: format!("{}:{:02}", 3 + (n % 5), (n * 7) % 60),
+                        audio: audio.to_string(),
+                        format: format.to_string(),
+                        selected: n <= 2,
+                        download_state: if n <= 2 {
+                            DownloadState::Completed
+                        } else {
+                            DownloadState::Idle
+                        },
+                    })
+                    .collect();
 
-            let (download_state, progress, speed) = match i % 4 {
-                0 => (DownloadState::Downloading, 0.45, 2400000.0),
-                1 => (DownloadState::Completed, 1.0, 0.0),
-                2 => (DownloadState::Failed, 0.0, 0.0),
-                _ => (DownloadState::Queued, 0.0, 0.0),
-            };
+                let (download_state, progress, speed) = match i % 4 {
+                    0 => (DownloadState::Downloading, 0.45, 2400000.0),
+                    1 => (DownloadState::Completed, 1.0, 0.0),
+                    2 => (DownloadState::Failed, 0.0, 0.0),
+                    _ => (DownloadState::Queued, 0.0, 0.0),
+                };
 
-            SampleAlbum {
-                id: i,
-                year: year.into(),
-                artist: artist.into(),
-                album: album.into(),
-                tracks,
-                expanded: i == 0,
-                download_state,
-                progress,
-                speed_bps: speed,
-                format: format.into(),
-                audio: audio.into(),
-                cover_color,
-            }
-        })
+                SampleAlbum {
+                    id: i,
+                    year: year.into(),
+                    artist: artist.into(),
+                    album: album.into(),
+                    tracks,
+                    expanded: i == 0,
+                    download_state,
+                    progress,
+                    speed_bps: speed,
+                    format: format.into(),
+                    audio: audio.into(),
+                    cover_color,
+                }
+            },
+        )
         .collect()
 }
 
 fn generate_collection_data() -> Vec<SampleCollectionAlbum> {
     let albums = [
-        ("Jenny Hval", "Iris Silver Mist", "2024", 9, "FLAC", Color32::from_rgb(90, 60, 120)),
-        ("FKA twigs", "Eusexua", "2023", 11, "FLAC", Color32::from_rgb(180, 40, 60)),
-        ("André 3000", "New Blue Sun", "2024", 8, "MP3", Color32::from_rgb(40, 120, 160)),
-        ("Caroline Polachek", "Desire, I Want to Turn Into You", "2023", 12, "FLAC", Color32::from_rgb(220, 180, 60)),
-        ("Jessica Pratt", "Here in the Pitch", "2024", 10, "FLAC", Color32::from_rgb(100, 160, 90)),
-        ("Kali Malone", "All Life Long", "2023", 6, "FLAC", Color32::from_rgb(60, 60, 60)),
-        ("Megan Thee Stallion", "Megan", "2024", 18, "MP3", Color32::from_rgb(200, 80, 140)),
-        ("Beyoncé", "Cowboy Carter", "2024", 27, "FLAC", Color32::from_rgb(210, 170, 80)),
-        ("Charli XCX", "Brat", "2024", 15, "FLAC", Color32::from_rgb(120, 200, 60)),
-        ("Tyler, the Creator", "Chromakopia", "2024", 14, "FLAC", Color32::from_rgb(80, 140, 200)),
+        (
+            "Jenny Hval",
+            "Iris Silver Mist",
+            "2024",
+            9,
+            "FLAC",
+            Color32::from_rgb(90, 60, 120),
+        ),
+        (
+            "FKA twigs",
+            "Eusexua",
+            "2023",
+            11,
+            "FLAC",
+            Color32::from_rgb(180, 40, 60),
+        ),
+        (
+            "André 3000",
+            "New Blue Sun",
+            "2024",
+            8,
+            "MP3",
+            Color32::from_rgb(40, 120, 160),
+        ),
+        (
+            "Caroline Polachek",
+            "Desire, I Want to Turn Into You",
+            "2023",
+            12,
+            "FLAC",
+            Color32::from_rgb(220, 180, 60),
+        ),
+        (
+            "Jessica Pratt",
+            "Here in the Pitch",
+            "2024",
+            10,
+            "FLAC",
+            Color32::from_rgb(100, 160, 90),
+        ),
+        (
+            "Kali Malone",
+            "All Life Long",
+            "2023",
+            6,
+            "FLAC",
+            Color32::from_rgb(60, 60, 60),
+        ),
+        (
+            "Megan Thee Stallion",
+            "Megan",
+            "2024",
+            18,
+            "MP3",
+            Color32::from_rgb(200, 80, 140),
+        ),
+        (
+            "Beyoncé",
+            "Cowboy Carter",
+            "2024",
+            27,
+            "FLAC",
+            Color32::from_rgb(210, 170, 80),
+        ),
+        (
+            "Charli XCX",
+            "Brat",
+            "2024",
+            15,
+            "FLAC",
+            Color32::from_rgb(120, 200, 60),
+        ),
+        (
+            "Tyler, the Creator",
+            "Chromakopia",
+            "2024",
+            14,
+            "FLAC",
+            Color32::from_rgb(80, 140, 200),
+        ),
     ];
 
     albums
         .into_iter()
         .enumerate()
-        .map(|(i, (artist, album, year, track_count, format, cover_color))| SampleCollectionAlbum {
-            id: i,
-            artist: artist.into(),
-            album: album.into(),
-            year: year.into(),
-            track_count,
-            format: format.into(),
-            cover_color,
-        })
+        .map(
+            |(i, (artist, album, year, track_count, format, cover_color))| SampleCollectionAlbum {
+                id: i,
+                artist: artist.into(),
+                album: album.into(),
+                year: year.into(),
+                track_count,
+                format: format.into(),
+                cover_color,
+            },
+        )
         .collect()
 }
 
@@ -403,7 +529,14 @@ fn generate_collection_data() -> Vec<SampleCollectionAlbum> {
 // UI HELPERS
 // ═══════════════════════════════════════════════════════════════════════
 
-fn paint_speed_ring(ui: &mut Ui, tokens: &DesignTokens, fonts: &FontSizes, progress: f32, speed_bps: f64, center_text: &str) {
+fn paint_speed_ring(
+    ui: &mut Ui,
+    tokens: &DesignTokens,
+    fonts: &FontSizes,
+    progress: f32,
+    speed_bps: f64,
+    center_text: &str,
+) {
     let size = tokens.speed_ring_size;
     let (rect, _) = ui.allocate_exact_size(Vec2::splat(size), Sense::hover());
     let center = rect.center();
@@ -472,13 +605,24 @@ fn state_bg_color(tokens: &DesignTokens, state: DownloadState) -> Color32 {
     }
 }
 
-fn draw_button(ui: &mut Ui, tokens: &DesignTokens, fonts: &FontSizes, text: &str, primary: bool, enabled: bool) -> egui::Response {
+fn draw_button(
+    ui: &mut Ui,
+    tokens: &DesignTokens,
+    fonts: &FontSizes,
+    text: &str,
+    primary: bool,
+    enabled: bool,
+) -> egui::Response {
     let height = tokens.button_height;
     let padding_x = tokens.button_padding_x;
     let radius = tokens.radius_sm;
 
     let (bg, text_color, hover_bg) = if primary {
-        (tokens.accent_primary, tokens.text_on_accent, tokens.accent_hover)
+        (
+            tokens.accent_primary,
+            tokens.text_on_accent,
+            tokens.accent_hover,
+        )
     } else {
         (tokens.bg_surface, tokens.text_primary, tokens.bg_secondary)
     };
@@ -513,7 +657,14 @@ fn draw_button(ui: &mut Ui, tokens: &DesignTokens, fonts: &FontSizes, text: &str
         ui.painter().rect_stroke(
             rect.shrink(0.5),
             radius,
-            Stroke::new(tokens.border_width, if is_hovered && !disabled { tokens.border_default } else { tokens.border_subtle }),
+            Stroke::new(
+                tokens.border_width,
+                if is_hovered && !disabled {
+                    tokens.border_default
+                } else {
+                    tokens.border_subtle
+                },
+            ),
             StrokeKind::Middle,
         );
     }
@@ -529,7 +680,14 @@ fn draw_button(ui: &mut Ui, tokens: &DesignTokens, fonts: &FontSizes, text: &str
     response
 }
 
-fn draw_input(ui: &mut Ui, tokens: &DesignTokens, fonts: &FontSizes, value: &mut String, hint: &str, width: f32) -> egui::Response {
+fn draw_input(
+    ui: &mut Ui,
+    tokens: &DesignTokens,
+    fonts: &FontSizes,
+    value: &mut String,
+    hint: &str,
+    width: f32,
+) -> egui::Response {
     let height = tokens.input_height;
     let radius = tokens.radius_sm;
     let padding = tokens.input_padding_x;
@@ -564,19 +722,25 @@ fn draw_input(ui: &mut Ui, tokens: &DesignTokens, fonts: &FontSizes, value: &mut
             StrokeKind::Middle,
         );
     }
-    ui.painter().rect_filled(response.rect, radius, tokens.bg_surface);
+    ui.painter()
+        .rect_filled(response.rect, radius, tokens.bg_surface);
 
     response
 }
 
-fn draw_tab_bar(ui: &mut Ui, tokens: &DesignTokens, fonts: &FontSizes, tabs: &[(&str, bool)], mut on_click: impl FnMut(usize)) {
+fn draw_tab_bar(
+    ui: &mut Ui,
+    tokens: &DesignTokens,
+    fonts: &FontSizes,
+    tabs: &[(&str, bool)],
+    mut on_click: impl FnMut(usize),
+) {
     ui.horizontal(|ui| {
         ui.spacing_mut().item_spacing.x = 0.0;
         for (i, (label, active)) in tabs.iter().enumerate() {
-            let rect = ui.allocate_exact_size(
-                Vec2::new(120.0, tokens.tab_height),
-                Sense::click(),
-            ).0;
+            let rect = ui
+                .allocate_exact_size(Vec2::new(120.0, tokens.tab_height), Sense::click())
+                .0;
 
             let is_hovered = ui.rect_contains_pointer(rect);
 
@@ -596,25 +760,41 @@ fn draw_tab_bar(ui: &mut Ui, tokens: &DesignTokens, fonts: &FontSizes, tabs: &[(
                 Align2::CENTER_CENTER,
                 *label,
                 FontId::proportional(fonts.body_lg),
-                if *active { tokens.accent_primary } else { tokens.text_secondary },
+                if *active {
+                    tokens.accent_primary
+                } else {
+                    tokens.text_secondary
+                },
             );
 
-            if ui.interact(rect, Id::unique(format!("tab_{i}")), Sense::click()).clicked() {
+            if ui
+                .interact(rect, Id::unique(format!("tab_{i}")), Sense::click())
+                .clicked()
+            {
                 on_click(i);
             }
         }
     });
 }
 
-fn draw_sidebar_nav(ui: &mut Ui, tokens: &DesignTokens, fonts: &FontSizes, items: &[(&str, bool)], mut on_click: impl FnMut(usize)) {
+fn draw_sidebar_nav(
+    ui: &mut Ui,
+    tokens: &DesignTokens,
+    fonts: &FontSizes,
+    items: &[(&str, bool)],
+    mut on_click: impl FnMut(usize),
+) {
     for (i, (label, active)) in items.iter().enumerate() {
         let height = 40.0;
-        let rect = ui.allocate_exact_size(Vec2::new(ui.available_width(), height), Sense::click()).0;
+        let rect = ui
+            .allocate_exact_size(Vec2::new(ui.available_width(), height), Sense::click())
+            .0;
 
         let is_hovered = ui.rect_contains_pointer(rect);
 
         if *active {
-            ui.painter().rect_filled(rect, 0.0, tokens.accent_primary.linear_multiply(0.12));
+            ui.painter()
+                .rect_filled(rect, 0.0, tokens.accent_primary.linear_multiply(0.12));
             ui.painter().vline(
                 rect.left(),
                 rect.top()..=rect.bottom(),
@@ -629,10 +809,17 @@ fn draw_sidebar_nav(ui: &mut Ui, tokens: &DesignTokens, fonts: &FontSizes, items
             Align2::LEFT_CENTER,
             *label,
             FontId::proportional(fonts.body_lg),
-            if *active { tokens.accent_primary } else { tokens.text_primary },
+            if *active {
+                tokens.accent_primary
+            } else {
+                tokens.text_primary
+            },
         );
 
-        if ui.interact(rect, Id::unique(format!("nav_{i}")), Sense::click()).clicked() {
+        if ui
+            .interact(rect, Id::unique(format!("nav_{i}")), Sense::click())
+            .clicked()
+        {
             on_click(i);
         }
     }
@@ -715,11 +902,26 @@ impl PrototypeApp {
         let mut style = (*ctx.style_of(egui::Theme::Light)).clone();
 
         style.text_styles = [
-            (TextStyle::Heading, FontId::new(fonts.heading_xl, FontFamily::Proportional)),
-            (TextStyle::Body, FontId::new(fonts.body_lg, FontFamily::Proportional)),
-            (TextStyle::Monospace, FontId::new(fonts.mono_md, FontFamily::Monospace)),
-            (TextStyle::Button, FontId::new(fonts.body_lg, FontFamily::Proportional)),
-            (TextStyle::Small, FontId::new(fonts.body_sm, FontFamily::Proportional)),
+            (
+                TextStyle::Heading,
+                FontId::new(fonts.heading_xl, FontFamily::Proportional),
+            ),
+            (
+                TextStyle::Body,
+                FontId::new(fonts.body_lg, FontFamily::Proportional),
+            ),
+            (
+                TextStyle::Monospace,
+                FontId::new(fonts.mono_md, FontFamily::Monospace),
+            ),
+            (
+                TextStyle::Button,
+                FontId::new(fonts.body_lg, FontFamily::Proportional),
+            ),
+            (
+                TextStyle::Small,
+                FontId::new(fonts.body_sm, FontFamily::Proportional),
+            ),
         ]
         .into();
 
@@ -739,32 +941,38 @@ impl PrototypeApp {
                     // Fetch Links button (primary)
                     if draw_button(ui, tokens, fonts, "Fetch Links", true, true).clicked() {
                         // Prototype: add a new item
-                        self.queue_data.insert(0, SampleAlbum {
-                            id: self.queue_data.len(),
-                            year: "2024".into(),
-                            artist: "New Artist".into(),
-                            album: "New Album".into(),
-                            tracks: vec![SampleTrack {
-                                number: 1,
-                                title: "Track 1".into(),
-                                duration: "3:30".into(),
-                                audio: "44.1/16".into(),
+                        self.queue_data.insert(
+                            0,
+                            SampleAlbum {
+                                id: self.queue_data.len(),
+                                year: "2024".into(),
+                                artist: "New Artist".into(),
+                                album: "New Album".into(),
+                                tracks: vec![SampleTrack {
+                                    number: 1,
+                                    title: "Track 1".into(),
+                                    duration: "3:30".into(),
+                                    audio: "44.1/16".into(),
+                                    format: "FLAC".into(),
+                                    selected: false,
+                                    download_state: DownloadState::Idle,
+                                }],
+                                expanded: true,
+                                download_state: DownloadState::Queued,
+                                progress: 0.0,
+                                speed_bps: 0.0,
                                 format: "FLAC".into(),
-                                selected: false,
-                                download_state: DownloadState::Idle,
-                            }],
-                            expanded: true,
-                            download_state: DownloadState::Queued,
-                            progress: 0.0,
-                            speed_bps: 0.0,
-                            format: "FLAC".into(),
-                            audio: "44.1/16".into(),
-                            cover_color: Color32::from_rgb(120, 120, 180),
-                        });
+                                audio: "44.1/16".into(),
+                                cover_color: Color32::from_rgb(120, 120, 180),
+                            },
+                        );
                     }
 
                     // Queue / Collection tabs
-                    let view_tabs = [("Queue", self.current_screen == Screen::MainQueue), ("Collection", self.current_screen == Screen::Collection)];
+                    let view_tabs = [
+                        ("Queue", self.current_screen == Screen::MainQueue),
+                        ("Collection", self.current_screen == Screen::Collection),
+                    ];
                     draw_tab_bar(ui, tokens, fonts, &view_tabs, |i| {
                         self.current_screen = match i {
                             0 => Screen::MainQueue,
@@ -777,9 +985,23 @@ impl PrototypeApp {
 
                     // Search
                     let search_width = 280.0;
-                    draw_input(ui, tokens, fonts, &mut self.queue_search, "Search queue...", search_width);
+                    draw_input(
+                        ui,
+                        tokens,
+                        fonts,
+                        &mut self.queue_search,
+                        "Search queue...",
+                        search_width,
+                    );
                     if self.current_screen == Screen::Collection {
-                        draw_input(ui, tokens, fonts, &mut self.collection_search, "Search collection...", search_width);
+                        draw_input(
+                            ui,
+                            tokens,
+                            fonts,
+                            &mut self.collection_search,
+                            "Search collection...",
+                            search_width,
+                        );
                     }
 
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
@@ -792,7 +1014,11 @@ impl PrototypeApp {
                             self.current_screen = Screen::About;
                         }
                         // Theme toggle
-                        let theme_label = match self.theme { Theme::Light => "☀", Theme::Dark => "🌙", Theme::System => "⚙" };
+                        let theme_label = match self.theme {
+                            Theme::Light => "☀",
+                            Theme::Dark => "🌙",
+                            Theme::System => "⚙",
+                        };
                         if draw_button(ui, tokens, fonts, theme_label, false, true).clicked() {
                             self.theme = match self.theme {
                                 Theme::Light => Theme::Dark,
@@ -874,15 +1100,18 @@ impl PrototypeApp {
     }
 
     fn render_queue_table(&mut self, ui: &mut Ui, tokens: &DesignTokens, fonts: &FontSizes) {
-        let filtered: Vec<_> = self.queue_data
+        let filtered: Vec<_> = self
+            .queue_data
             .iter()
             .filter(|a| {
-                if self.queue_search.is_empty() { return true; }
+                if self.queue_search.is_empty() {
+                    return true;
+                }
                 let q = self.queue_search.to_lowercase();
-                a.artist.to_lowercase().contains(&q) ||
-                a.album.to_lowercase().contains(&q) ||
-                a.year.contains(&q) ||
-                a.tracks.iter().any(|t| t.title.to_lowercase().contains(&q))
+                a.artist.to_lowercase().contains(&q)
+                    || a.album.to_lowercase().contains(&q)
+                    || a.year.contains(&q)
+                    || a.tracks.iter().any(|t| t.title.to_lowercase().contains(&q))
             })
             .collect();
 
@@ -903,7 +1132,9 @@ impl PrototypeApp {
             .column(Column::initial(76.0).at_least(60.0)) // Audio
             .column(Column::initial(84.0).at_least(70.0)) // Format
             .header(tokens.header_height, |mut header| {
-                let titles = ["", "Year", "Artist", "Album", "Title", "Time", "Audio", "Format"];
+                let titles = [
+                    "", "Year", "Artist", "Album", "Title", "Time", "Audio", "Format",
+                ];
                 for (i, title) in titles.iter().enumerate() {
                     header.col(|ui| {
                         let mut label = RichText::new(*title).size(fonts.heading_sm).strong();
@@ -930,19 +1161,35 @@ impl PrototypeApp {
                         tokens.bg_surface
                     };
                     let state_bg = state_bg_color(tokens, album.download_state);
-                    let final_bg = if album.download_state != DownloadState::Idle { state_bg } else { row_bg };
+                    let final_bg = if album.download_state != DownloadState::Idle {
+                        state_bg
+                    } else {
+                        row_bg
+                    };
 
                     body.row(row_height, |mut row| {
                         row.set_selected(is_selected);
                         row.col(|ui| {
                             ui.painter().rect_filled(ui.max_rect(), 0.0, final_bg);
-                            let checkbox_rect = ui.allocate_exact_size(Vec2::splat(tokens.checkbox_size), Sense::click()).0;
+                            let checkbox_rect = ui
+                                .allocate_exact_size(
+                                    Vec2::splat(tokens.checkbox_size),
+                                    Sense::click(),
+                                )
+                                .0;
                             let checked = album.tracks.iter().all(|t| t.selected);
                             let partial = album.tracks.iter().any(|t| t.selected) && !checked;
                             ui.painter().rect_stroke(
                                 checkbox_rect.shrink(2.0),
                                 2.0,
-                                Stroke::new(1.5, if is_selected { tokens.accent_primary } else { tokens.border_default }),
+                                Stroke::new(
+                                    1.5,
+                                    if is_selected {
+                                        tokens.accent_primary
+                                    } else {
+                                        tokens.border_default
+                                    },
+                                ),
                                 StrokeKind::Middle,
                             );
                             if checked || partial {
@@ -951,16 +1198,43 @@ impl PrototypeApp {
                                     Align2::CENTER_CENTER,
                                     if checked { "✓" } else { "−" },
                                     FontId::proportional(fonts.body_lg),
-                                    if checked { tokens.accent_primary } else { tokens.text_secondary },
+                                    if checked {
+                                        tokens.accent_primary
+                                    } else {
+                                        tokens.text_secondary
+                                    },
                                 );
                             }
                         });
-                        for (i, text) in [&album.year, &album.artist, &album.album, "", &album.tracks.first().map(|t| t.duration.as_str()).unwrap_or(""), &album.audio, &album.format].iter().enumerate() {
+                        for (i, text) in [
+                            &album.year,
+                            &album.artist,
+                            &album.album,
+                            "",
+                            &album
+                                .tracks
+                                .first()
+                                .map(|t| t.duration.as_str())
+                                .unwrap_or(""),
+                            &album.audio,
+                            &album.format,
+                        ]
+                        .iter()
+                        .enumerate()
+                        {
                             row.col(|ui| {
                                 ui.painter().rect_filled(ui.max_rect(), 0.0, final_bg);
-                                let color = if i == 0 { tokens.text_muted } else { tokens.text_primary };
+                                let color = if i == 0 {
+                                    tokens.text_muted
+                                } else {
+                                    tokens.text_primary
+                                };
                                 ui.add_space(tokens.panel_pad / 2.0);
-                                ui.label(RichText::new(if text.is_empty() { "—" } else { text }).size(if i == 0 { fonts.caption } else { fonts.body_md }).color(color));
+                                ui.label(
+                                    RichText::new(if text.is_empty() { "—" } else { text })
+                                        .size(if i == 0 { fonts.caption } else { fonts.body_md })
+                                        .color(color),
+                                );
                             });
                         }
                     });
@@ -978,13 +1252,22 @@ impl PrototypeApp {
                                 tokens.bg_surface
                             };
                             let track_state_bg = state_bg_color(tokens, track.download_state);
-                            let final_track_bg = if track.download_state != DownloadState::Idle { track_state_bg } else { track_bg };
+                            let final_track_bg = if track.download_state != DownloadState::Idle {
+                                track_state_bg
+                            } else {
+                                track_bg
+                            };
 
                             body.row(track_height, |mut row| {
                                 row.set_selected(track_selected);
                                 row.col(|ui| {
                                     ui.painter().rect_filled(ui.max_rect(), 0.0, final_track_bg);
-                                    let checkbox_rect = ui.allocate_exact_size(Vec2::splat(tokens.checkbox_size), Sense::click()).0;
+                                    let checkbox_rect = ui
+                                        .allocate_exact_size(
+                                            Vec2::splat(tokens.checkbox_size),
+                                            Sense::click(),
+                                        )
+                                        .0;
                                     ui.painter().rect_stroke(
                                         checkbox_rect.shrink(2.0),
                                         2.0,
@@ -1001,17 +1284,63 @@ impl PrototypeApp {
                                         );
                                     }
                                 });
-                                row.col(|ui| { ui.painter().rect_filled(ui.max_rect(), 0.0, final_track_bg); ui.label(RichText::new("").size(fonts.caption).color(tokens.text_muted)); });
-                                row.col(|ui| { ui.painter().rect_filled(ui.max_rect(), 0.0, final_track_bg); ui.label(RichText::new("").size(fonts.caption).color(tokens.text_muted)); });
-                                row.col(|ui| { ui.painter().rect_filled(ui.max_rect(), 0.0, final_track_bg); ui.label(RichText::new("").size(fonts.caption).color(tokens.text_muted)); });
+                                row.col(|ui| {
+                                    ui.painter().rect_filled(ui.max_rect(), 0.0, final_track_bg);
+                                    ui.label(
+                                        RichText::new("")
+                                            .size(fonts.caption)
+                                            .color(tokens.text_muted),
+                                    );
+                                });
+                                row.col(|ui| {
+                                    ui.painter().rect_filled(ui.max_rect(), 0.0, final_track_bg);
+                                    ui.label(
+                                        RichText::new("")
+                                            .size(fonts.caption)
+                                            .color(tokens.text_muted),
+                                    );
+                                });
+                                row.col(|ui| {
+                                    ui.painter().rect_filled(ui.max_rect(), 0.0, final_track_bg);
+                                    ui.label(
+                                        RichText::new("")
+                                            .size(fonts.caption)
+                                            .color(tokens.text_muted),
+                                    );
+                                });
                                 row.col(|ui| {
                                     ui.painter().rect_filled(ui.max_rect(), 0.0, final_track_bg);
                                     ui.add_space(tokens.panel_pad / 2.0);
-                                    ui.label(RichText::new(&track.title).size(fonts.body_md).color(tokens.text_primary));
+                                    ui.label(
+                                        RichText::new(&track.title)
+                                            .size(fonts.body_md)
+                                            .color(tokens.text_primary),
+                                    );
                                 });
-                                row.col(|ui| { ui.painter().rect_filled(ui.max_rect(), 0.0, final_track_bg); ui.label(RichText::new(&track.duration).size(fonts.body_md).color(tokens.text_secondary)); });
-                                row.col(|ui| { ui.painter().rect_filled(ui.max_rect(), 0.0, final_track_bg); ui.label(RichText::new(&track.audio).size(fonts.caption).color(tokens.text_secondary)); });
-                                row.col(|ui| { ui.painter().rect_filled(ui.max_rect(), 0.0, final_track_bg); ui.label(RichText::new(&track.format).size(fonts.caption).color(tokens.text_secondary)); });
+                                row.col(|ui| {
+                                    ui.painter().rect_filled(ui.max_rect(), 0.0, final_track_bg);
+                                    ui.label(
+                                        RichText::new(&track.duration)
+                                            .size(fonts.body_md)
+                                            .color(tokens.text_secondary),
+                                    );
+                                });
+                                row.col(|ui| {
+                                    ui.painter().rect_filled(ui.max_rect(), 0.0, final_track_bg);
+                                    ui.label(
+                                        RichText::new(&track.audio)
+                                            .size(fonts.caption)
+                                            .color(tokens.text_secondary),
+                                    );
+                                });
+                                row.col(|ui| {
+                                    ui.painter().rect_filled(ui.max_rect(), 0.0, final_track_bg);
+                                    ui.label(
+                                        RichText::new(&track.format)
+                                            .size(fonts.caption)
+                                            .color(tokens.text_secondary),
+                                    );
+                                });
                             });
                             row_idx += 1;
                         }
@@ -1025,29 +1354,45 @@ impl PrototypeApp {
                                 ui.add_space(40.0);
                                 ui.label(RichText::new("📥").size(48.0).color(tokens.text_muted));
                                 ui.add_space(12.0);
-                                ui.label(RichText::new("No downloads yet").size(fonts.heading_lg).color(tokens.text_primary).strong());
+                                ui.label(
+                                    RichText::new("No downloads yet")
+                                        .size(fonts.heading_lg)
+                                        .color(tokens.text_primary)
+                                        .strong(),
+                                );
                                 ui.add_space(8.0);
-                                ui.label(RichText::new("Add Bandcamp album or track URLs to start downloading").size(fonts.body_lg).color(tokens.text_secondary));
+                                ui.label(
+                                    RichText::new(
+                                        "Add Bandcamp album or track URLs to start downloading",
+                                    )
+                                    .size(fonts.body_lg)
+                                    .color(tokens.text_secondary),
+                                );
                                 ui.add_space(16.0);
                                 draw_button(ui, tokens, fonts, "Fetch Links", true, true);
                             });
                         });
-                        for _ in 1..8 { row.col(|ui| {}); }
+                        for _ in 1..8 {
+                            row.col(|ui| {});
+                        }
                     });
                 }
             });
     }
 
     fn render_collection_table(&mut self, ui: &mut Ui, tokens: &DesignTokens, fonts: &FontSizes) {
-        let filtered: Vec<_> = self.collection_data
+        let filtered: Vec<_> = self
+            .collection_data
             .iter()
             .filter(|a| {
-                if self.collection_search.is_empty() { return true; }
+                if self.collection_search.is_empty() {
+                    return true;
+                }
                 let q = self.collection_search.to_lowercase();
-                a.artist.to_lowercase().contains(&q) ||
-                a.album.to_lowercase().contains(&q) ||
-                a.year.contains(&q) ||
-                a.format.to_lowercase().contains(&q)
+                a.artist.to_lowercase().contains(&q)
+                    || a.album.to_lowercase().contains(&q)
+                    || a.year.contains(&q)
+                    || a.format.to_lowercase().contains(&q)
             })
             .collect();
 
@@ -1123,8 +1468,10 @@ impl PrototypeApp {
                     if let Some(album) = self.queue_data.get(idx) {
                         // Cover artwork placeholder
                         let cover_size = 200.0;
-                        let (rect, _) = ui.allocate_exact_size(Vec2::splat(cover_size), Sense::hover());
-                        ui.painter().rect_filled(rect, tokens.radius_md, album.cover_color);
+                        let (rect, _) =
+                            ui.allocate_exact_size(Vec2::splat(cover_size), Sense::hover());
+                        ui.painter()
+                            .rect_filled(rect, tokens.radius_md, album.cover_color);
                         ui.painter().text(
                             rect.center(),
                             Align2::CENTER_CENTER,
@@ -1150,8 +1497,17 @@ impl PrototypeApp {
                                     ("Status", &format!("{:?}", album.download_state)),
                                 ];
                                 for (label, value) in fields {
-                                    ui.label(RichText::new(label).size(fonts.caption).color(tokens.text_muted).strong());
-                                    ui.label(RichText::new(value).size(fonts.body_lg).color(tokens.text_primary));
+                                    ui.label(
+                                        RichText::new(label)
+                                            .size(fonts.caption)
+                                            .color(tokens.text_muted)
+                                            .strong(),
+                                    );
+                                    ui.label(
+                                        RichText::new(value)
+                                            .size(fonts.body_lg)
+                                            .color(tokens.text_primary),
+                                    );
                                     ui.end_row();
                                 }
                             });
@@ -1160,25 +1516,48 @@ impl PrototypeApp {
 
                         // Progress bar if downloading
                         if album.download_state == DownloadState::Downloading {
-                            ui.label(RichText::new("Download Progress").size(fonts.heading_sm).color(tokens.text_primary).strong());
+                            ui.label(
+                                RichText::new("Download Progress")
+                                    .size(fonts.heading_sm)
+                                    .color(tokens.text_primary)
+                                    .strong(),
+                            );
                             ui.add_space(8.0);
-                            let (rect, _) = ui.allocate_exact_size(Vec2::new(ui.available_width(), 8.0), Sense::hover());
+                            let (rect, _) = ui.allocate_exact_size(
+                                Vec2::new(ui.available_width(), 8.0),
+                                Sense::hover(),
+                            );
                             ui.painter().rect_filled(rect, 4.0, tokens.bg_tertiary);
                             ui.painter().rect_filled(
-                                egui::Rect::from_min_max(rect.min, egui::pos2(rect.min.x + rect.width() * album.progress, rect.max.y)),
+                                egui::Rect::from_min_max(
+                                    rect.min,
+                                    egui::pos2(
+                                        rect.min.x + rect.width() * album.progress,
+                                        rect.max.y,
+                                    ),
+                                ),
                                 4.0,
                                 tokens.accent_primary,
                             );
                             ui.add_space(4.0);
-                            ui.label(RichText::new(format!("{:.0}% • {}", album.progress * 100.0, format_speed(album.speed_bps)))
-                                .size(fonts.caption).color(tokens.text_secondary));
+                            ui.label(
+                                RichText::new(format!(
+                                    "{:.0}% • {}",
+                                    album.progress * 100.0,
+                                    format_speed(album.speed_bps)
+                                ))
+                                .size(fonts.caption)
+                                .color(tokens.text_secondary),
+                            );
                         }
                     }
                 } else if let Some(idx) = self.selected_collection_idx {
                     if let Some(album) = self.collection_data.get(idx) {
                         let cover_size = 200.0;
-                        let (rect, _) = ui.allocate_exact_size(Vec2::splat(cover_size), Sense::hover());
-                        ui.painter().rect_filled(rect, tokens.radius_md, album.cover_color);
+                        let (rect, _) =
+                            ui.allocate_exact_size(Vec2::splat(cover_size), Sense::hover());
+                        ui.painter()
+                            .rect_filled(rect, tokens.radius_md, album.cover_color);
                         ui.painter().text(
                             rect.center(),
                             Align2::CENTER_CENTER,
@@ -1201,8 +1580,17 @@ impl PrototypeApp {
                                     ("Tracks", &album.track_count.to_string()),
                                 ];
                                 for (label, value) in fields {
-                                    ui.label(RichText::new(label).size(fonts.caption).color(tokens.text_muted).strong());
-                                    ui.label(RichText::new(value).size(fonts.body_lg).color(tokens.text_primary));
+                                    ui.label(
+                                        RichText::new(label)
+                                            .size(fonts.caption)
+                                            .color(tokens.text_muted)
+                                            .strong(),
+                                    );
+                                    ui.label(
+                                        RichText::new(value)
+                                            .size(fonts.body_lg)
+                                            .color(tokens.text_primary),
+                                    );
                                     ui.end_row();
                                 }
                             });
@@ -1212,20 +1600,45 @@ impl PrototypeApp {
                         ui.add_space(80.0);
                         ui.label(RichText::new("👆").size(48.0).color(tokens.text_muted));
                         ui.add_space(12.0);
-                        ui.label(RichText::new("Select an item").size(fonts.heading_lg).color(tokens.text_primary).strong());
+                        ui.label(
+                            RichText::new("Select an item")
+                                .size(fonts.heading_lg)
+                                .color(tokens.text_primary)
+                                .strong(),
+                        );
                         ui.add_space(8.0);
-                        ui.label(RichText::new("Choose an album or track from the list to see details").size(fonts.body_lg).color(tokens.text_secondary));
+                        ui.label(
+                            RichText::new("Choose an album or track from the list to see details")
+                                .size(fonts.body_lg)
+                                .color(tokens.text_secondary),
+                        );
                     });
                 }
             });
     }
 
     fn render_bottom_panel(&mut self, ui: &mut Ui, tokens: &DesignTokens, fonts: &FontSizes) {
-        let total_active = self.queue_data.iter().filter(|a| a.download_state == DownloadState::Downloading).count();
-        let total_completed = self.queue_data.iter().filter(|a| a.download_state == DownloadState::Completed).count();
-        let total_failed = self.queue_data.iter().filter(|a| a.download_state == DownloadState::Failed).count();
-        let current_speed = self.queue_data.iter().find(|a| a.download_state == DownloadState::Downloading)
-            .map(|a| a.speed_bps).unwrap_or(0.0);
+        let total_active = self
+            .queue_data
+            .iter()
+            .filter(|a| a.download_state == DownloadState::Downloading)
+            .count();
+        let total_completed = self
+            .queue_data
+            .iter()
+            .filter(|a| a.download_state == DownloadState::Completed)
+            .count();
+        let total_failed = self
+            .queue_data
+            .iter()
+            .filter(|a| a.download_state == DownloadState::Failed)
+            .count();
+        let current_speed = self
+            .queue_data
+            .iter()
+            .find(|a| a.download_state == DownloadState::Downloading)
+            .map(|a| a.speed_bps)
+            .unwrap_or(0.0);
 
         Frame::new()
             .fill(tokens.bg_surface)
@@ -1240,16 +1653,40 @@ impl PrototypeApp {
                     ui.vertical(|ui| {
                         ui.set_width(left_w);
                         ui.horizontal(|ui| {
-                            ui.label(RichText::new("Path").size(fonts.caption).color(tokens.text_muted).strong());
-                            draw_input(ui, tokens, fonts, &mut self.download_path, "Download path", (left_w - 80.0).max(200.0));
+                            ui.label(
+                                RichText::new("Path")
+                                    .size(fonts.caption)
+                                    .color(tokens.text_muted)
+                                    .strong(),
+                            );
+                            draw_input(
+                                ui,
+                                tokens,
+                                fonts,
+                                &mut self.download_path,
+                                "Download path",
+                                (left_w - 80.0).max(200.0),
+                            );
                             if draw_button(ui, tokens, fonts, "Browse", false, true).clicked() {
                                 // Prototype: no-op
                             }
                         });
                         ui.add_space(8.0);
                         ui.horizontal(|ui| {
-                            ui.label(RichText::new("Pattern").size(fonts.caption).color(tokens.text_muted).strong());
-                            draw_input(ui, tokens, fonts, &mut self.pattern, "Naming pattern", (left_w - 80.0).max(200.0));
+                            ui.label(
+                                RichText::new("Pattern")
+                                    .size(fonts.caption)
+                                    .color(tokens.text_muted)
+                                    .strong(),
+                            );
+                            draw_input(
+                                ui,
+                                tokens,
+                                fonts,
+                                &mut self.pattern,
+                                "Naming pattern",
+                                (left_w - 80.0).max(200.0),
+                            );
                         });
                     });
 
@@ -1259,14 +1696,24 @@ impl PrototypeApp {
                     ui.vertical(|ui| {
                         ui.set_width(tokens.speed_ring_size + 40.0);
                         ui.vertical_centered(|ui| {
-                            paint_speed_ring(ui, tokens, fonts, 
+                            paint_speed_ring(
+                                ui,
+                                tokens,
+                                fonts,
                                 if current_speed > 0.0 { 0.45 } else { 0.0 },
                                 current_speed,
-                                &format_speed(current_speed)
+                                &format_speed(current_speed),
                             );
                             ui.add_space(8.0);
-                            ui.label(RichText::new(if current_speed > 0.0 { "Downloading" } else { "Idle" })
-                                .size(fonts.caption).color(tokens.text_secondary));
+                            ui.label(
+                                RichText::new(if current_speed > 0.0 {
+                                    "Downloading"
+                                } else {
+                                    "Idle"
+                                })
+                                .size(fonts.caption)
+                                .color(tokens.text_secondary),
+                            );
                         });
                     });
 
@@ -1278,12 +1725,26 @@ impl PrototypeApp {
                             ui.spacing_mut().item_spacing.x = 24.0;
                             let stat = |ui: &mut Ui, label: &str, value: &str, color: Color32| {
                                 ui.vertical(|ui| {
-                                    ui.label(RichText::new(value).size(fonts.heading_md).color(color).strong());
-                                    ui.label(RichText::new(label).size(fonts.caption).color(tokens.text_muted));
+                                    ui.label(
+                                        RichText::new(value)
+                                            .size(fonts.heading_md)
+                                            .color(color)
+                                            .strong(),
+                                    );
+                                    ui.label(
+                                        RichText::new(label)
+                                            .size(fonts.caption)
+                                            .color(tokens.text_muted),
+                                    );
                                 });
                             };
                             stat(ui, "Active", &total_active.to_string(), tokens.warning);
-                            stat(ui, "Completed", &total_completed.to_string(), tokens.success);
+                            stat(
+                                ui,
+                                "Completed",
+                                &total_completed.to_string(),
+                                tokens.success,
+                            );
                             stat(ui, "Failed", &total_failed.to_string(), tokens.error);
                         });
                     });
@@ -1309,15 +1770,37 @@ impl PrototypeApp {
                     ui.set_width(tokens.sidebar_width);
                     ui.vertical(|ui| {
                         ui.add_space(tokens.panel_pad);
-                        ui.label(RichText::new("Settings").size(fonts.heading_lg).color(tokens.text_primary).strong());
+                        ui.label(
+                            RichText::new("Settings")
+                                .size(fonts.heading_lg)
+                                .color(tokens.text_primary)
+                                .strong(),
+                        );
                         ui.add_space(20.0);
-                        draw_sidebar_nav(ui, tokens, fonts, &categories.iter().enumerate().map(|(i, c)| (*c, i == self.settings_category)).collect::<Vec<_>>(), |i| {
-                            self.settings_category = i;
-                        });
+                        draw_sidebar_nav(
+                            ui,
+                            tokens,
+                            fonts,
+                            &categories
+                                .iter()
+                                .enumerate()
+                                .map(|(i, c)| (*c, i == self.settings_category))
+                                .collect::<Vec<_>>(),
+                            |i| {
+                                self.settings_category = i;
+                            },
+                        );
                         ui.add_space(20.0);
                         ui.separator();
                         ui.add_space(12.0);
-                        draw_input(ui, tokens, fonts, &mut self.settings_search, "Search settings...", ui.available_width());
+                        draw_input(
+                            ui,
+                            tokens,
+                            fonts,
+                            &mut self.settings_search,
+                            "Search settings...",
+                            ui.available_width(),
+                        );
                     });
                 });
 
@@ -1328,29 +1811,49 @@ impl PrototypeApp {
                 .fill(tokens.bg_primary)
                 .inner_margin(tokens.panel_pad)
                 .show(ui, |ui| {
-                    egui::ScrollArea::vertical().show(ui, |ui| {
-                        match self.settings_category {
-                            0 => self.render_appearance_settings(ui, tokens, fonts),
-                            1 => self.render_downloads_settings(ui, tokens, fonts),
-                            2 => self.render_artwork_settings(ui, tokens, fonts),
-                            3 => self.render_free_downloads_settings(ui, tokens, fonts),
-                            4 => self.render_configuration_settings(ui, tokens, fonts),
-                            _ => {},
-                        }
+                    egui::ScrollArea::vertical().show(ui, |ui| match self.settings_category {
+                        0 => self.render_appearance_settings(ui, tokens, fonts),
+                        1 => self.render_downloads_settings(ui, tokens, fonts),
+                        2 => self.render_artwork_settings(ui, tokens, fonts),
+                        3 => self.render_free_downloads_settings(ui, tokens, fonts),
+                        4 => self.render_configuration_settings(ui, tokens, fonts),
+                        _ => {}
                     });
                 });
         });
     }
 
-    fn render_appearance_settings(&mut self, ui: &mut Ui, tokens: &DesignTokens, fonts: &FontSizes) {
-        ui.label(RichText::new("Appearance").size(fonts.heading_lg).color(tokens.text_primary).strong());
+    fn render_appearance_settings(
+        &mut self,
+        ui: &mut Ui,
+        tokens: &DesignTokens,
+        fonts: &FontSizes,
+    ) {
+        ui.label(
+            RichText::new("Appearance")
+                .size(fonts.heading_lg)
+                .color(tokens.text_primary)
+                .strong(),
+        );
         ui.add_space(16.0);
 
         // Theme
-        ui.label(RichText::new("Theme").size(fonts.heading_md).color(tokens.text_secondary).strong());
+        ui.label(
+            RichText::new("Theme")
+                .size(fonts.heading_md)
+                .color(tokens.text_secondary)
+                .strong(),
+        );
         ui.add_space(8.0);
         ui.horizontal(|ui| {
-            for (i, (label, theme)) in [("Light", Theme::Light), ("Dark", Theme::Dark), ("System", Theme::System)].iter().enumerate() {
+            for (i, (label, theme)) in [
+                ("Light", Theme::Light),
+                ("Dark", Theme::Dark),
+                ("System", Theme::System),
+            ]
+            .iter()
+            .enumerate()
+            {
                 let active = self.theme_setting == *theme;
                 let resp = ui.selectable_label(active, *label);
                 if resp.clicked() {
@@ -1361,10 +1864,22 @@ impl PrototypeApp {
         ui.add_space(16.0);
 
         // Density
-        ui.label(RichText::new("Interface Density").size(fonts.heading_md).color(tokens.text_secondary).strong());
+        ui.label(
+            RichText::new("Interface Density")
+                .size(fonts.heading_md)
+                .color(tokens.text_secondary)
+                .strong(),
+        );
         ui.add_space(8.0);
         ui.horizontal(|ui| {
-            for (i, (label, density)) in [("Standard", Density::Standard), ("Compact", Density::Compact), ("Ultra Compact", Density::UltraCompact)].iter().enumerate() {
+            for (i, (label, density)) in [
+                ("Standard", Density::Standard),
+                ("Compact", Density::Compact),
+                ("Ultra Compact", Density::UltraCompact),
+            ]
+            .iter()
+            .enumerate()
+            {
                 let active = self.density_setting == *density;
                 let resp = ui.selectable_label(active, *label);
                 if resp.clicked() {
@@ -1373,11 +1888,22 @@ impl PrototypeApp {
             }
         });
         ui.add_space(8.0);
-        ui.label(RichText::new("Controls spacing, row heights, and padding. Text sizes remain readable.").size(fonts.caption).color(tokens.text_muted));
+        ui.label(
+            RichText::new(
+                "Controls spacing, row heights, and padding. Text sizes remain readable.",
+            )
+            .size(fonts.caption)
+            .color(tokens.text_muted),
+        );
         ui.add_space(16.0);
 
         // Language
-        ui.label(RichText::new("Language").size(fonts.heading_md).color(tokens.text_secondary).strong());
+        ui.label(
+            RichText::new("Language")
+                .size(fonts.heading_md)
+                .color(tokens.text_secondary)
+                .strong(),
+        );
         ui.add_space(8.0);
         egui::ComboBox::from_id_salt("language")
             .selected_text("English")
@@ -1390,73 +1916,176 @@ impl PrototypeApp {
     }
 
     fn render_downloads_settings(&mut self, ui: &mut Ui, tokens: &DesignTokens, fonts: &FontSizes) {
-        ui.label(RichText::new("Downloads").size(fonts.heading_lg).color(tokens.text_primary).strong());
+        ui.label(
+            RichText::new("Downloads")
+                .size(fonts.heading_lg)
+                .color(tokens.text_primary)
+                .strong(),
+        );
         ui.add_space(16.0);
 
-        ui.label(RichText::new("Download Location").size(fonts.heading_md).color(tokens.text_secondary).strong());
+        ui.label(
+            RichText::new("Download Location")
+                .size(fonts.heading_md)
+                .color(tokens.text_secondary)
+                .strong(),
+        );
         ui.add_space(8.0);
         ui.horizontal(|ui| {
-            draw_input(ui, tokens, fonts, &mut self.download_path, "Download path", 400.0);
+            draw_input(
+                ui,
+                tokens,
+                fonts,
+                &mut self.download_path,
+                "Download path",
+                400.0,
+            );
             if draw_button(ui, tokens, fonts, "Browse", false, true).clicked() {}
         });
         ui.add_space(8.0);
-        ui.label(RichText::new("Where downloaded files are saved. Use the pattern below for subfolders.").size(fonts.caption).color(tokens.text_muted));
+        ui.label(
+            RichText::new(
+                "Where downloaded files are saved. Use the pattern below for subfolders.",
+            )
+            .size(fonts.caption)
+            .color(tokens.text_muted),
+        );
         ui.add_space(16.0);
 
-        ui.label(RichText::new("Naming Pattern").size(fonts.heading_md).color(tokens.text_secondary).strong());
+        ui.label(
+            RichText::new("Naming Pattern")
+                .size(fonts.heading_md)
+                .color(tokens.text_secondary)
+                .strong(),
+        );
         ui.add_space(8.0);
-        draw_input(ui, tokens, fonts, &mut self.pattern, "%artist%/%album%/%track% - %title%", 500.0);
+        draw_input(
+            ui,
+            tokens,
+            fonts,
+            &mut self.pattern,
+            "%artist%/%album%/%track% - %title%",
+            500.0,
+        );
         ui.add_space(8.0);
-        ui.label(RichText::new("Variables: %artist%, %album%, %year%, %track%, %title%, %format%, %audio%").size(fonts.caption).color(tokens.text_muted));
+        ui.label(
+            RichText::new(
+                "Variables: %artist%, %album%, %year%, %track%, %title%, %format%, %audio%",
+            )
+            .size(fonts.caption)
+            .color(tokens.text_muted),
+        );
         ui.add_space(16.0);
 
-        ui.label(RichText::new("Concurrent Downloads").size(fonts.heading_md).color(tokens.text_secondary).strong());
+        ui.label(
+            RichText::new("Concurrent Downloads")
+                .size(fonts.heading_md)
+                .color(tokens.text_secondary)
+                .strong(),
+        );
         ui.add_space(8.0);
         ui.add(egui::Slider::new(&mut 3, 1..=10).text("Simultaneous downloads"));
         ui.add_space(16.0);
 
-        ui.label(RichText::new("Speed Limit").size(fonts.heading_md).color(tokens.text_secondary).strong());
+        ui.label(
+            RichText::new("Speed Limit")
+                .size(fonts.heading_md)
+                .color(tokens.text_secondary)
+                .strong(),
+        );
         ui.add_space(8.0);
         ui.add(egui::Slider::new(&mut 0, 0..=100).text("0 = unlimited (MiB/s)"));
     }
 
     fn render_artwork_settings(&mut self, ui: &mut Ui, tokens: &DesignTokens, fonts: &FontSizes) {
-        ui.label(RichText::new("Artwork").size(fonts.heading_lg).color(tokens.text_primary).strong());
+        ui.label(
+            RichText::new("Artwork")
+                .size(fonts.heading_lg)
+                .color(tokens.text_primary)
+                .strong(),
+        );
         ui.add_space(16.0);
 
-        ui.label(RichText::new("Embed Artwork").size(fonts.heading_md).color(tokens.text_secondary).strong());
+        ui.label(
+            RichText::new("Embed Artwork")
+                .size(fonts.heading_md)
+                .color(tokens.text_secondary)
+                .strong(),
+        );
         ui.add_space(8.0);
         ui.checkbox(&mut true, "Embed cover art into downloaded files");
         ui.add_space(8.0);
-        ui.label(RichText::new("When enabled, the album cover is embedded as ID3/FLAC metadata.").size(fonts.caption).color(tokens.text_muted));
+        ui.label(
+            RichText::new("When enabled, the album cover is embedded as ID3/FLAC metadata.")
+                .size(fonts.caption)
+                .color(tokens.text_muted),
+        );
         ui.add_space(16.0);
 
-        ui.label(RichText::new("Artwork Size").size(fonts.heading_md).color(tokens.text_secondary).strong());
+        ui.label(
+            RichText::new("Artwork Size")
+                .size(fonts.heading_md)
+                .color(tokens.text_secondary)
+                .strong(),
+        );
         ui.add_space(8.0);
         ui.horizontal(|ui| {
-            for (label, val) in [("Small (300px)", 300), ("Medium (600px)", 600), ("Large (1200px)", 1200), ("Original", 0)] {
+            for (label, val) in [
+                ("Small (300px)", 300),
+                ("Medium (600px)", 600),
+                ("Large (1200px)", 1200),
+                ("Original", 0),
+            ] {
                 ui.radio_value(&mut 600, val, label);
             }
         });
         ui.add_space(16.0);
 
-        ui.label(RichText::new("Save Artwork Files").size(fonts.heading_md).color(tokens.text_secondary).strong());
+        ui.label(
+            RichText::new("Save Artwork Files")
+                .size(fonts.heading_md)
+                .color(tokens.text_secondary)
+                .strong(),
+        );
         ui.add_space(8.0);
         ui.checkbox(&mut true, "Save cover.jpg/folder.jpg alongside audio files");
     }
 
-    fn render_free_downloads_settings(&mut self, ui: &mut Ui, tokens: &DesignTokens, fonts: &FontSizes) {
-        ui.label(RichText::new("Free Downloads").size(fonts.heading_lg).color(tokens.text_primary).strong());
+    fn render_free_downloads_settings(
+        &mut self,
+        ui: &mut Ui,
+        tokens: &DesignTokens,
+        fonts: &FontSizes,
+    ) {
+        ui.label(
+            RichText::new("Free Downloads")
+                .size(fonts.heading_lg)
+                .color(tokens.text_primary)
+                .strong(),
+        );
         ui.add_space(16.0);
 
-        ui.label(RichText::new("Bandcamp Free Downloads").size(fonts.heading_md).color(tokens.text_secondary).strong());
+        ui.label(
+            RichText::new("Bandcamp Free Downloads")
+                .size(fonts.heading_md)
+                .color(tokens.text_secondary)
+                .strong(),
+        );
         ui.add_space(8.0);
-        ui.checkbox(&mut true, "Allow downloading free (name-your-price $0) items");
+        ui.checkbox(
+            &mut true,
+            "Allow downloading free (name-your-price $0) items",
+        );
         ui.add_space(8.0);
         ui.label(RichText::new("When enabled, Freecamp will download items marked as free on Bandcamp without requiring payment.").size(fonts.caption).color(tokens.text_muted));
         ui.add_space(16.0);
 
-        ui.label(RichText::new("Download Quality for Free Items").size(fonts.heading_md).color(tokens.text_secondary).strong());
+        ui.label(
+            RichText::new("Download Quality for Free Items")
+                .size(fonts.heading_md)
+                .color(tokens.text_secondary)
+                .strong(),
+        );
         ui.add_space(8.0);
         ui.horizontal(|ui| {
             for (label, val) in [("Best available", 0), ("MP3 V0", 1), ("FLAC", 2)] {
@@ -1465,18 +2094,41 @@ impl PrototypeApp {
         });
     }
 
-    fn render_configuration_settings(&mut self, ui: &mut Ui, tokens: &DesignTokens, fonts: &FontSizes) {
-        ui.label(RichText::new("Configuration").size(fonts.heading_lg).color(tokens.text_primary).strong());
+    fn render_configuration_settings(
+        &mut self,
+        ui: &mut Ui,
+        tokens: &DesignTokens,
+        fonts: &FontSizes,
+    ) {
+        ui.label(
+            RichText::new("Configuration")
+                .size(fonts.heading_lg)
+                .color(tokens.text_primary)
+                .strong(),
+        );
         ui.add_space(16.0);
 
-        ui.label(RichText::new("Portable Mode").size(fonts.heading_md).color(tokens.text_secondary).strong());
+        ui.label(
+            RichText::new("Portable Mode")
+                .size(fonts.heading_md)
+                .color(tokens.text_secondary)
+                .strong(),
+        );
         ui.add_space(8.0);
-        ui.checkbox(&mut false, "Use portable data directory (data/ next to executable)");
+        ui.checkbox(
+            &mut false,
+            "Use portable data directory (data/ next to executable)",
+        );
         ui.add_space(8.0);
         ui.label(RichText::new("When enabled, all data is stored in a 'data' folder next to the executable. No migration from existing locations.").size(fonts.caption).color(tokens.text_muted));
         ui.add_space(16.0);
 
-        ui.label(RichText::new("Log Level").size(fonts.heading_md).color(tokens.text_secondary).strong());
+        ui.label(
+            RichText::new("Log Level")
+                .size(fonts.heading_md)
+                .color(tokens.text_secondary)
+                .strong(),
+        );
         ui.add_space(8.0);
         egui::ComboBox::from_id_salt("log_level")
             .selected_text("Info")
@@ -1488,7 +2140,12 @@ impl PrototypeApp {
             });
         ui.add_space(16.0);
 
-        ui.label(RichText::new("Advanced").size(fonts.heading_md).color(tokens.text_secondary).strong());
+        ui.label(
+            RichText::new("Advanced")
+                .size(fonts.heading_md)
+                .color(tokens.text_secondary)
+                .strong(),
+        );
         ui.add_space(8.0);
         ui.checkbox(&mut false, "Enable experimental features");
         ui.checkbox(&mut false, "Send anonymous usage statistics");
@@ -1504,7 +2161,8 @@ impl PrototypeApp {
 
             // Logo
             let (rect, _) = ui.allocate_exact_size(Vec2::splat(120.0), Sense::hover());
-            ui.painter().rect_filled(rect, tokens.radius_md, tokens.accent_primary);
+            ui.painter()
+                .rect_filled(rect, tokens.radius_md, tokens.accent_primary);
             ui.painter().text(
                 rect.center(),
                 Align2::CENTER_CENTER,
@@ -1516,11 +2174,24 @@ impl PrototypeApp {
             ui.add_space(24.0);
 
             // Title
-            ui.label(RichText::new("Freecamp").size(fonts.heading_xl).color(tokens.text_primary).strong());
+            ui.label(
+                RichText::new("Freecamp")
+                    .size(fonts.heading_xl)
+                    .color(tokens.text_primary)
+                    .strong(),
+            );
             ui.add_space(4.0);
-            ui.label(RichText::new("v0.3.1").size(fonts.body_lg).color(tokens.text_secondary));
+            ui.label(
+                RichText::new("v0.3.1")
+                    .size(fonts.body_lg)
+                    .color(tokens.text_secondary),
+            );
             ui.add_space(4.0);
-            ui.label(RichText::new("Bandcamp Collection Downloader").size(fonts.body_md).color(tokens.text_muted));
+            ui.label(
+                RichText::new("Bandcamp Collection Downloader")
+                    .size(fonts.body_md)
+                    .color(tokens.text_muted),
+            );
 
             ui.add_space(24.0);
             ui.separator();
@@ -1539,9 +2210,18 @@ impl PrototypeApp {
                     ];
                     for (role, name) in credits {
                         ui.horizontal(|ui| {
-                            ui.label(RichText::new(role).size(fonts.caption).color(tokens.text_muted).strong());
+                            ui.label(
+                                RichText::new(role)
+                                    .size(fonts.caption)
+                                    .color(tokens.text_muted)
+                                    .strong(),
+                            );
                             ui.add_space(12.0);
-                            ui.label(RichText::new(name).size(fonts.body_md).color(tokens.text_primary));
+                            ui.label(
+                                RichText::new(name)
+                                    .size(fonts.body_md)
+                                    .color(tokens.text_primary),
+                            );
                         });
                         ui.add_space(4.0);
                     }
@@ -1552,9 +2232,18 @@ impl PrototypeApp {
             ui.separator();
             ui.add_space(12.0);
 
-            ui.label(RichText::new("MIT License").size(fonts.caption).color(tokens.text_muted).strong());
+            ui.label(
+                RichText::new("MIT License")
+                    .size(fonts.caption)
+                    .color(tokens.text_muted)
+                    .strong(),
+            );
             ui.add_space(4.0);
-            ui.label(RichText::new("github.com/usc-projects/freecamp").size(fonts.caption).color(tokens.text_muted));
+            ui.label(
+                RichText::new("github.com/usc-projects/freecamp")
+                    .size(fonts.caption)
+                    .color(tokens.text_muted),
+            );
 
             ui.add_space(16.0);
             if draw_button(ui, tokens, fonts, "Close", false, true).clicked() {
@@ -1581,7 +2270,10 @@ impl PrototypeApp {
                     // Center panel
                     Frame::new()
                         .fill(tokens.bg_primary)
-                        .inner_margin(egui::Margin::symmetric(tokens.pane_inset as i8, tokens.window_margin as i8))
+                        .inner_margin(egui::Margin::symmetric(
+                            tokens.pane_inset as i8,
+                            tokens.window_margin as i8,
+                        ))
                         .show(ui, |ui| {
                             ui.vertical(|ui| {
                                 if self.current_screen == Screen::MainQueue {
@@ -1639,20 +2331,27 @@ impl eframe::App for PrototypeApp {
         style.visuals.extreme_bg_color = tokens.bg_surface;
         style.visuals.faint_bg_color = tokens.bg_secondary;
         style.visuals.widgets.noninteractive.bg_fill = tokens.bg_surface;
-        style.visuals.widgets.noninteractive.bg_stroke = Stroke::new(tokens.border_width, tokens.border_subtle);
+        style.visuals.widgets.noninteractive.bg_stroke =
+            Stroke::new(tokens.border_width, tokens.border_subtle);
         style.visuals.widgets.inactive.bg_fill = tokens.bg_surface;
-        style.visuals.widgets.inactive.bg_stroke = Stroke::new(tokens.border_width, tokens.border_subtle);
+        style.visuals.widgets.inactive.bg_stroke =
+            Stroke::new(tokens.border_width, tokens.border_subtle);
         style.visuals.widgets.hovered.bg_fill = tokens.bg_secondary;
-        style.visuals.widgets.hovered.bg_stroke = Stroke::new(tokens.border_width, tokens.border_default);
+        style.visuals.widgets.hovered.bg_stroke =
+            Stroke::new(tokens.border_width, tokens.border_default);
         style.visuals.widgets.active.bg_fill = tokens.bg_tertiary;
-        style.visuals.widgets.active.bg_stroke = Stroke::new(tokens.border_width, tokens.border_default);
+        style.visuals.widgets.active.bg_stroke =
+            Stroke::new(tokens.border_width, tokens.border_default);
         style.visuals.selection.bg_fill = tokens.accent_primary.linear_multiply(0.2);
         style.visuals.selection.stroke = Stroke::new(tokens.border_width, tokens.accent_primary);
         style.visuals.hyperlink_color = tokens.accent_primary;
         style.visuals.warn_fg_color = tokens.warning;
         style.visuals.error_fg_color = tokens.error;
         style.spacing.item_spacing = Vec2::new(tokens.panel_pad / 2.0, tokens.panel_pad / 4.0);
-        style.spacing.button_padding = Vec2::new(tokens.button_padding_x, (tokens.button_height - fonts.body_lg) / 2.0);
+        style.spacing.button_padding = Vec2::new(
+            tokens.button_padding_x,
+            (tokens.button_height - fonts.body_lg) / 2.0,
+        );
         style.spacing.indent = tokens.panel_pad;
         style.spacing.scroll = egui::style::ScrollStyle {
             bar_width: 8.0,
@@ -1665,20 +2364,27 @@ impl eframe::App for PrototypeApp {
 
         // Top toolbar
         let toolbar_height = tokens.toolbar_height;
-        let toolbar_rect = ui.allocate_exact_size(
-            Vec2::new(ui.available_width(), toolbar_height),
-            Sense::hover(),
-        ).0;
+        let toolbar_rect = ui
+            .allocate_exact_size(
+                Vec2::new(ui.available_width(), toolbar_height),
+                Sense::hover(),
+            )
+            .0;
 
         ui.put(toolbar_rect, |ui: &mut Ui| {
-            Frame::new().fill(tokens.bg_surface).inner_margin(tokens.panel_pad).show(ui, |ui| {
-                ui.set_min_height(toolbar_height);
-                self.render_toolbar(ui, &tokens, &fonts);
-            }).response
+            Frame::new()
+                .fill(tokens.bg_surface)
+                .inner_margin(tokens.panel_pad)
+                .show(ui, |ui| {
+                    ui.set_min_height(toolbar_height);
+                    self.render_toolbar(ui, &tokens, &fonts);
+                })
+                .response
         });
 
         // Bottom panel (for MainQueue and Collection)
-        let bottom_height = if matches!(self.current_screen, Screen::MainQueue | Screen::Collection) {
+        let bottom_height = if matches!(self.current_screen, Screen::MainQueue | Screen::Collection)
+        {
             tokens.bottom_panel_height
         } else {
             0.0
@@ -1686,10 +2392,12 @@ impl eframe::App for PrototypeApp {
 
         let content_height = ui.available_height() - bottom_height;
         if content_height > 0.0 {
-            let content_rect = ui.allocate_exact_size(
-                Vec2::new(ui.available_width(), content_height),
-                Sense::hover(),
-            ).0;
+            let content_rect = ui
+                .allocate_exact_size(
+                    Vec2::new(ui.available_width(), content_height),
+                    Sense::hover(),
+                )
+                .0;
 
             ui.put(content_rect, |ui: &mut Ui| {
                 self.render_main_content(ui, &tokens, &fonts);
@@ -1699,10 +2407,12 @@ impl eframe::App for PrototypeApp {
 
         // Bottom panel
         if bottom_height > 0.0 {
-            let bottom_rect = ui.allocate_exact_size(
-                Vec2::new(ui.available_width(), bottom_height),
-                Sense::hover(),
-            ).0;
+            let bottom_rect = ui
+                .allocate_exact_size(
+                    Vec2::new(ui.available_width(), bottom_height),
+                    Sense::hover(),
+                )
+                .0;
 
             ui.put(bottom_rect, |ui: &mut Ui| {
                 self.render_bottom_panel(ui, &tokens, &fonts);

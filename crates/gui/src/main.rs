@@ -312,7 +312,10 @@ fn merged_metadata_fields(settings: &freecamp_core::config::Settings) -> Vec<Met
     names
         .into_iter()
         .map(|n| MetadataField {
-            slug: slug_lookup.get(&n.to_lowercase()).cloned().unwrap_or_default(),
+            slug: slug_lookup
+                .get(&n.to_lowercase())
+                .cloned()
+                .unwrap_or_default(),
             multiline: multi_flags
                 .get(&n.to_lowercase())
                 .copied()
@@ -1401,9 +1404,22 @@ impl FreecampApp {
     /// Standard pattern tokens available for insertion.
     fn standard_pattern_tags(&self) -> Vec<&'static str> {
         vec![
-            "%artist%", "%album artist%", "%album%", "%title%", "%tracknumber%",
-            "%date%", "%year%", "%track%", "%tracks%", "%disc%", "%discs%",
-            "%genre%", "%composer%", "%performer%", "%label%", "%catalog%",
+            "%artist%",
+            "%album artist%",
+            "%album%",
+            "%title%",
+            "%tracknumber%",
+            "%date%",
+            "%year%",
+            "%track%",
+            "%tracks%",
+            "%disc%",
+            "%discs%",
+            "%genre%",
+            "%composer%",
+            "%performer%",
+            "%label%",
+            "%catalog%",
             "%comment%",
         ]
     }
@@ -2519,7 +2535,6 @@ impl FreecampApp {
         });
     }
 
-
     /// Persist configuration to disk. Called ONLY on normal exit.
     /// Handles location migration: write + verify the new location first,
     /// only then retire the old primary (renamed aside, never destroyed
@@ -3396,9 +3411,7 @@ impl eframe::App for FreecampApp {
 
         // Modal window lifecycle: track transitions and notify platform.
         if self.show_settings_was_open && !self.show_settings {
-            crate::modal_window::modal_end(egui::ViewportId::from_hash_of(
-                "freecamp_settings",
-            ));
+            crate::modal_window::modal_end(egui::ViewportId::from_hash_of("freecamp_settings"));
         }
         self.show_settings_was_open = self.show_settings;
         if self.show_about_was_open && !self.show_about {
@@ -4406,11 +4419,7 @@ impl FreecampApp {
                     // Fixed Select All column: a fixed-width slot with a clear
                     // visual divider from the first data column (Year). It is
                     // never resizable.
-                    data_gap(
-                        ui,
-                        h,
-                        ui.visuals().weak_text_color().gamma_multiply(0.45),
-                    );
+                    data_gap(ui, h, ui.visuals().weak_text_color().gamma_multiply(0.45));
                     if Self::sortable_header_cell(
                         ui,
                         columns.year,

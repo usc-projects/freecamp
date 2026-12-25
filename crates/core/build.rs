@@ -46,7 +46,13 @@ fn short_sha() -> Option<String> {
         .args(["rev-parse", "--short=7", "HEAD"])
         .output()
         .ok()
-        .and_then(|o| if o.status.success() { Some(String::from_utf8_lossy(&o.stdout).trim().to_string()) } else { None })
+        .and_then(|o| {
+            if o.status.success() {
+                Some(String::from_utf8_lossy(&o.stdout).trim().to_string())
+            } else {
+                None
+            }
+        })
 }
 
 /// The release tag HEAD points to, if any (exact match).
