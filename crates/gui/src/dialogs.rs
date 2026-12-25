@@ -15,6 +15,93 @@ use crate::widgets::{
 use crate::worker::{self, LogLevel};
 use crate::{default_metadata, MetadataField, ABOUT_CREDITS, COUNTRIES};
 
+/// Return the factory default value for a setting field, formatted for
+/// display next to the parameter name. Values come from `Default::default()`
+/// so they always match the real defaults in the configuration.
+pub(crate) fn settings_default_value(tab: SettingsTab, field: &str) -> &'static str {
+    match tab {
+        SettingsTab::Appearance => match field {
+            "theme" => "System",
+            "cover_size" => "250 px",
+            "density" => "Standard",
+            "range_selection" => "Invert",
+            "palette_background" => "—",
+            "palette_surface" => "—",
+            "palette_text" => "—",
+            "palette_accent" => "—",
+            "palette_progress" => "—",
+            "palette_progress_alt" => "—",
+            "status_yellow" => "#e8c86a",
+            "status_red" => "#e07a6a",
+            "status_blue" => "#7aa8d8",
+            "status_green" => "#86bb7a",
+            "status_orange" => "#e8a05c",
+            "status_purple" => "#b494c7",
+            "status_pink" => "#e8a0b4",
+            "status_neutral" => "#9aa0a6",
+            "progress_gradient" => "horizontal",
+            "progress_preset" => "green",
+            _ => "",
+        },
+        SettingsTab::Downloads => match field {
+            "concurrent_files" => "3",
+            "connections_per_file" => "4",
+            "retries" => "5",
+            "retry_cooldown" => "5 s",
+            "resume_downloads" => "On",
+            "delete_incomplete" => "On",
+            "tags_modify" => "On",
+            "tags_info_txt" => "On",
+            _ => "",
+        },
+        SettingsTab::Artwork => match field {
+            "save_in_folder" => "On",
+            "save_in_tags" => "On",
+            "save_track_covers" => "On",
+            "save_extra_artwork" => "Off",
+            "save_profile_image" => "On",
+            "save_top_bar_image" => "On",
+            "strip_alpha_covers" => "Off",
+            "strip_alpha_extra" => "Off",
+            "strip_alpha_misc" => "Off",
+            "alpha_background" => "#ffffff",
+            _ => "",
+        },
+        SettingsTab::Free => match field {
+            "free_format" => "FLAC",
+            "free_limit" => "1000",
+            "free_country" => "United States",
+            "free_postcode" => "00000",
+            "mail_providers" => "guerrillamail, mail.tm, 1secmail",
+            _ => "",
+        },
+        SettingsTab::Config => match field {
+            "language" => "auto",
+            "config_location" => "Portable",
+            _ => "",
+        },
+        SettingsTab::Defaults => "",
+    }
+}
+
+/// Create a label with an appended `(default: X)` annotation.
+/// The default text is shown in a muted secondary style.
+pub(crate) fn default_label(
+    ui: &mut egui::Ui,
+    text: impl AsRef<str>,
+    default: &str,
+) -> egui::Response {
+    let text = text.as_ref();
+    if default.is_empty() {
+        ui.label(text)
+    } else {
+        let rich = egui::RichText::new(format!("{text} (default: {default})"))
+            .small()
+            .color(ui.visuals().weak_text_color());
+        ui.label(rich)
+    }
+}
+
 /// A pending confirmation-dialog request.
 pub(crate) struct PendingConfirm {
     pub(crate) slug: String,
@@ -788,7 +875,11 @@ impl crate::FreecampApp {
                                         ui.horizontal(|ui| {
                                             this.jump_to(ui, "theme", ui.cursor().min);
                                             let theme_label =
-                                                ui.label(this.translator.t("label.theme"));
+                                                default_label(
+                                                    ui,
+                                                    this.translator.t("label.theme"),
+                                                    settings_default_value(SettingsTab::Appearance, "theme"),
+                                                );
                                             let mut theme = this.settings.theme;
                                             let theme_combo = egui::ComboBox::from_id_salt("theme")
                                                 .selected_text(format!("{theme:?}"))
@@ -832,7 +923,7 @@ impl crate::FreecampApp {
                                         ui.horizontal(|ui| {
                                             this.jump_to(ui, "cover_size", ui.cursor().min);
                                             let cover_label =
-                                                ui.label(this.translator.t("label.cover_size"));
+                                                default_label(ui, this.translator.t("label.cover_size"), settings_default_value(SettingsTab::Appearance, "cover_size"));
                                             let mut size = this.settings.cover_size;
                                             let cover_combo =
                                                 egui::ComboBox::from_id_salt("cover_size")
@@ -852,7 +943,7 @@ impl crate::FreecampApp {
                                         ui.add_space(6.0);
                                         ui.horizontal(|ui| {
                                             this.jump_to(ui, "density", ui.cursor().min);
-                                            ui.label("Density:");
+                                            default_label(ui, "Density:", settings_default_value(SettingsTab::Appearance, "density"));
                                             for (value, label) in [
                                                 (
                                                     freecamp_core::config::Density::Standard,
@@ -875,7 +966,7 @@ impl crate::FreecampApp {
                                             }
                                         });
                                         this.jump_to(ui, "range_selection", ui.cursor().min);
-                                        ui.label("Range selection in release list:");
+                                        default_label(ui, "Range selection in release list:", settings_default_value(SettingsTab::Appearance, "range_selection"));
                                         ui.horizontal(|ui| {
                                             ui.selectable_value(
                                                 &mut this.settings.range_selection,
@@ -889,7 +980,7 @@ impl crate::FreecampApp {
                                             );
                                         });
                                         ui.add_space(6.0);
-                                        ui.label(this.translator.t("label.palette"));
+                                        default_label(ui, this.translator.t("label.palette"), settings_default_value(SettingsTab::Appearance, "palette_background"));
                                         let bg_label = this.translator.t("label.background");
                                         let surface_label = this.translator.t("label.surface");
                                         let text_label = this.translator.t("label.text");
@@ -1039,7 +1130,7 @@ impl crate::FreecampApp {
                                         ui.horizontal(|ui| {
                                             this.jump_to(ui, "concurrent_files", ui.cursor().min);
                                             this.jump_to(ui, "connections_per_file", ui.cursor().min);
-                                            let conc_label = ui.label("Concurrent files:");
+                                            let conc_label = default_label(ui, "Concurrent files:", settings_default_value(SettingsTab::Downloads, "concurrent_files"));
                                             let conc_resp = ui.add(
                                                 egui::DragValue::new(
                                                     &mut this
@@ -1050,7 +1141,7 @@ impl crate::FreecampApp {
                                                 .range(1..=16),
                                             );
                                             conc_resp.labelled_by(conc_label.id);
-                                            let conn_label = ui.label("Connections/file:");
+                                            let conn_label = default_label(ui, "Connections/file:", settings_default_value(SettingsTab::Downloads, "connections_per_file"));
                                             let conn_resp = ui.add(
                                                 egui::DragValue::new(
                                                     &mut this
@@ -1066,7 +1157,7 @@ impl crate::FreecampApp {
                                             this.jump_to(ui, "retries", ui.cursor().min);
                                             this.jump_to(ui, "retry_cooldown", ui.cursor().min);
                                             this.jump_to(ui, "resume_downloads", ui.cursor().min);
-                                            let retries_label = ui.label("Retries:");
+                                            let retries_label = default_label(ui, "Retries:", settings_default_value(SettingsTab::Downloads, "retries"));
                                             let retries_resp = ui.add(
                                                 egui::DragValue::new(
                                                     &mut this.settings.download.max_retries,
@@ -1074,7 +1165,7 @@ impl crate::FreecampApp {
                                                 .range(0..=20),
                                             );
                                             retries_resp.labelled_by(retries_label.id);
-                                            let cooldown_label = ui.label("Cooldown (s):");
+                                            let cooldown_label = default_label(ui, "Cooldown (s):", settings_default_value(SettingsTab::Downloads, "retry_cooldown"));
                                             let cooldown_resp = ui.add(
                                                 egui::DragValue::new(
                                                     &mut this.settings.download.retry_cooldown_secs,
@@ -1082,15 +1173,17 @@ impl crate::FreecampApp {
                                                 .range(0..=120),
                                             );
                                             cooldown_resp.labelled_by(cooldown_label.id);
+                                            default_label(ui, "Resume:", settings_default_value(SettingsTab::Downloads, "resume_downloads"));
                                             ui.checkbox(
                                                 &mut this.settings.download.resume,
-                                                "Resume",
+                                                "",
                                             );
                                         });
                                         this.jump_to(ui, "delete_incomplete", ui.cursor().min);
+                                        default_label(ui, "Delete incomplete on failure:", settings_default_value(SettingsTab::Downloads, "delete_incomplete"));
                                         ui.checkbox(
                                             &mut this.settings.download.delete_incomplete_on_failure,
-                                            "Delete incomplete on failure",
+                                            "",
                                         );
                                         ui.add_space(6.0);
                                         ui.label("Tags:");
@@ -1100,58 +1193,68 @@ impl crate::FreecampApp {
                                             "Modify tags",
                                         );
                                         this.jump_to(ui, "tags_info_txt", ui.cursor().min);
+                                        default_label(ui, "Write info.txt:", settings_default_value(SettingsTab::Downloads, "tags_info_txt"));
                                         ui.checkbox(
                                             &mut this.settings.tags.write_info_txt,
-                                            "Write info.txt",
+                                            "",
                                         );
                                     }
                                     SettingsTab::Artwork => {
                                         ui.add_space(8.0);
                                         this.jump_to(ui, "save_in_folder", ui.cursor().min);
+                                        default_label(ui, "Save cover in folder:", settings_default_value(SettingsTab::Artwork, "save_in_folder"));
                                         ui.checkbox(
                                             &mut this.settings.artwork.save_in_folder,
-                                            "Save cover in folder",
+                                            "",
                                         );
                                         this.jump_to(ui, "save_in_tags", ui.cursor().min);
+                                        default_label(ui, "Embed cover in tags:", settings_default_value(SettingsTab::Artwork, "save_in_tags"));
                                         ui.checkbox(
                                             &mut this.settings.artwork.save_in_tags,
-                                            "Embed cover in tags",
+                                            "",
                                         );
                                         this.jump_to(ui, "save_track_covers", ui.cursor().min);
+                                        default_label(ui, "Save per-track covers:", settings_default_value(SettingsTab::Artwork, "save_track_covers"));
                                         ui.checkbox(
                                             &mut this.settings.artwork.save_track_covers,
-                                            "Save per-track covers",
+                                            "",
                                         );
                                         this.jump_to(ui, "save_extra_artwork", ui.cursor().min);
+                                        default_label(ui, "Save extra artwork:", settings_default_value(SettingsTab::Artwork, "save_extra_artwork"));
                                         ui.checkbox(
                                             &mut this.settings.artwork.save_extra_artwork,
-                                            "Save extra artwork",
+                                            "",
                                         );
                                         this.jump_to(ui, "save_profile_image", ui.cursor().min);
+                                        default_label(ui, "Save profile image:", settings_default_value(SettingsTab::Artwork, "save_profile_image"));
                                         ui.checkbox(
                                             &mut this.settings.artwork.save_profile_image,
-                                            "Save profile image",
+                                            "",
                                         );
                                         this.jump_to(ui, "save_top_bar_image", ui.cursor().min);
+                                        default_label(ui, "Save top bar image:", settings_default_value(SettingsTab::Artwork, "save_top_bar_image"));
                                         ui.checkbox(
                                             &mut this.settings.artwork.save_top_bar_image,
-                                            "Save top bar image",
+                                            "",
                                         );
                                         ui.add_space(6.0);
                                         this.jump_to(ui, "strip_alpha_covers", ui.cursor().min);
+                                        default_label(ui, "Strip alpha: covers:", settings_default_value(SettingsTab::Artwork, "strip_alpha_covers"));
                                         ui.checkbox(
                                             &mut this.settings.artwork.strip_alpha_covers,
-                                            "Strip alpha: covers",
+                                            "",
                                         );
                                         this.jump_to(ui, "strip_alpha_extra", ui.cursor().min);
+                                        default_label(ui, "Strip alpha: extra:", settings_default_value(SettingsTab::Artwork, "strip_alpha_extra"));
                                         ui.checkbox(
                                             &mut this.settings.artwork.strip_alpha_extra,
-                                            "Strip alpha: extra",
+                                            "",
                                         );
                                         this.jump_to(ui, "strip_alpha_misc", ui.cursor().min);
+                                        default_label(ui, "Strip alpha: misc:", settings_default_value(SettingsTab::Artwork, "strip_alpha_misc"));
                                         ui.checkbox(
                                             &mut this.settings.artwork.strip_alpha_misc,
-                                            "Strip alpha: misc (profile/bar)",
+                                            "",
                                         );
                                         let bg = this.settings.artwork.png_alpha_background;
                                         ui.horizontal(|ui| {
@@ -1167,7 +1270,7 @@ impl crate::FreecampApp {
                                     SettingsTab::Free => {
                                         ui.add_space(8.0);
                                         ui.horizontal(|ui| {
-                                            ui.label("Format:");
+                                            default_label(ui, "Format:", settings_default_value(SettingsTab::Free, "free_format"));
                                             let mut fmt = this.settings.free.format.clone();
                                             this.jump_to(ui, "free_format", ui.cursor().min);
                                             egui::ComboBox::from_id_salt("free_format")
@@ -1192,7 +1295,7 @@ impl crate::FreecampApp {
                                         });
                                         ui.horizontal(|ui| {
                                             this.jump_to(ui, "free_limit", ui.cursor().min);
-                                            ui.label("Free List limit:");
+                                            default_label(ui, "Free List limit:", settings_default_value(SettingsTab::Free, "free_limit"));
                                             let mut limit = this.settings.free.list_limit;
                                             ui.add(
                                                 egui::DragValue::new(&mut limit)
@@ -1203,7 +1306,7 @@ impl crate::FreecampApp {
                                             ui.label("(unique releases, default 1000)");
                                         });
                                         ui.horizontal(|ui| {
-                                            ui.label("Country:");
+                                            default_label(ui, "Country:", settings_default_value(SettingsTab::Free, "free_country"));
                                             let mut country = this.settings.free.country.clone();
                                             this.jump_to(ui, "free_country", ui.cursor().min);
                                             egui::ComboBox::from_id_salt("free_country")
@@ -1224,7 +1327,7 @@ impl crate::FreecampApp {
                                             this.settings.free.country = country;
                                         });
                                         ui.horizontal(|ui| {
-                                            let postcode_label = ui.label("Postcode:");
+                                            let postcode_label = default_label(ui, "Postcode:", settings_default_value(SettingsTab::Free, "free_postcode"));
                                             this.jump_to(ui, "free_postcode", ui.cursor().min);
                                             let postcode_resp = ui.add(
                                                 egui::TextEdit::singleline(
@@ -1235,7 +1338,7 @@ impl crate::FreecampApp {
                                             postcode_resp.labelled_by(postcode_label.id);
                                         });
                                         this.jump_to(ui, "mail_providers", ui.cursor().min);
-                                        ui.label("Mail providers:");
+                                        default_label(ui, "Mail providers:", settings_default_value(SettingsTab::Free, "mail_providers"));
                                         let mut provider_changed = false;
                                         for (key, label) in [
                                             ("guerrillamail", "Guerrilla Mail"),
@@ -1295,7 +1398,7 @@ impl crate::FreecampApp {
                                         });
                                         ui.add_space(8.0);
                                         ui.horizontal(|ui| {
-                                            ui.label(this.translator.t("label.status"));
+                                            default_label(ui, this.translator.t("label.status"), settings_default_value(SettingsTab::Config, "language"));
                                             ui.label(this.auth_state_label());
                                             if let Some(u) = this.auth_username.clone() {
                                                 ui.label(format!("({u})"));
@@ -1382,7 +1485,7 @@ impl crate::FreecampApp {
                                             .weak(),
                                         );
                                         ui.horizontal(|ui| {
-                                            ui.label(this.translator.t("label.identity"));
+                                            default_label(ui, this.translator.t("label.identity"), settings_default_value(SettingsTab::Config, "language"));
                                             this.jump_to(ui, "bandcamp_identity", ui.cursor().min);
                                             ui.add(
                                                 egui::TextEdit::singleline(
@@ -1427,7 +1530,7 @@ impl crate::FreecampApp {
                                             }
                                         });
                                         ui.horizontal(|ui| {
-                                            ui.label(this.translator.t("label.location"));
+                                            default_label(ui, this.translator.t("label.location"), settings_default_value(SettingsTab::Config, "config_location"));
                                             let mut loc = this.settings.location;
                                             this.jump_to(ui, "config_location", ui.cursor().min);
                                             egui::ComboBox::from_id_salt("config_location")
