@@ -33,7 +33,12 @@ fn main() {
     }
     let mode = &args[1];
 
-    let root_dir = PathBuf::from(env!("CARGO_MANIFEST_DIR")).parent().unwrap().parent().unwrap().to_path_buf();
+    let root_dir = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .parent()
+        .unwrap()
+        .parent()
+        .unwrap()
+        .to_path_buf();
     let version_file = root_dir.join("VERSION");
     let cargo_toml = root_dir.join("Cargo.toml");
 

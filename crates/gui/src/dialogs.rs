@@ -886,7 +886,6 @@ impl crate::FreecampApp {
         }
     }
 
-
     /// Render the Appearance tab as a data-sheet grid.
     fn settings_appearance_ui(&mut self, ui: &mut egui::Ui) {
         let this = self;
@@ -949,7 +948,10 @@ impl crate::FreecampApp {
                 for (value, label) in [
                     (freecamp_core::config::Density::Standard, "Standard"),
                     (freecamp_core::config::Density::Compact, "Compact"),
-                    (freecamp_core::config::Density::UltraCompact, "Ultra-compact"),
+                    (
+                        freecamp_core::config::Density::UltraCompact,
+                        "Ultra-compact",
+                    ),
                 ] {
                     ui.selectable_value(&mut this.settings.density, value, label);
                 }
@@ -978,12 +980,36 @@ impl crate::FreecampApp {
 
                 // Palette colors
                 for (field, label, default_color) in [
-                    ("palette_background", this.translator.t("label.background"), Color32::from_rgb(30, 30, 30)),
-                    ("palette_surface", this.translator.t("label.surface"), Color32::from_rgb(45, 45, 45)),
-                    ("palette_text", this.translator.t("label.text"), Color32::from_rgb(230, 230, 230)),
-                    ("palette_accent", this.translator.t("label.accent"), Color32::from_rgb(46, 160, 90)),
-                    ("palette_progress", this.translator.t("label.progress"), Color32::from_rgb(46, 160, 90)),
-                    ("palette_progress_alt", this.translator.t("label.progress_alt"), Color32::from_rgb(120, 220, 140)),
+                    (
+                        "palette_background",
+                        this.translator.t("label.background"),
+                        Color32::from_rgb(30, 30, 30),
+                    ),
+                    (
+                        "palette_surface",
+                        this.translator.t("label.surface"),
+                        Color32::from_rgb(45, 45, 45),
+                    ),
+                    (
+                        "palette_text",
+                        this.translator.t("label.text"),
+                        Color32::from_rgb(230, 230, 230),
+                    ),
+                    (
+                        "palette_accent",
+                        this.translator.t("label.accent"),
+                        Color32::from_rgb(46, 160, 90),
+                    ),
+                    (
+                        "palette_progress",
+                        this.translator.t("label.progress"),
+                        Color32::from_rgb(46, 160, 90),
+                    ),
+                    (
+                        "palette_progress_alt",
+                        this.translator.t("label.progress_alt"),
+                        Color32::from_rgb(120, 220, 140),
+                    ),
                 ] {
                     this.jump_to(ui, field, ui.cursor().min);
                     let lbl = default_label(
@@ -1075,10 +1101,8 @@ impl crate::FreecampApp {
                     settings_default_value(SettingsTab::Appearance, "progress_preset"),
                 );
                 let preset_resp = ui.add(
-                    egui::TextEdit::singleline(
-                        &mut this.settings.progress_style.preset,
-                    )
-                    .desired_width(160.0),
+                    egui::TextEdit::singleline(&mut this.settings.progress_style.preset)
+                        .desired_width(160.0),
                 );
                 preset_resp.labelled_by(preset_label.id);
                 ui.end_row();
@@ -1101,10 +1125,8 @@ impl crate::FreecampApp {
                     settings_default_value(SettingsTab::Downloads, "concurrent_files"),
                 );
                 let conc_resp = ui.add(
-                    egui::DragValue::new(
-                        &mut this.settings.download.max_concurrent_files,
-                    )
-                    .range(1..=16),
+                    egui::DragValue::new(&mut this.settings.download.max_concurrent_files)
+                        .range(1..=16),
                 );
                 conc_resp.labelled_by(conc_label.id);
                 ui.end_row();
@@ -1116,10 +1138,8 @@ impl crate::FreecampApp {
                     settings_default_value(SettingsTab::Downloads, "connections_per_file"),
                 );
                 let conn_resp = ui.add(
-                    egui::DragValue::new(
-                        &mut this.settings.download.max_connections_per_file,
-                    )
-                    .range(1..=16),
+                    egui::DragValue::new(&mut this.settings.download.max_connections_per_file)
+                        .range(1..=16),
                 );
                 conn_resp.labelled_by(conn_label.id);
                 ui.end_row();
@@ -1134,10 +1154,7 @@ impl crate::FreecampApp {
                     settings_default_value(SettingsTab::Downloads, "retries"),
                 );
                 let retries_resp = ui.add(
-                    egui::DragValue::new(
-                        &mut this.settings.download.max_retries,
-                    )
-                    .range(0..=20),
+                    egui::DragValue::new(&mut this.settings.download.max_retries).range(0..=20),
                 );
                 retries_resp.labelled_by(retries_label.id);
                 ui.end_row();
@@ -1149,10 +1166,8 @@ impl crate::FreecampApp {
                     settings_default_value(SettingsTab::Downloads, "retry_cooldown"),
                 );
                 let cooldown_resp = ui.add(
-                    egui::DragValue::new(
-                        &mut this.settings.download.retry_cooldown_secs,
-                    )
-                    .range(0..=120),
+                    egui::DragValue::new(&mut this.settings.download.retry_cooldown_secs)
+                        .range(0..=120),
                 );
                 cooldown_resp.labelled_by(cooldown_label.id);
                 ui.end_row();
@@ -1173,10 +1188,7 @@ impl crate::FreecampApp {
                     "Delete incomplete on failure:",
                     settings_default_value(SettingsTab::Downloads, "delete_incomplete"),
                 );
-                ui.checkbox(
-                    &mut this.settings.download.delete_incomplete_on_failure,
-                    "",
-                );
+                ui.checkbox(&mut this.settings.download.delete_incomplete_on_failure, "");
                 ui.end_row();
 
                 ui.add_space(6.0);
@@ -1315,8 +1327,7 @@ impl crate::FreecampApp {
                 );
                 let mut rgb = egui::Color32::from_rgb(bg[0], bg[1], bg[2]);
                 ui.color_edit_button_srgba(&mut rgb);
-                this.settings.artwork.png_alpha_background =
-                    [rgb.r(), rgb.g(), rgb.b()];
+                this.settings.artwork.png_alpha_background = [rgb.r(), rgb.g(), rgb.b()];
                 alpha_label.id;
                 ui.end_row();
             });
@@ -1342,8 +1353,7 @@ impl crate::FreecampApp {
                     .selected_text(if fmt.is_empty() { "FLAC" } else { &fmt })
                     .show_ui(ui, |ui| {
                         for v in [
-                            "FLAC", "MP3 V0", "MP3 320", "AAC", "OGG",
-                            "ALAC", "WAV", "AIFF",
+                            "FLAC", "MP3 V0", "MP3 320", "AAC", "OGG", "ALAC", "WAV", "AIFF",
                         ] {
                             ui.selectable_value(&mut fmt, v.to_string(), v);
                         }
@@ -1359,11 +1369,7 @@ impl crate::FreecampApp {
                     settings_default_value(SettingsTab::Free, "free_limit"),
                 );
                 let mut limit = this.settings.free.list_limit;
-                ui.add(
-                    egui::DragValue::new(&mut limit)
-                        .range(1..=9999)
-                        .speed(10),
-                );
+                ui.add(egui::DragValue::new(&mut limit).range(1..=9999).speed(10));
                 this.settings.free.list_limit = limit;
                 ui.label("(unique releases, default 1000)");
                 ui.end_row();
@@ -1377,7 +1383,11 @@ impl crate::FreecampApp {
                 let mut country = this.settings.free.country.clone();
                 this.jump_to(ui, "free_country", ui.cursor().min);
                 egui::ComboBox::from_id_salt("free_country")
-                    .selected_text(if country.is_empty() { "United States" } else { &country })
+                    .selected_text(if country.is_empty() {
+                        "United States"
+                    } else {
+                        &country
+                    })
                     .show_ui(ui, |ui| {
                         for v in COUNTRIES {
                             ui.selectable_value(&mut country, v.to_string(), *v);
@@ -1394,10 +1404,8 @@ impl crate::FreecampApp {
                 );
                 this.jump_to(ui, "free_postcode", ui.cursor().min);
                 let postcode_resp = ui.add(
-                    egui::TextEdit::singleline(
-                        &mut this.settings.free.postcode,
-                    )
-                    .desired_width(120.0),
+                    egui::TextEdit::singleline(&mut this.settings.free.postcode)
+                        .desired_width(120.0),
                 );
                 postcode_resp.labelled_by(postcode_label.id);
                 ui.end_row();
@@ -1415,38 +1423,19 @@ impl crate::FreecampApp {
                     ("mail.tm", "Mail.tm"),
                     ("1secmail", "1SecMail"),
                 ] {
-                    let mut checked = this
-                        .settings
-                        .free
-                        .mail_providers
-                        .iter()
-                        .any(|p| p == key);
+                    let mut checked = this.settings.free.mail_providers.iter().any(|p| p == key);
                     if ui.checkbox(&mut checked, label).changed() {
                         provider_changed = true;
                         if checked {
-                            if !this
-                                .settings
-                                .free
-                                .mail_providers
-                                .iter()
-                                .any(|p| p == key)
-                            {
-                                this.settings
-                                    .free
-                                    .mail_providers
-                                    .push(key.to_string());
+                            if !this.settings.free.mail_providers.iter().any(|p| p == key) {
+                                this.settings.free.mail_providers.push(key.to_string());
                             }
                         } else {
-                            this.settings
-                                .free
-                                .mail_providers
-                                .retain(|p| p != key);
+                            this.settings.free.mail_providers.retain(|p| p != key);
                         }
                     }
                 }
-                if provider_changed
-                    && this.settings.free.mail_providers.is_empty()
-                {
+                if provider_changed && this.settings.free.mail_providers.is_empty() {
                     this.settings
                         .free
                         .mail_providers
@@ -1468,10 +1457,7 @@ impl crate::FreecampApp {
                 let language_label = ui.label("Language:");
                 this.jump_to(ui, "language", ui.cursor().min);
                 let language_resp = ui.add(
-                    egui::TextEdit::singleline(
-                        &mut this.settings.language,
-                    )
-                    .desired_width(100.0),
+                    egui::TextEdit::singleline(&mut this.settings.language).desired_width(100.0),
                 );
                 language_resp.labelled_by(language_label.id);
                 ui.end_row();
@@ -1494,37 +1480,26 @@ impl crate::FreecampApp {
                 this.jump_to(ui, "bandcamp_login", ui.cursor().min);
                 ui.add_enabled(
                     !this.auth_busy(),
-                    egui::TextEdit::singleline(
-                        &mut this.login_username,
-                    )
-                    .hint_text(this.translator.t("label.username"))
-                    .desired_width(220.0),
+                    egui::TextEdit::singleline(&mut this.login_username)
+                        .hint_text(this.translator.t("label.username"))
+                        .desired_width(220.0),
                 );
                 ui.add_enabled(
                     !this.auth_busy(),
-                    egui::TextEdit::singleline(
-                        &mut this.login_password,
-                    )
-                    .password(true)
-                    .hint_text(this.translator.t("label.password"))
-                    .desired_width(220.0),
+                    egui::TextEdit::singleline(&mut this.login_password)
+                        .password(true)
+                        .hint_text(this.translator.t("label.password"))
+                        .desired_width(220.0),
                 );
                 if ui
-                    .add_enabled(
-                        !this.auth_busy(),
-                        egui::Button::new("Log in"),
-                    )
+                    .add_enabled(!this.auth_busy(), egui::Button::new("Log in"))
                     .clicked()
                 {
                     this.try_start_login();
                 }
-                let can_logout =
-                    this.auth_state != worker::AuthState::NotLoggedIn;
+                let can_logout = this.auth_state != worker::AuthState::NotLoggedIn;
                 if ui
-                    .add_enabled(
-                        can_logout,
-                        egui::Button::new("Log out"),
-                    )
+                    .add_enabled(can_logout, egui::Button::new("Log out"))
                     .clicked()
                 {
                     this.logout();
@@ -1532,35 +1507,23 @@ impl crate::FreecampApp {
                 ui.end_row();
 
                 if let Some(m) = this.auth_message.clone() {
-                    ui.label(
-                        RichText::new(m)
-                            .color(Color32::from_rgb(220, 120, 80)),
-                    );
+                    ui.label(RichText::new(m).color(Color32::from_rgb(220, 120, 80)));
                     ui.end_row();
                 }
 
-                if this.auth_state
-                    == worker::AuthState::WaitingEmailConfirmation
-                {
-                    ui.label(
-                        this.translator.t("auth.confirm_instructions"),
-                    );
+                if this.auth_state == worker::AuthState::WaitingEmailConfirmation {
+                    ui.label(this.translator.t("auth.confirm_instructions"));
                     ui.end_row();
                     ui.horizontal(|ui| {
                         ui.add_enabled(
                             !this.auth_busy(),
-                            egui::TextEdit::singleline(
-                                &mut this.confirm_link_input,
-                            )
-                            .desired_width(520.0),
+                            egui::TextEdit::singleline(&mut this.confirm_link_input)
+                                .desired_width(520.0),
                         );
                         if ui
                             .add_enabled(
                                 !this.auth_busy(),
-                                egui::Button::new(
-                                    this.translator
-                                        .t("auth.confirm_button"),
-                                ),
+                                egui::Button::new(this.translator.t("auth.confirm_button")),
                             )
                             .clicked()
                         {
@@ -1570,12 +1533,7 @@ impl crate::FreecampApp {
                     ui.end_row();
                 }
 
-                ui.label(
-                    RichText::new(
-                        this.translator.t("auth.manual_identity"),
-                    )
-                    .weak(),
-                );
+                ui.label(RichText::new(this.translator.t("auth.manual_identity")).weak());
                 ui.end_row();
 
                 // Identity
@@ -1586,11 +1544,9 @@ impl crate::FreecampApp {
                 );
                 this.jump_to(ui, "bandcamp_identity", ui.cursor().min);
                 ui.add(
-                    egui::TextEdit::singleline(
-                        &mut this.identity_input,
-                    )
-                    .password(true)
-                    .desired_width(300.0),
+                    egui::TextEdit::singleline(&mut this.identity_input)
+                        .password(true)
+                        .desired_width(300.0),
                 );
                 if ui.button("Save identity").clicked() {
                     let (storage, _exe) = this.auth_dirs();
@@ -1599,9 +1555,7 @@ impl crate::FreecampApp {
                         freecamp_core::auth::clear_identity(&storage);
                         Ok(())
                     } else {
-                        freecamp_core::auth::save_identity(
-                            &storage, &value,
-                        )
+                        freecamp_core::auth::save_identity(&storage, &value)
                     };
                     match result {
                         Ok(()) => {
@@ -1613,17 +1567,13 @@ impl crate::FreecampApp {
                             this.auth_username = None;
                             this.push_log(
                                 LogLevel::Info,
-                                this.translator
-                                    .t("status.identity_saved"),
+                                this.translator.t("status.identity_saved"),
                             );
                             if !value.is_empty() {
                                 this.maybe_auto_fetch_collection();
                             }
                         }
-                        Err(e) => this.push_log(
-                            LogLevel::Error,
-                            format!("save identity: {e}"),
-                        ),
+                        Err(e) => this.push_log(LogLevel::Error, format!("save identity: {e}")),
                     }
                 }
                 ui.end_row();
@@ -1640,16 +1590,8 @@ impl crate::FreecampApp {
                     .selected_text(format!("{loc:?}"))
                     .show_ui(ui, |ui| {
                         use freecamp_core::config::ConfigLocation;
-                        ui.selectable_value(
-                            &mut loc,
-                            ConfigLocation::Portable,
-                            "Portable",
-                        );
-                        ui.selectable_value(
-                            &mut loc,
-                            ConfigLocation::User,
-                            "User",
-                        );
+                        ui.selectable_value(&mut loc, ConfigLocation::Portable, "Portable");
+                        ui.selectable_value(&mut loc, ConfigLocation::User, "User");
                     });
                 this.settings.location = loc;
                 ui.end_row();
@@ -1678,10 +1620,7 @@ impl crate::FreecampApp {
                     let mut reset_slug: Option<String> = None;
                     for (slug, choice) in &confirms {
                         ui.horizontal(|ui| {
-                            ui.label(format!(
-                                "{slug}: {}",
-                                if *choice { "Yes" } else { "No" }
-                            ));
+                            ui.label(format!("{slug}: {}", if *choice { "Yes" } else { "No" }));
                             if ui.button("Reset").clicked() {
                                 reset_slug = Some(slug.clone());
                             }

@@ -168,7 +168,7 @@ mod linux_impl {
 
 #[cfg(target_os = "linux")]
 fn establish_owner(dialog_title: &str) {
-    linux_impl::establ_owner(dialog_title);
+    linux_impl::establish_owner(dialog_title);
 }
 
 #[cfg(target_os = "linux")]
