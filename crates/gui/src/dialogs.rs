@@ -722,8 +722,6 @@ impl crate::FreecampApp {
                                             .desired_width(150.0)
                                             .hint_text("Search settings..."),
                                     );
-                                    let search_label = ui.label("Search settings:");
-                                    let resp = resp.labelled_by(search_label.id);
                                     resp.on_hover_text(
                                         "Filters settings by title, description and keywords. Word order does not matter.",
                                     );
@@ -743,7 +741,7 @@ impl crate::FreecampApp {
                                 } else {
                                 match this.settings_tab {
                                     SettingsTab::Appearance => {
-                                        ui.heading(this.translator.t("heading.appearance"));
+                                        ui.add_space(8.0);
                                         ui.horizontal(|ui| {
                                             this.jump_to(ui, "theme", ui.cursor().min);
                                             let theme_label =
@@ -1065,7 +1063,7 @@ impl crate::FreecampApp {
                                         );
                                     }
                                     SettingsTab::Artwork => {
-                                        ui.heading(this.translator.t("heading.artwork"));
+                                        ui.add_space(8.0);
                                         this.jump_to(ui, "save_in_folder", ui.cursor().min);
                                         ui.checkbox(
                                             &mut this.settings.artwork.save_in_folder,
@@ -1124,7 +1122,7 @@ impl crate::FreecampApp {
                                         });
                                     }
                                     SettingsTab::Free => {
-                                        ui.heading(this.translator.t("heading.free"));
+                                        ui.add_space(8.0);
                                         ui.horizontal(|ui| {
                                             ui.label("Format:");
                                             let mut fmt = this.settings.free.format.clone();
@@ -1240,7 +1238,7 @@ impl crate::FreecampApp {
                                         }
                                     }
                                     SettingsTab::Config => {
-                                        ui.heading(this.translator.t("heading.configuration"));
+                                        ui.add_space(8.0);
                                         ui.horizontal(|ui| {
                                             let language_label = ui.label("Language:");
                                             this.jump_to(ui, "language", ui.cursor().min);
@@ -1252,7 +1250,7 @@ impl crate::FreecampApp {
                                             );
                                             language_resp.labelled_by(language_label.id);
                                         });
-                                        ui.heading(this.translator.t("heading.bandcamp_account"));
+                                        ui.add_space(8.0);
                                         ui.horizontal(|ui| {
                                             ui.label(this.translator.t("label.status"));
                                             ui.label(this.auth_state_label());
@@ -1452,26 +1450,28 @@ impl crate::FreecampApp {
                                 }
                             });
                         ui.separator();
-                        ui.horizontal(|ui| {
-                                    if ui.button(this.translator.t("button.apply")).clicked() {
-                                        this.settings_decision = Some(true);
-                                        this.show_settings = false;
-                                    }
-                                    if ui.button("Cancel").clicked() {
-                                        this.settings_decision = Some(false);
-                                        this.show_settings = false;
-                                    }
-                                    ui.menu_button("Defaults", |ui| {
-                                        if ui.button("Restore initial settings").clicked() {
-                                            this.settings = Default::default();
-                                            this.dark = theme_is_dark(this.settings.theme);
-                                            this.link_ratio = this.settings.window.link_ratio;
-                                            this.metadata = default_metadata();
-                                            this.metadata_focus_sig.clear();
-                                            ui.close();
-                                        }
-                                    });
-                                });
+                        // Footer actions anchored to the bottom-right
+                        // (Defaults, Cancel, Apply left-to-right).
+                        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                            if ui.button(this.translator.t("button.apply")).clicked() {
+                                this.settings_decision = Some(true);
+                                this.show_settings = false;
+                            }
+                            if ui.button("Cancel").clicked() {
+                                this.settings_decision = Some(false);
+                                this.show_settings = false;
+                            }
+                            ui.menu_button("Defaults", |ui| {
+                                if ui.button("Restore initial settings").clicked() {
+                                    this.settings = Default::default();
+                                    this.dark = theme_is_dark(this.settings.theme);
+                                    this.link_ratio = this.settings.window.link_ratio;
+                                    this.metadata = default_metadata();
+                                    this.metadata_focus_sig.clear();
+                                    ui.close();
+                                }
+                            });
+                        });
                         });
                     });
             },
