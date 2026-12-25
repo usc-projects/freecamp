@@ -864,982 +864,19 @@ impl crate::FreecampApp {
                             if !this.settings_search.trim().is_empty() {
                                 this.settings_search_results_ui(ui);
                             } else {
-                            match this.settings_tab {
-                                SettingsTab::Appearance => {
-                                    ui.add_space(8.0);
-                                    egui::Grid::new("settings_appearance")
-                                        .num_columns(2)
-                                        .spacing([20.0, 4.0])
-                                        .show(ui, |ui| {
-                                            // Theme
-                                            this.jump_to(ui, "theme", ui.cursor().min);
-                                            let theme_label = default_label(
-                                                ui,
-                                                this.translator.t("label.theme"),
-                                                settings_default_value(SettingsTab::Appearance, "theme"),
-                                            );
-                                            let mut theme = this.settings.theme;
-                                            let theme_combo = egui::ComboBox::from_id_salt("theme")
-                                                .selected_text(format!("{theme:?}"))
-                                                .show_ui(ui, |ui| {
-                                                    use freecamp_core::config::Theme;
-                                                    ui.selectable_value(&mut theme, Theme::System, "System");
-                                                    ui.selectable_value(&mut theme, Theme::Light, "Light");
-                                                    ui.selectable_value(&mut theme, Theme::Dark, "Dark");
-                                                    ui.selectable_value(&mut theme, Theme::DarkGray, "Dark gray");
-                                                    ui.selectable_value(&mut theme, Theme::LightGray, "Light gray");
-                                                    ui.selectable_value(&mut theme, Theme::Neutral, "Neutral");
-                                                });
-                                            theme_combo.response.labelled_by(theme_label.id);
-                                            this.settings.theme = theme;
-                                            this.dark = theme_is_dark(theme);
-                                            ui.end_row();
-
-                                            // Cover size
-                                            this.jump_to(ui, "cover_size", ui.cursor().min);
-                                            let cover_label = default_label(
-                                                ui,
-                                                this.translator.t("label.cover_size"),
-                                                settings_default_value(SettingsTab::Appearance, "cover_size"),
-                                            );
-                                            let mut size = this.settings.cover_size;
-                                            let cover_combo = egui::ComboBox::from_id_salt("cover_size")
-                                                .selected_text(format!("{size} px"))
-                                                .show_ui(ui, |ui| {
-                                                    for s in [200u32, 250, 300] {
-                                                        ui.selectable_value(&mut size, s, format!("{s} px"));
-                                                    }
-                                                });
-                                            cover_combo.response.labelled_by(cover_label.id);
-                                            this.settings.cover_size = size;
-                                            ui.end_row();
-
-                                            // Density
-                                            ui.add_space(6.0);
-                                            this.jump_to(ui, "density", ui.cursor().min);
-                                            default_label(
-                                                ui,
-                                                "Density:",
-                                                settings_default_value(SettingsTab::Appearance, "density"),
-                                            );
-                                            for (value, label) in [
-                                                (freecamp_core::config::Density::Standard, "Standard"),
-                                                (freecamp_core::config::Density::Compact, "Compact"),
-                                                (freecamp_core::config::Density::UltraCompact, "Ultra-compact"),
-                                            ] {
-                                                ui.selectable_value(&mut this.settings.density, value, label);
-                                            }
-                                            ui.end_row();
-
-                                            // Range selection
-                                            this.jump_to(ui, "range_selection", ui.cursor().min);
-                                            default_label(
-                                                ui,
-                                                "Range selection in release list:",
-                                                settings_default_value(SettingsTab::Appearance, "range_selection"),
-                                            );
-                                            ui.selectable_value(
-                                                &mut this.settings.range_selection,
-                                                RangeSelection::Add,
-                                                "Add",
-                                            );
-                                            ui.selectable_value(
-                                                &mut this.settings.range_selection,
-                                                RangeSelection::Invert,
-                                                "Invert",
-                                            );
-                                            ui.end_row();
-
-                                            // Palette colors (color_row needs special handling)
-                                            let bg_label = this.translator.t("label.background");
-                                            let surface_label = this.translator.t("label.surface");
-                                            let text_label = this.translator.t("label.text");
-                                            let accent_label = this.translator.t("label.accent");
-                                            let progress_label = this.translator.t("label.progress");
-                                            let progress_alt_label =
-                                                this.translator.t("label.progress_alt");
-
-                                            this.jump_to(ui, "palette_background", ui.cursor().min);
-                                            let bg_label_widget = default_label(
-                                                ui,
-                                                &bg_label,
-                                                settings_default_value(SettingsTab::Appearance, "palette_background"),
-                                            );
-                                            color_row(
-                                                ui,
-                                                &mut this.settings.palette.background,
-                                                Color32::from_rgb(30, 30, 30),
-                                            );
-                                            bg_label_widget.id; // keep labelled_by
-                                            ui.end_row();
-
-                                            this.jump_to(ui, "palette_surface", ui.cursor().min);
-                                            let surface_label_widget = default_label(
-                                                ui,
-                                                &surface_label,
-                                                settings_default_value(SettingsTab::Appearance, "palette_surface"),
-                                            );
-                                            color_row(
-                                                ui,
-                                                &mut this.settings.palette.surface,
-                                                Color32::from_rgb(45, 45, 45),
-                                            );
-                                            surface_label_widget.id;
-                                            ui.end_row();
-
-                                            this.jump_to(ui, "palette_text", ui.cursor().min);
-                                            let text_label_widget = default_label(
-                                                ui,
-                                                &text_label,
-                                                settings_default_value(SettingsTab::Appearance, "palette_text"),
-                                            );
-                                            color_row(
-                                                ui,
-                                                &mut this.settings.palette.text,
-                                                Color32::from_rgb(230, 230, 230),
-                                            );
-                                            text_label_widget.id;
-                                            ui.end_row();
-
-                                            this.jump_to(ui, "palette_accent", ui.cursor().min);
-                                            let accent_label_widget = default_label(
-                                                ui,
-                                                &accent_label,
-                                                settings_default_value(SettingsTab::Appearance, "palette_accent"),
-                                            );
-                                            color_row(
-                                                ui,
-                                                &mut this.settings.palette.accent,
-                                                Color32::from_rgb(46, 160, 90),
-                                            );
-                                            accent_label_widget.id;
-                                            ui.end_row();
-
-                                            this.jump_to(ui, "palette_progress", ui.cursor().min);
-                                            let progress_label_widget = default_label(
-                                                ui,
-                                                &progress_label,
-                                                settings_default_value(SettingsTab::Appearance, "palette_progress"),
-                                            );
-                                            color_row(
-                                                ui,
-                                                &mut this.settings.palette.progress,
-                                                Color32::from_rgb(46, 160, 90),
-                                            );
-                                            progress_label_widget.id;
-                                            ui.end_row();
-
-                                            this.jump_to(ui, "palette_progress_alt", ui.cursor().min);
-                                            let progress_alt_label_widget = default_label(
-                                                ui,
-                                                &progress_alt_label,
-                                                settings_default_value(SettingsTab::Appearance, "palette_progress_alt"),
-                                            );
-                                            color_row(
-                                                ui,
-                                                &mut this.settings.palette.progress_alt,
-                                                Color32::from_rgb(120, 220, 140),
-                                            );
-                                            progress_alt_label_widget.id;
-                                            ui.end_row();
-
-                                            if ui.button("Reset palette").clicked() {
-                                                this.settings.palette = Default::default();
-                                            }
-                                            ui.end_row();
-
-                                            // Status icon colours
-                                            let yellow_label = this.translator.t("label.status");
-                                            this.jump_to(ui, "status_yellow", ui.cursor().min);
-                                            let yellow_widget = default_label(
-                                                ui,
-                                                &yellow_label,
-                                                settings_default_value(SettingsTab::Appearance, "status_yellow"),
-                                            );
-                                            status_color_row(
-                                                ui,
-                                                "Yellow (link / paid)",
-                                                &mut this.settings.status_colors.yellow,
-                                            );
-                                            yellow_widget.id;
-                                            ui.end_row();
-
-                                            this.jump_to(ui, "status_red", ui.cursor().min);
-                                            let red_widget = default_label(
-                                                ui,
-                                                "Red (copyright / unavailable)",
-                                                settings_default_value(SettingsTab::Appearance, "status_red"),
-                                            );
-                                            status_color_row(
-                                                ui,
-                                                "Red (copyright / unavailable)",
-                                                &mut this.settings.status_colors.red,
-                                            );
-                                            red_widget.id;
-                                            ui.end_row();
-
-                                            this.jump_to(ui, "status_blue", ui.cursor().min);
-                                            let blue_widget = default_label(
-                                                ui,
-                                                "Blue (Creative Commons)",
-                                                settings_default_value(SettingsTab::Appearance, "status_blue"),
-                                            );
-                                            status_color_row(
-                                                ui,
-                                                "Blue (Creative Commons)",
-                                                &mut this.settings.status_colors.blue,
-                                            );
-                                            blue_widget.id;
-                                            ui.end_row();
-
-                                            this.jump_to(ui, "status_green", ui.cursor().min);
-                                            let green_widget = default_label(
-                                                ui,
-                                                "Green (available / free)",
-                                                settings_default_value(SettingsTab::Appearance, "status_green"),
-                                            );
-                                            status_color_row(
-                                                ui,
-                                                "Green (available / free)",
-                                                &mut this.settings.status_colors.green,
-                                            );
-                                            green_widget.id;
-                                            ui.end_row();
-
-                                            this.jump_to(ui, "status_orange", ui.cursor().min);
-                                            let orange_widget = default_label(
-                                                ui,
-                                                "Orange (partial)",
-                                                settings_default_value(SettingsTab::Appearance, "status_orange"),
-                                            );
-                                            status_color_row(
-                                                ui,
-                                                "Orange (partial)",
-                                                &mut this.settings.status_colors.orange,
-                                            );
-                                            orange_widget.id;
-                                            ui.end_row();
-
-                                            this.jump_to(ui, "status_purple", ui.cursor().min);
-                                            let purple_widget = default_label(
-                                                ui,
-                                                "Purple (delegated / packages)",
-                                                settings_default_value(SettingsTab::Appearance, "status_purple"),
-                                            );
-                                            status_color_row(
-                                                ui,
-                                                "Purple (delegated / packages)",
-                                                &mut this.settings.status_colors.purple,
-                                            );
-                                            purple_widget.id;
-                                            ui.end_row();
-
-                                            this.jump_to(ui, "status_pink", ui.cursor().min);
-                                            let pink_widget = default_label(
-                                                ui,
-                                                "Pink (track artwork)",
-                                                settings_default_value(SettingsTab::Appearance, "status_pink"),
-                                            );
-                                            status_color_row(
-                                                ui,
-                                                "Pink (track artwork)",
-                                                &mut this.settings.status_colors.pink,
-                                            );
-                                            pink_widget.id;
-                                            ui.end_row();
-
-                                            this.jump_to(ui, "status_neutral", ui.cursor().min);
-                                            let neutral_widget = default_label(
-                                                ui,
-                                                "Neutral (info)",
-                                                settings_default_value(SettingsTab::Appearance, "status_neutral"),
-                                            );
-                                            status_color_row(
-                                                ui,
-                                                "Neutral (info)",
-                                                &mut this.settings.status_colors.neutral,
-                                            );
-                                            neutral_widget.id;
-                                            ui.end_row();
-
-                                            if ui.button("Reset status colours").clicked() {
-                                                this.settings.status_colors = Default::default();
-                                            }
-                                            ui.end_row();
-
-                                            // Progress gradient
-                                            this.jump_to(ui, "progress_gradient", ui.cursor().min);
-                                            let gradient_label = default_label(
-                                                ui,
-                                                this.translator.t("label.gradient"),
-                                                settings_default_value(SettingsTab::Appearance, "progress_gradient"),
-                                            );
-                                            let mut g = this.settings.progress_style.gradient.clone();
-                                            let gradient_combo = egui::ComboBox::from_id_salt("gradient")
-                                                .selected_text(if g.is_empty() { "none" } else { &g })
-                                                .show_ui(ui, |ui| {
-                                                    for v in ["none", "horizontal", "vertical"] {
-                                                        ui.selectable_value(&mut g, v.to_string(), v);
-                                                    }
-                                                });
-                                            gradient_combo.response.labelled_by(gradient_label.id);
-                                            this.settings.progress_style.gradient = g;
-                                            ui.end_row();
-
-                                            // Progress preset
-                                            this.jump_to(ui, "progress_preset", ui.cursor().min);
-                                            let preset_label = default_label(
-                                                ui,
-                                                this.translator.t("label.preset"),
-                                                settings_default_value(SettingsTab::Appearance, "progress_preset"),
-                                            );
-                                            let preset_resp = ui.add(
-                                                egui::TextEdit::singleline(
-                                                    &mut this.settings.progress_style.preset,
-                                                )
-                                                .desired_width(160.0),
-                                            );
-                                            preset_resp.labelled_by(preset_label.id);
-                                            ui.end_row();
-                                        });
-                                    }
-                                    SettingsTab::Downloads => {
-                                        egui::Grid::new("settings_downloads")
-                                            .num_columns(2)
-                                            .spacing([20.0, 4.0])
-                                            .show(ui, |ui| {
-                                            // Concurrent files
-                                            this.jump_to(ui, "concurrent_files", ui.cursor().min);
-                                            this.jump_to(ui, "connections_per_file", ui.cursor().min);
-                                            let conc_label = default_label(
-                                                ui,
-                                                "Concurrent files:",
-                                                settings_default_value(SettingsTab::Downloads, "concurrent_files"),
-                                            );
-                                            let conc_resp = ui.add(
-                                                egui::DragValue::new(
-                                                    &mut this.settings.download.max_concurrent_files,
-                                                )
-                                                .range(1..=16),
-                                            );
-                                            conc_resp.labelled_by(conc_label.id);
-                                            ui.end_row();
-
-                                            // Connections per file
-                                            let conn_label = default_label(
-                                                ui,
-                                                "Connections/file:",
-                                                settings_default_value(SettingsTab::Downloads, "connections_per_file"),
-                                            );
-                                            let conn_resp = ui.add(
-                                                egui::DragValue::new(
-                                                    &mut this.settings.download.max_connections_per_file,
-                                                )
-                                                .range(1..=16),
-                                            );
-                                            conn_resp.labelled_by(conn_label.id);
-                                            ui.end_row();
-
-                                            // Retries
-                                            this.jump_to(ui, "retries", ui.cursor().min);
-                                            this.jump_to(ui, "retry_cooldown", ui.cursor().min);
-                                            this.jump_to(ui, "resume_downloads", ui.cursor().min);
-                                            let retries_label = default_label(
-                                                ui,
-                                                "Retries:",
-                                                settings_default_value(SettingsTab::Downloads, "retries"),
-                                            );
-                                            let retries_resp = ui.add(
-                                                egui::DragValue::new(
-                                                    &mut this.settings.download.max_retries,
-                                                )
-                                                .range(0..=20),
-                                            );
-                                            retries_resp.labelled_by(retries_label.id);
-                                            ui.end_row();
-
-                                            // Cooldown
-                                            let cooldown_label = default_label(
-                                                ui,
-                                                "Cooldown (s):",
-                                                settings_default_value(SettingsTab::Downloads, "retry_cooldown"),
-                                            );
-                                            let cooldown_resp = ui.add(
-                                                egui::DragValue::new(
-                                                    &mut this.settings.download.retry_cooldown_secs,
-                                                )
-                                                .range(0..=120),
-                                            );
-                                            cooldown_resp.labelled_by(cooldown_label.id);
-                                            ui.end_row();
-
-                                            // Resume
-                                            default_label(
-                                                ui,
-                                                "Resume:",
-                                                settings_default_value(SettingsTab::Downloads, "resume_downloads"),
-                                            );
-                                            ui.checkbox(&mut this.settings.download.resume, "");
-                                            ui.end_row();
-
-                                            // Delete incomplete
-                                            this.jump_to(ui, "delete_incomplete", ui.cursor().min);
-                                            default_label(
-                                                ui,
-                                                "Delete incomplete on failure:",
-                                                settings_default_value(SettingsTab::Downloads, "delete_incomplete"),
-                                            );
-                                            ui.checkbox(
-                                                &mut this.settings.download.delete_incomplete_on_failure,
-                                                "",
-                                            );
-                                            ui.end_row();
-
-                                            // Tags section
-                                            ui.add_space(6.0);
-                                            ui.label("Tags:");
-                                            ui.end_row();
-
-                                            // Modify tags
-                                            this.jump_to(ui, "tags_modify", ui.cursor().min);
-                                            default_label(
-                                                ui,
-                                                "Modify tags:",
-                                                settings_default_value(SettingsTab::Downloads, "tags_modify"),
-                                            );
-                                            ui.checkbox(&mut this.settings.tags.modify_tags, "");
-                                            ui.end_row();
-
-                                            // Write info.txt
-                                            this.jump_to(ui, "tags_info_txt", ui.cursor().min);
-                                            default_label(
-                                                ui,
-                                                "Write info.txt:",
-                                                settings_default_value(SettingsTab::Downloads, "tags_info_txt"),
-                                            );
-                                            ui.checkbox(&mut this.settings.tags.write_info_txt, "");
-                                            ui.end_row();
-                                        });
-                                    }
-                                    SettingsTab::Artwork => {
-                                        ui.add_space(8.0);
-                                        egui::Grid::new("settings_artwork")
-                                            .num_columns(2)
-                                            .spacing([20.0, 4.0])
-                                            .show(ui, |ui| {
-                                            // Save cover in folder
-                                            this.jump_to(ui, "save_in_folder", ui.cursor().min);
-                                            default_label(
-                                                ui,
-                                                "Save cover in folder:",
-                                                settings_default_value(SettingsTab::Artwork, "save_in_folder"),
-                                            );
-                                            ui.checkbox(&mut this.settings.artwork.save_in_folder, "");
-                                            ui.end_row();
-
-                                            // Embed cover in tags
-                                            this.jump_to(ui, "save_in_tags", ui.cursor().min);
-                                            default_label(
-                                                ui,
-                                                "Embed cover in tags:",
-                                                settings_default_value(SettingsTab::Artwork, "save_in_tags"),
-                                            );
-                                            ui.checkbox(&mut this.settings.artwork.save_in_tags, "");
-                                            ui.end_row();
-
-                                            // Save per-track covers
-                                            this.jump_to(ui, "save_track_covers", ui.cursor().min);
-                                            default_label(
-                                                ui,
-                                                "Save per-track covers:",
-                                                settings_default_value(SettingsTab::Artwork, "save_track_covers"),
-                                            );
-                                            ui.checkbox(&mut this.settings.artwork.save_track_covers, "");
-                                            ui.end_row();
-
-                                            // Save extra artwork
-                                            this.jump_to(ui, "save_extra_artwork", ui.cursor().min);
-                                            default_label(
-                                                ui,
-                                                "Save extra artwork:",
-                                                settings_default_value(SettingsTab::Artwork, "save_extra_artwork"),
-                                            );
-                                            ui.checkbox(&mut this.settings.artwork.save_extra_artwork, "");
-                                            ui.end_row();
-
-                                            // Save profile image
-                                            this.jump_to(ui, "save_profile_image", ui.cursor().min);
-                                            default_label(
-                                                ui,
-                                                "Save profile image:",
-                                                settings_default_value(SettingsTab::Artwork, "save_profile_image"),
-                                            );
-                                            ui.checkbox(&mut this.settings.artwork.save_profile_image, "");
-                                            ui.end_row();
-
-                                            // Save top bar image
-                                            this.jump_to(ui, "save_top_bar_image", ui.cursor().min);
-                                            default_label(
-                                                ui,
-                                                "Save top bar image:",
-                                                settings_default_value(SettingsTab::Artwork, "save_top_bar_image"),
-                                            );
-                                            ui.checkbox(&mut this.settings.artwork.save_top_bar_image, "");
-                                            ui.end_row();
-
-                                            ui.add_space(6.0);
-
-                                            // Strip alpha covers
-                                            this.jump_to(ui, "strip_alpha_covers", ui.cursor().min);
-                                            default_label(
-                                                ui,
-                                                "Strip alpha: covers:",
-                                                settings_default_value(SettingsTab::Artwork, "strip_alpha_covers"),
-                                            );
-                                            ui.checkbox(&mut this.settings.artwork.strip_alpha_covers, "");
-                                            ui.end_row();
-
-                                            // Strip alpha extra
-                                            this.jump_to(ui, "strip_alpha_extra", ui.cursor().min);
-                                            default_label(
-                                                ui,
-                                                "Strip alpha: extra:",
-                                                settings_default_value(SettingsTab::Artwork, "strip_alpha_extra"),
-                                            );
-                                            ui.checkbox(&mut this.settings.artwork.strip_alpha_extra, "");
-                                            ui.end_row();
-
-                                            // Strip alpha misc
-                                            this.jump_to(ui, "strip_alpha_misc", ui.cursor().min);
-                                            default_label(
-                                                ui,
-                                                "Strip alpha: misc:",
-                                                settings_default_value(SettingsTab::Artwork, "strip_alpha_misc"),
-                                            );
-                                            ui.checkbox(&mut this.settings.artwork.strip_alpha_misc, "");
-                                            ui.end_row();
-
-                                            // Alpha background
-                                            let bg = this.settings.artwork.png_alpha_background;
-                                            this.jump_to(ui, "alpha_background", ui.cursor().min);
-                                            let alpha_label = default_label(
-                                                ui,
-                                                "Alpha background:",
-                                                settings_default_value(SettingsTab::Artwork, "alpha_background"),
-                                            );
-                                            let mut rgb = egui::Color32::from_rgb(bg[0], bg[1], bg[2]);
-                                            ui.color_edit_button_srgba(&mut rgb);
-                                            this.settings.artwork.png_alpha_background =
-                                                [rgb.r(), rgb.g(), rgb.b()];
-                                            alpha_label.id;
-                                            ui.end_row();
-                                        });
-                                    }
-                                    SettingsTab::Free => {
-                                        ui.add_space(8.0);
-                                        egui::Grid::new("settings_free")
-                                            .num_columns(2)
-                                            .spacing([20.0, 4.0])
-                                            .show(ui, |ui| {
-                                            // Format
-                                            default_label(
-                                                ui,
-                                                "Format:",
-                                                settings_default_value(SettingsTab::Free, "free_format"),
-                                            );
-                                            let mut fmt = this.settings.free.format.clone();
-                                            this.jump_to(ui, "free_format", ui.cursor().min);
-                                            egui::ComboBox::from_id_salt("free_format")
-                                                .selected_text(if fmt.is_empty() { "FLAC" } else { &fmt })
-                                                .show_ui(ui, |ui| {
-                                                    for v in [
-                                                        "FLAC", "MP3 V0", "MP3 320", "AAC", "OGG",
-                                                        "ALAC", "WAV", "AIFF",
-                                                    ] {
-                                                        ui.selectable_value(&mut fmt, v.to_string(), v);
-                                                    }
-                                                });
-                                            this.settings.free.format = fmt;
-                                            ui.end_row();
-
-                                            // Free List limit
-                                            this.jump_to(ui, "free_limit", ui.cursor().min);
-                                            default_label(
-                                                ui,
-                                                "Free List limit:",
-                                                settings_default_value(SettingsTab::Free, "free_limit"),
-                                            );
-                                            let mut limit = this.settings.free.list_limit;
-                                            ui.add(
-                                                egui::DragValue::new(&mut limit)
-                                                    .range(1..=9999)
-                                                    .speed(10),
-                                            );
-                                            this.settings.free.list_limit = limit;
-                                            ui.label("(unique releases, default 1000)");
-                                            ui.end_row();
-
-                                            // Country
-                                            default_label(
-                                                ui,
-                                                "Country:",
-                                                settings_default_value(SettingsTab::Free, "free_country"),
-                                            );
-                                            let mut country = this.settings.free.country.clone();
-                                            this.jump_to(ui, "free_country", ui.cursor().min);
-                                            egui::ComboBox::from_id_salt("free_country")
-                                                .selected_text(if country.is_empty() { "United States" } else { &country })
-                                                .show_ui(ui, |ui| {
-                                                    for v in COUNTRIES {
-                                                        ui.selectable_value(&mut country, v.to_string(), *v);
-                                                    }
-                                                });
-                                            this.settings.free.country = country;
-                                            ui.end_row();
-
-                                            // Postcode
-                                            let postcode_label = default_label(
-                                                ui,
-                                                "Postcode:",
-                                                settings_default_value(SettingsTab::Free, "free_postcode"),
-                                            );
-                                            this.jump_to(ui, "free_postcode", ui.cursor().min);
-                                            let postcode_resp = ui.add(
-                                                egui::TextEdit::singleline(
-                                                    &mut this.settings.free.postcode,
-                                                )
-                                                .desired_width(120.0),
-                                            );
-                                            postcode_resp.labelled_by(postcode_label.id);
-                                            ui.end_row();
-
-                                            // Mail providers
-                                            this.jump_to(ui, "mail_providers", ui.cursor().min);
-                                            default_label(
-                                                ui,
-                                                "Mail providers:",
-                                                settings_default_value(SettingsTab::Free, "mail_providers"),
-                                            );
-                                            let mut provider_changed = false;
-                                            for (key, label) in [
-                                                ("guerrillamail", "Guerrilla Mail"),
-                                                ("mail.tm", "Mail.tm"),
-                                                ("1secmail", "1SecMail"),
-                                            ] {
-                                                let mut checked = this
-                                                    .settings
-                                                    .free
-                                                    .mail_providers
-                                                    .iter()
-                                                    .any(|p| p == key);
-                                                if ui.checkbox(&mut checked, label).changed() {
-                                                    provider_changed = true;
-                                                    if checked {
-                                                        if !this
-                                                            .settings
-                                                            .free
-                                                            .mail_providers
-                                                            .iter()
-                                                            .any(|p| p == key)
-                                                        {
-                                                            this.settings
-                                                                .free
-                                                                .mail_providers
-                                                                .push(key.to_string());
-                                                        }
-                                                    } else {
-                                                        this.settings
-                                                            .free
-                                                            .mail_providers
-                                                            .retain(|p| p != key);
-                                                    }
-                                                }
-                                            }
-                                            if provider_changed
-                                                && this.settings.free.mail_providers.is_empty()
-                                            {
-                                                this.settings
-                                                    .free
-                                                    .mail_providers
-                                                    .push("guerrillamail".to_string());
-                                            }
-                                            ui.end_row();
-                                        });
-                                    }
-                                    SettingsTab::Config => {
-                                        ui.add_space(8.0);
-                                        egui::Grid::new("settings_config")
-                                            .num_columns(2)
-                                            .spacing([20.0, 4.0])
-                                            .show(ui, |ui| {
-                                            // Language
-                                            let language_label = ui.label("Language:");
-                                            this.jump_to(ui, "language", ui.cursor().min);
-                                            let language_resp = ui.add(
-                                                egui::TextEdit::singleline(
-                                                    &mut this.settings.language,
-                                                )
-                                                .desired_width(100.0),
-                                            );
-                                            language_resp.labelled_by(language_label.id);
-                                            ui.end_row();
-
-                                            ui.add_space(8.0);
-
-                                            // Status
-                                            default_label(
-                                                ui,
-                                                this.translator.t("label.status"),
-                                                settings_default_value(SettingsTab::Config, "language"),
-                                            );
-                                            ui.label(this.auth_state_label());
-                                            if let Some(u) = this.auth_username.clone() {
-                                                ui.label(format!("({u})"));
-                                            }
-                                            ui.end_row();
-
-                                            // Login credentials
-                                            this.jump_to(ui, "bandcamp_login", ui.cursor().min);
-                                            ui.add_enabled(
-                                                !this.auth_busy(),
-                                                egui::TextEdit::singleline(
-                                                    &mut this.login_username,
-                                                )
-                                                .hint_text(this.translator.t("label.username"))
-                                                .desired_width(220.0),
-                                            );
-                                            ui.add_enabled(
-                                                !this.auth_busy(),
-                                                egui::TextEdit::singleline(
-                                                    &mut this.login_password,
-                                                )
-                                                .password(true)
-                                                .hint_text(this.translator.t("label.password"))
-                                                .desired_width(220.0),
-                                            );
-                                            if ui
-                                                .add_enabled(
-                                                    !this.auth_busy(),
-                                                    egui::Button::new("Log in"),
-                                                )
-                                                .clicked()
-                                            {
-                                                this.try_start_login();
-                                            }
-                                            let can_logout =
-                                                this.auth_state != worker::AuthState::NotLoggedIn;
-                                            if ui
-                                                .add_enabled(
-                                                    can_logout,
-                                                    egui::Button::new("Log out"),
-                                                )
-                                                .clicked()
-                                            {
-                                                this.logout();
-                                            }
-                                            ui.end_row();
-
-                                            if let Some(m) = this.auth_message.clone() {
-                                                ui.label(
-                                                    RichText::new(m)
-                                                        .color(Color32::from_rgb(220, 120, 80)),
-                                                );
-                                                ui.end_row();
-                                            }
-
-                                            if this.auth_state
-                                                == worker::AuthState::WaitingEmailConfirmation
-                                            {
-                                                ui.label(
-                                                    this.translator.t("auth.confirm_instructions"),
-                                                );
-                                                ui.end_row();
-                                                ui.horizontal(|ui| {
-                                                    ui.add_enabled(
-                                                        !this.auth_busy(),
-                                                        egui::TextEdit::singleline(
-                                                            &mut this.confirm_link_input,
-                                                        )
-                                                        .desired_width(520.0),
-                                                    );
-                                                    if ui
-                                                        .add_enabled(
-                                                            !this.auth_busy(),
-                                                            egui::Button::new(
-                                                                this.translator
-                                                                    .t("auth.confirm_button"),
-                                                            ),
-                                                        )
-                                                        .clicked()
-                                                    {
-                                                        this.try_confirm_login_link();
-                                                    }
-                                                });
-                                                ui.end_row();
-                                            }
-
-                                            ui.label(
-                                                RichText::new(
-                                                    this.translator.t("auth.manual_identity"),
-                                                )
-                                                .weak(),
-                                            );
-                                            ui.end_row();
-
-                                            // Identity
-                                            default_label(
-                                                ui,
-                                                this.translator.t("label.identity"),
-                                                settings_default_value(SettingsTab::Config, "language"),
-                                            );
-                                            this.jump_to(ui, "bandcamp_identity", ui.cursor().min);
-                                            ui.add(
-                                                egui::TextEdit::singleline(
-                                                    &mut this.identity_input,
-                                                )
-                                                .password(true)
-                                                .desired_width(300.0),
-                                            );
-                                            if ui.button("Save identity").clicked() {
-                                                let (storage, _exe) = this.auth_dirs();
-                                                let value = this.identity_input.trim().to_string();
-                                                let result = if value.is_empty() {
-                                                    freecamp_core::auth::clear_identity(&storage);
-                                                    Ok(())
-                                                } else {
-                                                    freecamp_core::auth::save_identity(
-                                                        &storage, &value,
-                                                    )
-                                                };
-                                                match result {
-                                                    Ok(()) => {
-                                                        this.auth_state = if value.is_empty() {
-                                                            worker::AuthState::NotLoggedIn
-                                                        } else {
-                                                            worker::AuthState::LoggedIn
-                                                        };
-                                                        this.auth_username = None;
-                                                        this.push_log(
-                                                            LogLevel::Info,
-                                                            this.translator
-                                                                .t("status.identity_saved"),
-                                                        );
-                                                        if !value.is_empty() {
-                                                            this.maybe_auto_fetch_collection();
-                                                        }
-                                                    }
-                                                    Err(e) => this.push_log(
-                                                        LogLevel::Error,
-                                                        format!("save identity: {e}"),
-                                                    ),
-                                                }
-                                            }
-                                            ui.end_row();
-
-                                            // Location
-                                            default_label(
-                                                ui,
-                                                this.translator.t("label.location"),
-                                                settings_default_value(SettingsTab::Config, "config_location"),
-                                            );
-                                            let mut loc = this.settings.location;
-                                            this.jump_to(ui, "config_location", ui.cursor().min);
-                                            egui::ComboBox::from_id_salt("config_location")
-                                                .selected_text(format!("{loc:?}"))
-                                                .show_ui(ui, |ui| {
-                                                    use freecamp_core::config::ConfigLocation;
-                                                    ui.selectable_value(
-                                                        &mut loc,
-                                                        ConfigLocation::Portable,
-                                                        "Portable",
-                                                    );
-                                                    ui.selectable_value(
-                                                        &mut loc,
-                                                        ConfigLocation::User,
-                                                        "User",
-                                                    );
-                                                });
-                                            this.settings.location = loc;
-                                            ui.end_row();
-
-                                            ui.label(
-                                                RichText::new(this.config_path().display().to_string())
-                                                    .small()
-                                                    .color(ui.visuals().weak_text_color()),
-                                            );
-                                            ui.end_row();
-
-                                            ui.add_space(10.0);
-                                            this.jump_to(ui, "remembered_confirmations", ui.cursor().min);
-                                            ui.heading("Remembered confirmations");
-                                            ui.end_row();
-
-                                            let confirms = this
-                                                .ledger
-                                                .as_ref()
-                                                .and_then(|l| l.all_confirms().ok())
-                                                .unwrap_or_default();
-                                            if confirms.is_empty() {
-                                                ui.label("None remembered.");
-                                                ui.end_row();
-                                            } else {
-                                                let mut reset_slug: Option<String> = None;
-                                                for (slug, choice) in &confirms {
-                                                    ui.horizontal(|ui| {
-                                                        ui.label(format!(
-                                                            "{slug}: {}",
-                                                            if *choice { "Yes" } else { "No" }
-                                                        ));
-                                                        if ui.button("Reset").clicked() {
-                                                            reset_slug = Some(slug.clone());
-                                                        }
-                                                    });
-                                                    ui.end_row();
-                                                }
-                                                if let Some(slug) = reset_slug {
-                                                    if let Some(l) = &this.ledger {
-                                                        let _ = l.clear_confirm(&slug);
-                                                    }
-                                                }
-                                                if ui.button("Reset all").clicked() {
-                                                    if let Some(l) = &this.ledger {
-                                                        for (slug, _) in &confirms {
-                                                            let _ = l.clear_confirm(slug);
-                                                        }
-                                                    }
-                                                }
-                                                ui.end_row();
-                                            }
-                                        });
-                                    }
-                                    SettingsTab::Defaults => {
-                                        ui.add_space(8.0);
-                                        ui.label(
-                                            "Reset every setting to its factory default value.                                              This does not remove downloaded files, the download                                              ledger, your collection, credentials, or any other                                              user data — only application settings are reset.",
-                                        );
-                                        ui.add_space(8.0);
-                                        if ui.button("Reset to default").clicked() {
-                                            this.settings = freecamp_core::config::Settings::default();
-                                            this.dark = crate::theme::theme_is_dark(this.settings.theme);
-                                            this.metadata = default_metadata();
-                                            this.metadata_focus_sig.clear();
-                                            this.link_ratio = this.settings.window.link_ratio;
-                                            this.save_settings();
-                                            this.push_log(
-                                                crate::worker::LogLevel::Info,
-                                                "settings reset to factory defaults".to_string(),
-                                            );
-                                        }
-                                    }
+                                match this.settings_tab {
+                                    SettingsTab::Appearance => this.settings_appearance_ui(ui),
+                                    SettingsTab::Downloads => this.settings_downloads_ui(ui),
+                                    SettingsTab::Artwork => this.settings_artwork_ui(ui),
+                                    SettingsTab::Free => this.settings_free_ui(ui),
+                                    SettingsTab::Config => this.settings_config_ui(ui),
+                                    SettingsTab::Defaults => this.settings_defaults_ui(ui),
                                 }
-                                }
-                            });
-                        }
+                            }
+                        });
                     });
-                });
-            });
-        });
-        // Immediate apply: persist any changes made in this session.
+            },
+        );
         if this.settings != settings_before {
             this.save_settings();
         }
@@ -1848,6 +885,851 @@ impl crate::FreecampApp {
             this.refresh_metadata_values();
         }
     }
+
+
+    /// Render the Appearance tab as a data-sheet grid.
+    fn settings_appearance_ui(&mut self, ui: &mut egui::Ui) {
+        let this = self;
+        egui::Grid::new("settings_appearance")
+            .num_columns(2)
+            .spacing([20.0, 4.0])
+            .show(ui, |ui| {
+                // Theme
+                this.jump_to(ui, "theme", ui.cursor().min);
+                let theme_label = default_label(
+                    ui,
+                    this.translator.t("label.theme"),
+                    settings_default_value(SettingsTab::Appearance, "theme"),
+                );
+                let mut theme = this.settings.theme;
+                let theme_combo = egui::ComboBox::from_id_salt("theme")
+                    .selected_text(format!("{theme:?}"))
+                    .show_ui(ui, |ui| {
+                        use freecamp_core::config::Theme;
+                        ui.selectable_value(&mut theme, Theme::System, "System");
+                        ui.selectable_value(&mut theme, Theme::Light, "Light");
+                        ui.selectable_value(&mut theme, Theme::Dark, "Dark");
+                        ui.selectable_value(&mut theme, Theme::DarkGray, "Dark gray");
+                        ui.selectable_value(&mut theme, Theme::LightGray, "Light gray");
+                        ui.selectable_value(&mut theme, Theme::Neutral, "Neutral");
+                    });
+                theme_combo.response.labelled_by(theme_label.id);
+                this.settings.theme = theme;
+                this.dark = theme_is_dark(theme);
+                ui.end_row();
+
+                // Cover size
+                this.jump_to(ui, "cover_size", ui.cursor().min);
+                let cover_label = default_label(
+                    ui,
+                    this.translator.t("label.cover_size"),
+                    settings_default_value(SettingsTab::Appearance, "cover_size"),
+                );
+                let mut size = this.settings.cover_size;
+                let cover_combo = egui::ComboBox::from_id_salt("cover_size")
+                    .selected_text(format!("{size} px"))
+                    .show_ui(ui, |ui| {
+                        for s in [200u32, 250, 300] {
+                            ui.selectable_value(&mut size, s, format!("{s} px"));
+                        }
+                    });
+                cover_combo.response.labelled_by(cover_label.id);
+                this.settings.cover_size = size;
+                ui.end_row();
+
+                ui.add_space(6.0);
+
+                // Density
+                this.jump_to(ui, "density", ui.cursor().min);
+                default_label(
+                    ui,
+                    "Density:",
+                    settings_default_value(SettingsTab::Appearance, "density"),
+                );
+                for (value, label) in [
+                    (freecamp_core::config::Density::Standard, "Standard"),
+                    (freecamp_core::config::Density::Compact, "Compact"),
+                    (freecamp_core::config::Density::UltraCompact, "Ultra-compact"),
+                ] {
+                    ui.selectable_value(&mut this.settings.density, value, label);
+                }
+                ui.end_row();
+
+                // Range selection
+                this.jump_to(ui, "range_selection", ui.cursor().min);
+                default_label(
+                    ui,
+                    "Range selection in release list:",
+                    settings_default_value(SettingsTab::Appearance, "range_selection"),
+                );
+                ui.selectable_value(
+                    &mut this.settings.range_selection,
+                    RangeSelection::Add,
+                    "Add",
+                );
+                ui.selectable_value(
+                    &mut this.settings.range_selection,
+                    RangeSelection::Invert,
+                    "Invert",
+                );
+                ui.end_row();
+
+                ui.add_space(6.0);
+
+                // Palette colors
+                for (field, label, default_color) in [
+                    ("palette_background", this.translator.t("label.background"), Color32::from_rgb(30, 30, 30)),
+                    ("palette_surface", this.translator.t("label.surface"), Color32::from_rgb(45, 45, 45)),
+                    ("palette_text", this.translator.t("label.text"), Color32::from_rgb(230, 230, 230)),
+                    ("palette_accent", this.translator.t("label.accent"), Color32::from_rgb(46, 160, 90)),
+                    ("palette_progress", this.translator.t("label.progress"), Color32::from_rgb(46, 160, 90)),
+                    ("palette_progress_alt", this.translator.t("label.progress_alt"), Color32::from_rgb(120, 220, 140)),
+                ] {
+                    this.jump_to(ui, field, ui.cursor().min);
+                    let lbl = default_label(
+                        ui,
+                        &label,
+                        settings_default_value(SettingsTab::Appearance, field),
+                    );
+                    let color_slot = match field {
+                        "palette_background" => &mut this.settings.palette.background,
+                        "palette_surface" => &mut this.settings.palette.surface,
+                        "palette_text" => &mut this.settings.palette.text,
+                        "palette_accent" => &mut this.settings.palette.accent,
+                        "palette_progress" => &mut this.settings.palette.progress,
+                        "palette_progress_alt" => &mut this.settings.palette.progress_alt,
+                        _ => unreachable!(),
+                    };
+                    color_row(ui, &label, color_slot, default_color);
+                    lbl.id;
+                    ui.end_row();
+                }
+
+                if ui.button("Reset palette").clicked() {
+                    this.settings.palette = Default::default();
+                }
+                ui.end_row();
+
+                // Status icon colours
+                for (field, label) in [
+                    ("status_yellow", "Yellow (link / paid)"),
+                    ("status_red", "Red (copyright / unavailable)"),
+                    ("status_blue", "Blue (Creative Commons)"),
+                    ("status_green", "Green (available / free)"),
+                    ("status_orange", "Orange (partial)"),
+                    ("status_purple", "Purple (delegated / packages)"),
+                    ("status_pink", "Pink (track artwork)"),
+                    ("status_neutral", "Neutral (info)"),
+                ] {
+                    this.jump_to(ui, field, ui.cursor().min);
+                    let lbl = default_label(
+                        ui,
+                        label,
+                        settings_default_value(SettingsTab::Appearance, field),
+                    );
+                    let color_slot = match field {
+                        "status_yellow" => &mut this.settings.status_colors.yellow,
+                        "status_red" => &mut this.settings.status_colors.red,
+                        "status_blue" => &mut this.settings.status_colors.blue,
+                        "status_green" => &mut this.settings.status_colors.green,
+                        "status_orange" => &mut this.settings.status_colors.orange,
+                        "status_purple" => &mut this.settings.status_colors.purple,
+                        "status_pink" => &mut this.settings.status_colors.pink,
+                        "status_neutral" => &mut this.settings.status_colors.neutral,
+                        _ => unreachable!(),
+                    };
+                    status_color_row(ui, label, color_slot);
+                    lbl.id;
+                    ui.end_row();
+                }
+
+                if ui.button("Reset status colours").clicked() {
+                    this.settings.status_colors = Default::default();
+                }
+                ui.end_row();
+
+                // Progress gradient
+                this.jump_to(ui, "progress_gradient", ui.cursor().min);
+                let gradient_label = default_label(
+                    ui,
+                    this.translator.t("label.gradient"),
+                    settings_default_value(SettingsTab::Appearance, "progress_gradient"),
+                );
+                let mut g = this.settings.progress_style.gradient.clone();
+                let gradient_combo = egui::ComboBox::from_id_salt("gradient")
+                    .selected_text(if g.is_empty() { "none" } else { &g })
+                    .show_ui(ui, |ui| {
+                        for v in ["none", "horizontal", "vertical"] {
+                            ui.selectable_value(&mut g, v.to_string(), v);
+                        }
+                    });
+                gradient_combo.response.labelled_by(gradient_label.id);
+                this.settings.progress_style.gradient = g;
+                ui.end_row();
+
+                // Progress preset
+                this.jump_to(ui, "progress_preset", ui.cursor().min);
+                let preset_label = default_label(
+                    ui,
+                    this.translator.t("label.preset"),
+                    settings_default_value(SettingsTab::Appearance, "progress_preset"),
+                );
+                let preset_resp = ui.add(
+                    egui::TextEdit::singleline(
+                        &mut this.settings.progress_style.preset,
+                    )
+                    .desired_width(160.0),
+                );
+                preset_resp.labelled_by(preset_label.id);
+                ui.end_row();
+            });
+    }
+
+    /// Render the Downloads tab as a data-sheet grid.
+    fn settings_downloads_ui(&mut self, ui: &mut egui::Ui) {
+        let this = self;
+        egui::Grid::new("settings_downloads")
+            .num_columns(2)
+            .spacing([20.0, 4.0])
+            .show(ui, |ui| {
+                // Concurrent files
+                this.jump_to(ui, "concurrent_files", ui.cursor().min);
+                this.jump_to(ui, "connections_per_file", ui.cursor().min);
+                let conc_label = default_label(
+                    ui,
+                    "Concurrent files:",
+                    settings_default_value(SettingsTab::Downloads, "concurrent_files"),
+                );
+                let conc_resp = ui.add(
+                    egui::DragValue::new(
+                        &mut this.settings.download.max_concurrent_files,
+                    )
+                    .range(1..=16),
+                );
+                conc_resp.labelled_by(conc_label.id);
+                ui.end_row();
+
+                // Connections per file
+                let conn_label = default_label(
+                    ui,
+                    "Connections/file:",
+                    settings_default_value(SettingsTab::Downloads, "connections_per_file"),
+                );
+                let conn_resp = ui.add(
+                    egui::DragValue::new(
+                        &mut this.settings.download.max_connections_per_file,
+                    )
+                    .range(1..=16),
+                );
+                conn_resp.labelled_by(conn_label.id);
+                ui.end_row();
+
+                // Retries
+                this.jump_to(ui, "retries", ui.cursor().min);
+                this.jump_to(ui, "retry_cooldown", ui.cursor().min);
+                this.jump_to(ui, "resume_downloads", ui.cursor().min);
+                let retries_label = default_label(
+                    ui,
+                    "Retries:",
+                    settings_default_value(SettingsTab::Downloads, "retries"),
+                );
+                let retries_resp = ui.add(
+                    egui::DragValue::new(
+                        &mut this.settings.download.max_retries,
+                    )
+                    .range(0..=20),
+                );
+                retries_resp.labelled_by(retries_label.id);
+                ui.end_row();
+
+                // Cooldown
+                let cooldown_label = default_label(
+                    ui,
+                    "Cooldown (s):",
+                    settings_default_value(SettingsTab::Downloads, "retry_cooldown"),
+                );
+                let cooldown_resp = ui.add(
+                    egui::DragValue::new(
+                        &mut this.settings.download.retry_cooldown_secs,
+                    )
+                    .range(0..=120),
+                );
+                cooldown_resp.labelled_by(cooldown_label.id);
+                ui.end_row();
+
+                // Resume
+                default_label(
+                    ui,
+                    "Resume:",
+                    settings_default_value(SettingsTab::Downloads, "resume_downloads"),
+                );
+                ui.checkbox(&mut this.settings.download.resume, "");
+                ui.end_row();
+
+                // Delete incomplete
+                this.jump_to(ui, "delete_incomplete", ui.cursor().min);
+                default_label(
+                    ui,
+                    "Delete incomplete on failure:",
+                    settings_default_value(SettingsTab::Downloads, "delete_incomplete"),
+                );
+                ui.checkbox(
+                    &mut this.settings.download.delete_incomplete_on_failure,
+                    "",
+                );
+                ui.end_row();
+
+                ui.add_space(6.0);
+                ui.label("Tags:");
+                ui.end_row();
+
+                // Modify tags
+                this.jump_to(ui, "tags_modify", ui.cursor().min);
+                default_label(
+                    ui,
+                    "Modify tags:",
+                    settings_default_value(SettingsTab::Downloads, "tags_modify"),
+                );
+                ui.checkbox(&mut this.settings.tags.modify_tags, "");
+                ui.end_row();
+
+                // Write info.txt
+                this.jump_to(ui, "tags_info_txt", ui.cursor().min);
+                default_label(
+                    ui,
+                    "Write info.txt:",
+                    settings_default_value(SettingsTab::Downloads, "tags_info_txt"),
+                );
+                ui.checkbox(&mut this.settings.tags.write_info_txt, "");
+                ui.end_row();
+            });
+    }
+
+    /// Render the Artwork tab as a data-sheet grid.
+    fn settings_artwork_ui(&mut self, ui: &mut egui::Ui) {
+        let this = self;
+        ui.add_space(8.0);
+        egui::Grid::new("settings_artwork")
+            .num_columns(2)
+            .spacing([20.0, 4.0])
+            .show(ui, |ui| {
+                // Save cover in folder
+                this.jump_to(ui, "save_in_folder", ui.cursor().min);
+                default_label(
+                    ui,
+                    "Save cover in folder:",
+                    settings_default_value(SettingsTab::Artwork, "save_in_folder"),
+                );
+                ui.checkbox(&mut this.settings.artwork.save_in_folder, "");
+                ui.end_row();
+
+                // Embed cover in tags
+                this.jump_to(ui, "save_in_tags", ui.cursor().min);
+                default_label(
+                    ui,
+                    "Embed cover in tags:",
+                    settings_default_value(SettingsTab::Artwork, "save_in_tags"),
+                );
+                ui.checkbox(&mut this.settings.artwork.save_in_tags, "");
+                ui.end_row();
+
+                // Save per-track covers
+                this.jump_to(ui, "save_track_covers", ui.cursor().min);
+                default_label(
+                    ui,
+                    "Save per-track covers:",
+                    settings_default_value(SettingsTab::Artwork, "save_track_covers"),
+                );
+                ui.checkbox(&mut this.settings.artwork.save_track_covers, "");
+                ui.end_row();
+
+                // Save extra artwork
+                this.jump_to(ui, "save_extra_artwork", ui.cursor().min);
+                default_label(
+                    ui,
+                    "Save extra artwork:",
+                    settings_default_value(SettingsTab::Artwork, "save_extra_artwork"),
+                );
+                ui.checkbox(&mut this.settings.artwork.save_extra_artwork, "");
+                ui.end_row();
+
+                // Save profile image
+                this.jump_to(ui, "save_profile_image", ui.cursor().min);
+                default_label(
+                    ui,
+                    "Save profile image:",
+                    settings_default_value(SettingsTab::Artwork, "save_profile_image"),
+                );
+                ui.checkbox(&mut this.settings.artwork.save_profile_image, "");
+                ui.end_row();
+
+                // Save top bar image
+                this.jump_to(ui, "save_top_bar_image", ui.cursor().min);
+                default_label(
+                    ui,
+                    "Save top bar image:",
+                    settings_default_value(SettingsTab::Artwork, "save_top_bar_image"),
+                );
+                ui.checkbox(&mut this.settings.artwork.save_top_bar_image, "");
+                ui.end_row();
+
+                ui.add_space(6.0);
+
+                // Strip alpha covers
+                this.jump_to(ui, "strip_alpha_covers", ui.cursor().min);
+                default_label(
+                    ui,
+                    "Strip alpha: covers:",
+                    settings_default_value(SettingsTab::Artwork, "strip_alpha_covers"),
+                );
+                ui.checkbox(&mut this.settings.artwork.strip_alpha_covers, "");
+                ui.end_row();
+
+                // Strip alpha extra
+                this.jump_to(ui, "strip_alpha_extra", ui.cursor().min);
+                default_label(
+                    ui,
+                    "Strip alpha: extra:",
+                    settings_default_value(SettingsTab::Artwork, "strip_alpha_extra"),
+                );
+                ui.checkbox(&mut this.settings.artwork.strip_alpha_extra, "");
+                ui.end_row();
+
+                // Strip alpha misc
+                this.jump_to(ui, "strip_alpha_misc", ui.cursor().min);
+                default_label(
+                    ui,
+                    "Strip alpha: misc:",
+                    settings_default_value(SettingsTab::Artwork, "strip_alpha_misc"),
+                );
+                ui.checkbox(&mut this.settings.artwork.strip_alpha_misc, "");
+                ui.end_row();
+
+                // Alpha background
+                let bg = this.settings.artwork.png_alpha_background;
+                this.jump_to(ui, "alpha_background", ui.cursor().min);
+                let alpha_label = default_label(
+                    ui,
+                    "Alpha background:",
+                    settings_default_value(SettingsTab::Artwork, "alpha_background"),
+                );
+                let mut rgb = egui::Color32::from_rgb(bg[0], bg[1], bg[2]);
+                ui.color_edit_button_srgba(&mut rgb);
+                this.settings.artwork.png_alpha_background =
+                    [rgb.r(), rgb.g(), rgb.b()];
+                alpha_label.id;
+                ui.end_row();
+            });
+    }
+
+    /// Render the Free tab as a data-sheet grid.
+    fn settings_free_ui(&mut self, ui: &mut egui::Ui) {
+        let this = self;
+        ui.add_space(8.0);
+        egui::Grid::new("settings_free")
+            .num_columns(2)
+            .spacing([20.0, 4.0])
+            .show(ui, |ui| {
+                // Format
+                default_label(
+                    ui,
+                    "Format:",
+                    settings_default_value(SettingsTab::Free, "free_format"),
+                );
+                let mut fmt = this.settings.free.format.clone();
+                this.jump_to(ui, "free_format", ui.cursor().min);
+                egui::ComboBox::from_id_salt("free_format")
+                    .selected_text(if fmt.is_empty() { "FLAC" } else { &fmt })
+                    .show_ui(ui, |ui| {
+                        for v in [
+                            "FLAC", "MP3 V0", "MP3 320", "AAC", "OGG",
+                            "ALAC", "WAV", "AIFF",
+                        ] {
+                            ui.selectable_value(&mut fmt, v.to_string(), v);
+                        }
+                    });
+                this.settings.free.format = fmt;
+                ui.end_row();
+
+                // Free List limit
+                this.jump_to(ui, "free_limit", ui.cursor().min);
+                default_label(
+                    ui,
+                    "Free List limit:",
+                    settings_default_value(SettingsTab::Free, "free_limit"),
+                );
+                let mut limit = this.settings.free.list_limit;
+                ui.add(
+                    egui::DragValue::new(&mut limit)
+                        .range(1..=9999)
+                        .speed(10),
+                );
+                this.settings.free.list_limit = limit;
+                ui.label("(unique releases, default 1000)");
+                ui.end_row();
+
+                // Country
+                default_label(
+                    ui,
+                    "Country:",
+                    settings_default_value(SettingsTab::Free, "free_country"),
+                );
+                let mut country = this.settings.free.country.clone();
+                this.jump_to(ui, "free_country", ui.cursor().min);
+                egui::ComboBox::from_id_salt("free_country")
+                    .selected_text(if country.is_empty() { "United States" } else { &country })
+                    .show_ui(ui, |ui| {
+                        for v in COUNTRIES {
+                            ui.selectable_value(&mut country, v.to_string(), *v);
+                        }
+                    });
+                this.settings.free.country = country;
+                ui.end_row();
+
+                // Postcode
+                let postcode_label = default_label(
+                    ui,
+                    "Postcode:",
+                    settings_default_value(SettingsTab::Free, "free_postcode"),
+                );
+                this.jump_to(ui, "free_postcode", ui.cursor().min);
+                let postcode_resp = ui.add(
+                    egui::TextEdit::singleline(
+                        &mut this.settings.free.postcode,
+                    )
+                    .desired_width(120.0),
+                );
+                postcode_resp.labelled_by(postcode_label.id);
+                ui.end_row();
+
+                // Mail providers
+                this.jump_to(ui, "mail_providers", ui.cursor().min);
+                default_label(
+                    ui,
+                    "Mail providers:",
+                    settings_default_value(SettingsTab::Free, "mail_providers"),
+                );
+                let mut provider_changed = false;
+                for (key, label) in [
+                    ("guerrillamail", "Guerrilla Mail"),
+                    ("mail.tm", "Mail.tm"),
+                    ("1secmail", "1SecMail"),
+                ] {
+                    let mut checked = this
+                        .settings
+                        .free
+                        .mail_providers
+                        .iter()
+                        .any(|p| p == key);
+                    if ui.checkbox(&mut checked, label).changed() {
+                        provider_changed = true;
+                        if checked {
+                            if !this
+                                .settings
+                                .free
+                                .mail_providers
+                                .iter()
+                                .any(|p| p == key)
+                            {
+                                this.settings
+                                    .free
+                                    .mail_providers
+                                    .push(key.to_string());
+                            }
+                        } else {
+                            this.settings
+                                .free
+                                .mail_providers
+                                .retain(|p| p != key);
+                        }
+                    }
+                }
+                if provider_changed
+                    && this.settings.free.mail_providers.is_empty()
+                {
+                    this.settings
+                        .free
+                        .mail_providers
+                        .push("guerrillamail".to_string());
+                }
+                ui.end_row();
+            });
+    }
+
+    /// Render the Config tab as a data-sheet grid.
+    fn settings_config_ui(&mut self, ui: &mut egui::Ui) {
+        let this = self;
+        ui.add_space(8.0);
+        egui::Grid::new("settings_config")
+            .num_columns(2)
+            .spacing([20.0, 4.0])
+            .show(ui, |ui| {
+                // Language
+                let language_label = ui.label("Language:");
+                this.jump_to(ui, "language", ui.cursor().min);
+                let language_resp = ui.add(
+                    egui::TextEdit::singleline(
+                        &mut this.settings.language,
+                    )
+                    .desired_width(100.0),
+                );
+                language_resp.labelled_by(language_label.id);
+                ui.end_row();
+
+                ui.add_space(8.0);
+
+                // Status
+                default_label(
+                    ui,
+                    this.translator.t("label.status"),
+                    settings_default_value(SettingsTab::Config, "language"),
+                );
+                ui.label(this.auth_state_label());
+                if let Some(u) = this.auth_username.clone() {
+                    ui.label(format!("({u})"));
+                }
+                ui.end_row();
+
+                // Login credentials
+                this.jump_to(ui, "bandcamp_login", ui.cursor().min);
+                ui.add_enabled(
+                    !this.auth_busy(),
+                    egui::TextEdit::singleline(
+                        &mut this.login_username,
+                    )
+                    .hint_text(this.translator.t("label.username"))
+                    .desired_width(220.0),
+                );
+                ui.add_enabled(
+                    !this.auth_busy(),
+                    egui::TextEdit::singleline(
+                        &mut this.login_password,
+                    )
+                    .password(true)
+                    .hint_text(this.translator.t("label.password"))
+                    .desired_width(220.0),
+                );
+                if ui
+                    .add_enabled(
+                        !this.auth_busy(),
+                        egui::Button::new("Log in"),
+                    )
+                    .clicked()
+                {
+                    this.try_start_login();
+                }
+                let can_logout =
+                    this.auth_state != worker::AuthState::NotLoggedIn;
+                if ui
+                    .add_enabled(
+                        can_logout,
+                        egui::Button::new("Log out"),
+                    )
+                    .clicked()
+                {
+                    this.logout();
+                }
+                ui.end_row();
+
+                if let Some(m) = this.auth_message.clone() {
+                    ui.label(
+                        RichText::new(m)
+                            .color(Color32::from_rgb(220, 120, 80)),
+                    );
+                    ui.end_row();
+                }
+
+                if this.auth_state
+                    == worker::AuthState::WaitingEmailConfirmation
+                {
+                    ui.label(
+                        this.translator.t("auth.confirm_instructions"),
+                    );
+                    ui.end_row();
+                    ui.horizontal(|ui| {
+                        ui.add_enabled(
+                            !this.auth_busy(),
+                            egui::TextEdit::singleline(
+                                &mut this.confirm_link_input,
+                            )
+                            .desired_width(520.0),
+                        );
+                        if ui
+                            .add_enabled(
+                                !this.auth_busy(),
+                                egui::Button::new(
+                                    this.translator
+                                        .t("auth.confirm_button"),
+                                ),
+                            )
+                            .clicked()
+                        {
+                            this.try_confirm_login_link();
+                        }
+                    });
+                    ui.end_row();
+                }
+
+                ui.label(
+                    RichText::new(
+                        this.translator.t("auth.manual_identity"),
+                    )
+                    .weak(),
+                );
+                ui.end_row();
+
+                // Identity
+                default_label(
+                    ui,
+                    this.translator.t("label.identity"),
+                    settings_default_value(SettingsTab::Config, "language"),
+                );
+                this.jump_to(ui, "bandcamp_identity", ui.cursor().min);
+                ui.add(
+                    egui::TextEdit::singleline(
+                        &mut this.identity_input,
+                    )
+                    .password(true)
+                    .desired_width(300.0),
+                );
+                if ui.button("Save identity").clicked() {
+                    let (storage, _exe) = this.auth_dirs();
+                    let value = this.identity_input.trim().to_string();
+                    let result = if value.is_empty() {
+                        freecamp_core::auth::clear_identity(&storage);
+                        Ok(())
+                    } else {
+                        freecamp_core::auth::save_identity(
+                            &storage, &value,
+                        )
+                    };
+                    match result {
+                        Ok(()) => {
+                            this.auth_state = if value.is_empty() {
+                                worker::AuthState::NotLoggedIn
+                            } else {
+                                worker::AuthState::LoggedIn
+                            };
+                            this.auth_username = None;
+                            this.push_log(
+                                LogLevel::Info,
+                                this.translator
+                                    .t("status.identity_saved"),
+                            );
+                            if !value.is_empty() {
+                                this.maybe_auto_fetch_collection();
+                            }
+                        }
+                        Err(e) => this.push_log(
+                            LogLevel::Error,
+                            format!("save identity: {e}"),
+                        ),
+                    }
+                }
+                ui.end_row();
+
+                // Location
+                default_label(
+                    ui,
+                    this.translator.t("label.location"),
+                    settings_default_value(SettingsTab::Config, "config_location"),
+                );
+                let mut loc = this.settings.location;
+                this.jump_to(ui, "config_location", ui.cursor().min);
+                egui::ComboBox::from_id_salt("config_location")
+                    .selected_text(format!("{loc:?}"))
+                    .show_ui(ui, |ui| {
+                        use freecamp_core::config::ConfigLocation;
+                        ui.selectable_value(
+                            &mut loc,
+                            ConfigLocation::Portable,
+                            "Portable",
+                        );
+                        ui.selectable_value(
+                            &mut loc,
+                            ConfigLocation::User,
+                            "User",
+                        );
+                    });
+                this.settings.location = loc;
+                ui.end_row();
+
+                ui.label(
+                    RichText::new(this.config_path().display().to_string())
+                        .small()
+                        .color(ui.visuals().weak_text_color()),
+                );
+                ui.end_row();
+
+                ui.add_space(10.0);
+                this.jump_to(ui, "remembered_confirmations", ui.cursor().min);
+                ui.heading("Remembered confirmations");
+                ui.end_row();
+
+                let confirms = this
+                    .ledger
+                    .as_ref()
+                    .and_then(|l| l.all_confirms().ok())
+                    .unwrap_or_default();
+                if confirms.is_empty() {
+                    ui.label("None remembered.");
+                    ui.end_row();
+                } else {
+                    let mut reset_slug: Option<String> = None;
+                    for (slug, choice) in &confirms {
+                        ui.horizontal(|ui| {
+                            ui.label(format!(
+                                "{slug}: {}",
+                                if *choice { "Yes" } else { "No" }
+                            ));
+                            if ui.button("Reset").clicked() {
+                                reset_slug = Some(slug.clone());
+                            }
+                        });
+                        ui.end_row();
+                    }
+                    if let Some(slug) = reset_slug {
+                        if let Some(l) = &this.ledger {
+                            let _ = l.clear_confirm(&slug);
+                        }
+                    }
+                    if ui.button("Reset all").clicked() {
+                        if let Some(l) = &this.ledger {
+                            for (slug, _) in &confirms {
+                                let _ = l.clear_confirm(slug);
+                            }
+                        }
+                    }
+                    ui.end_row();
+                }
+            });
+    }
+
+    /// Render the Defaults tab.
+    fn settings_defaults_ui(&mut self, ui: &mut egui::Ui) {
+        let this = self;
+        ui.add_space(8.0);
+        ui.label(
+            "Reset every setting to its factory default value. \
+             This does not remove downloaded files, the download \
+             ledger, your collection, credentials, or any other \
+             user data — only application settings are reset.",
+        );
+        ui.add_space(8.0);
+        if ui.button("Reset to default").clicked() {
+            this.settings = freecamp_core::config::Settings::default();
+            this.dark = crate::theme::theme_is_dark(this.settings.theme);
+            this.metadata = default_metadata();
+            this.metadata_focus_sig.clear();
+            this.link_ratio = this.settings.window.link_ratio;
+            this.save_settings();
+            this.push_log(
+                crate::worker::LogLevel::Info,
+                "settings reset to factory defaults".to_string(),
+            );
+        }
+    }
+
     pub(crate) fn about_ui(&mut self, ctx: &egui::Context) {
         if !self.show_about {
             return;
