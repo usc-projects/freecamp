@@ -9,6 +9,7 @@
 
 mod dialogs;
 mod layout;
+mod modal_window;
 mod panels;
 mod table;
 mod theme;
@@ -442,6 +443,9 @@ struct FreecampApp {
 
     dark: bool,
     show_settings: bool,
+    show_settings_was_open: bool,
+    show_about: bool,
+    show_about_was_open: bool,
     paused: bool,
     ledger: Option<Arc<freecamp_core::ledger::Ledger>>,
     bytes_progress: HashMap<String, (u64, u64)>,
@@ -468,7 +472,6 @@ struct FreecampApp {
     settings_search: String,
     /// Pending jump-to-field target after a search-result click.
     settings_jump: Option<&'static str>,
-    show_about: bool,
     /// Last seen root-minimized states, used to sync the native
     /// Settings/About windows with the owner window (minimize and
     /// restore follow the owner; see dialogs.rs).
@@ -581,6 +584,9 @@ impl FreecampApp {
             cover_enabled: true,
             dark,
             show_settings: false,
+            show_settings_was_open: false,
+            show_about: false,
+            show_about_was_open: false,
             paused: false,
             ledger,
             bytes_progress: HashMap::new(),
@@ -607,7 +613,6 @@ impl FreecampApp {
             settings_tab: SettingsTab::Appearance,
             settings_search: String::new(),
             settings_jump: None,
-            show_about: false,
             settings_parent_minimized: false,
             about_parent_minimized: false,
             icons: HashMap::new(),
@@ -3388,6 +3393,18 @@ impl eframe::App for FreecampApp {
                     );
                 });
         }
+
+        // Modal window lifecycle: track transitions and notify platform.
+        if self.show_settings_was_open && !self.show_settings {
+            crate::modal_window::modal_end(egui::ViewportId::from_hash_of(
+                "freecamp_settings",
+            ));
+        }
+        self.show_settings_was_open = self.show_settings;
+        if self.show_about_was_open && !self.show_about {
+            crate::modal_window::modal_end(egui::ViewportId::from_hash_of("freecamp_about"));
+        }
+        self.show_about_was_open = self.show_about;
 
         self.settings_ui(ui.ctx());
         self.about_ui(ui.ctx());

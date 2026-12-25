@@ -775,12 +775,14 @@ impl crate::FreecampApp {
         if !self.show_settings {
             return;
         }
+        let settings_viewport_id = egui::ViewportId::from_hash_of("freecamp_settings");
+        crate::modal_window::modal_begin(settings_viewport_id);
         // Immediate-apply model: edits go directly into live settings and
         // are persisted on every change. No draft, no Apply/Cancel round-trip.
         let settings_before = self.settings.clone();
         sync_dialog_with_owner(
             ctx,
-            egui::ViewportId::from_hash_of("freecamp_settings"),
+            settings_viewport_id,
             &mut self.settings_parent_minimized,
         );
         let this = self;
@@ -809,6 +811,7 @@ impl crate::FreecampApp {
                     || ui.ctx().input(|i| i.viewport().close_requested())
                 {
                     this.show_settings = false;
+                    crate::modal_window::modal_end(settings_viewport_id);
                     return;
                 }
                 let this = &mut *this;
@@ -1634,12 +1637,14 @@ impl crate::FreecampApp {
         if !self.show_about {
             return;
         }
+        let about_viewport_id = egui::ViewportId::from_hash_of("freecamp_about");
+        crate::modal_window::modal_begin(about_viewport_id);
         // Separate native top-level window (acceptance corrections
         // §5): fixed size, no maximize, movable anywhere, kept above
         // the owner (see the modality note in `settings_ui`).
         sync_dialog_with_owner(
             ctx,
-            egui::ViewportId::from_hash_of("freecamp_about"),
+            about_viewport_id,
             &mut self.about_parent_minimized,
         );
         let this = self;
@@ -1665,6 +1670,7 @@ impl crate::FreecampApp {
                     || ui.ctx().input(|i| i.viewport().close_requested())
                 {
                     this.show_about = false;
+                    crate::modal_window::modal_end(about_viewport_id);
                     return;
                 }
                 let this = &mut *this;
