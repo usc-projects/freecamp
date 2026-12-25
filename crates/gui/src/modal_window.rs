@@ -20,7 +20,10 @@ use std::collections::HashSet;
 use std::sync::{Mutex, OnceLock};
 
 use egui::ViewportId;
-use tracing::{debug, warn};
+use tracing::warn;
+
+#[cfg(windows)]
+use tracing::debug;
 
 static MODAL_STATE: OnceLock<ModalState> = OnceLock::new();
 
@@ -75,7 +78,7 @@ pub(crate) fn modal_end(viewport_id: ViewportId) {
 
 /// Check whether any modal dialog is currently open.
 pub(crate) fn is_modal_open() -> bool {
-    modal_state().inner.lock().unwrap().open.len() > 0
+    !modal_state().inner.lock().unwrap().open.is_empty()
 }
 
 // ---------------------------------------------------------------------------

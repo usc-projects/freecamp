@@ -5532,13 +5532,12 @@ mod tests {
         }
     }
     #[test]
-    fn sidebar_layout_edits_stage_into_draft_only() {
+    fn sidebar_layout_edits_apply_immediately() {
         let mut app = FreecampApp::new(
-            PathBuf::from("/tmp/freecamp-draft-test.toml"),
+            PathBuf::from("/tmp/freecamp-immediate-test.toml"),
             freecamp_core::config::Settings::default(),
             None,
         );
-        let active_before = app.settings.tags.field_order.clone();
         app.metadata.push(MetadataField {
             name: "CustomField".into(),
             slug: "custom_field".into(),
@@ -5549,6 +5548,13 @@ mod tests {
         // Edits land directly in active settings (immediate apply).
         app.settings_mut().pattern = "%album%".to_string();
         assert_eq!(app.settings.pattern, "%album%");
+        // The custom field was staged into settings.custom_fields.
+        assert!(app
+            .settings
+            .tags
+            .custom_fields
+            .iter()
+            .any(|f| f.display_name == "CustomField"));
     }
     fn test_album(
         title: &str,
