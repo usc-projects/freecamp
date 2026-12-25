@@ -37,6 +37,7 @@ pub(crate) enum SettingsTab {
     Artwork,
     Free,
     Config,
+    Defaults,
 }
 
 pub(crate) fn settings_tab_label(tab: SettingsTab) -> &'static str {
@@ -46,6 +47,7 @@ pub(crate) fn settings_tab_label(tab: SettingsTab) -> &'static str {
         SettingsTab::Artwork => "Artwork",
         SettingsTab::Free => "Free downloads",
         SettingsTab::Config => "Configuration",
+        SettingsTab::Defaults => "Defaults",
     }
 }
 
@@ -411,6 +413,13 @@ pub(crate) const SETTINGS_INDEX: &[SettingsIndexEntry] = &[
         description: "Stored answers to removal confirmations; reset them here.",
         keywords: "confirmations remembered reset forget подтверждение сброс",
     },
+    SettingsIndexEntry {
+        tab: SettingsTab::Defaults,
+        field: "reset_defaults",
+        title: "Reset to default",
+        description: "Reset all settings to factory defaults.",
+        keywords: "reset default factory сброс настройки по умолчанию",
+    },
 ];
 
 /// Settings search (redesign §7.3): case-insensitive, partial matches;
@@ -679,18 +688,9 @@ impl crate::FreecampApp {
         if !self.show_settings {
             return;
         }
-        // Draft model: ensure a staged copy exists and swap it into the
-        // live `settings` slot for the dialog's bindings. Swapped back at
-        // the end of this call; Apply commits, Cancel/close discards.
-        if self.settings_draft.is_none() {
-            self.settings_draft = Some(self.settings.clone());
-        }
-        if !self.draft_swapped {
-            let draft = self.settings_draft.as_mut().expect("draft exists");
-            std::mem::swap(&mut self.settings, draft);
-            self.draft_swapped = true;
-        }
-        self.settings_decision = None;
+        // Immediate-apply model: edits go directly into live settings and
+        // are persisted on every change. No draft, no Apply/Cancel round-trip.
+        let settings_before = self.settings.clone();
         sync_dialog_with_owner(
             ctx,
             egui::ViewportId::from_hash_of("freecamp_settings"),
@@ -722,7 +722,6 @@ impl crate::FreecampApp {
                     || ui.ctx().input(|i| i.viewport().close_requested())
                 {
                     this.show_settings = false;
-                    this.settings_decision = Some(false);
                     return;
                 }
                 let this = &mut *this;
@@ -733,17 +732,29 @@ impl crate::FreecampApp {
                             |ui| {
                                 ui.add_space(8.0);
                                 ui.vertical(|ui| {
+                                    // True tabs: active tab fills and merges
+                                    // visually with the content area.
                                     for (tab, label) in [
                                         (SettingsTab::Appearance, "Appearance"),
                                         (SettingsTab::Downloads, "Downloads"),
                                         (SettingsTab::Artwork, "Artwork"),
                                         (SettingsTab::Free, "Free downloads"),
                                         (SettingsTab::Config, "Configuration"),
+                                        (SettingsTab::Defaults, "Defaults"),
                                     ] {
-                                        if ui
-                                            .selectable_label(this.settings_tab == tab, label)
-                                            .clicked()
-                                        {
+                                        let active = this.settings_tab == tab;
+                                        let btn = egui::Button::new(label);
+                                        let btn = if active {
+                                            btn.fill(
+                                                ui.visuals()
+                                                    .selection
+                                                    .bg_fill
+                                                    .gamma_multiply(0.35),
+                                            )
+                                        } else {
+                                            btn
+                                        };
+                                        if ui.add(btn).clicked() {
                                             this.settings_tab = tab;
                                         }
                                     }
@@ -1478,60 +1489,41 @@ impl crate::FreecampApp {
                                             }
                                         }
                                     }
+                                    SettingsTab::Defaults => {
+                                        ui.add_space(8.0);
+                                        ui.label(
+                                            "Reset every setting to its factory default value. \
+                                             This does not remove downloaded files, the download \
+                                             ledger, your collection, credentials, or any other \
+                                             user data — only application settings are reset.",
+                                        );
+                                        ui.add_space(8.0);
+                                        if ui.button("Reset to default").clicked() {
+                                            this.settings = freecamp_core::config::Settings::default();
+                                            this.dark = crate::theme::theme_is_dark(this.settings.theme);
+                                            this.metadata = default_metadata();
+                                            this.metadata_focus_sig.clear();
+                                            this.link_ratio = this.settings.window.link_ratio;
+                                            this.save_settings();
+                                            this.push_log(
+                                                crate::worker::LogLevel::Info,
+                                                "settings reset to factory defaults".to_string(),
+                                            );
+                                        }
+                                    }
                                 }
                                 }
                             });
-                        ui.separator();
-                        // Footer actions anchored to the bottom-right
-                        // (Defaults, Cancel, Apply left-to-right).
-                        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                            if ui.button(this.translator.t("button.apply")).clicked() {
-                                this.settings_decision = Some(true);
-                                this.show_settings = false;
-                            }
-                            if ui.button("Cancel").clicked() {
-                                this.settings_decision = Some(false);
-                                this.show_settings = false;
-                            }
-                            ui.menu_button("Defaults", |ui| {
-                                if ui.button("Restore initial settings").clicked() {
-                                    this.settings = Default::default();
-                                    this.dark = theme_is_dark(this.settings.theme);
-                                    this.link_ratio = this.settings.window.link_ratio;
-                                    this.metadata = default_metadata();
-                                    this.metadata_focus_sig.clear();
-                                    ui.close();
-                                }
-                            });
-                        });
-                        });
-                    });
-            },
-        );
-        if this.draft_swapped {
-            let draft = this.settings_draft.as_mut().expect("draft exists");
-            std::mem::swap(&mut this.settings, draft);
-            this.draft_swapped = false;
+            });
+        });
+        });
+        // Immediate apply: persist any changes made in this session.
+        if this.settings != settings_before {
+            this.save_settings();
         }
-        match this.settings_decision.take() {
-            Some(true) => {
-                if let Some(active) = this.settings_draft.take() {
-                    this.settings = active;
-                }
-                this.apply_settings_draft();
-            }
-            Some(false) => {
-                this.settings_draft = None;
-                this.rebuild_metadata_from_settings();
-                this.refresh_metadata_values();
-            }
-            None => {
-                if !this.show_settings {
-                    this.settings_draft = None;
-                    this.rebuild_metadata_from_settings();
-                    this.refresh_metadata_values();
-                }
-            }
+        if settings_before.tags.field_order != this.settings.tags.field_order {
+            this.rebuild_metadata_from_settings();
+            this.refresh_metadata_values();
         }
     }
 

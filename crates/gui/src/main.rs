@@ -442,11 +442,6 @@ struct FreecampApp {
 
     dark: bool,
     show_settings: bool,
-    /// Staged settings draft (Settings dialog + sidebar layout edits).
-    /// Applied explicitly; discarded on Cancel/close-without-Apply.
-    settings_draft: Option<freecamp_core::config::Settings>,
-    draft_swapped: bool,
-    settings_decision: Option<bool>,
     paused: bool,
     ledger: Option<Arc<freecamp_core::ledger::Ledger>>,
     bytes_progress: HashMap<String, (u64, u64)>,
@@ -586,9 +581,6 @@ impl FreecampApp {
             cover_enabled: true,
             dark,
             show_settings: false,
-            settings_draft: None,
-            draft_swapped: false,
-            settings_decision: None,
             paused: false,
             ledger,
             bytes_progress: HashMap::new(),
@@ -1224,6 +1216,7 @@ impl FreecampApp {
             SettingsTab::Artwork => "artwork".into(),
             SettingsTab::Free => "free".into(),
             SettingsTab::Config => "config".into(),
+            SettingsTab::Defaults => "defaults".into(),
         };
         snap.filter = self.filter.clone();
         snap.sort_col = match self.sort_col {
@@ -1261,19 +1254,35 @@ impl FreecampApp {
         }
     }
 
-    /// Staged settings draft accessor (created lazily from active settings).
-    fn draft_mut(&mut self) -> &mut freecamp_core::config::Settings {
-        self.settings_draft
-            .get_or_insert_with(|| self.settings.clone())
+    /// The settings object GUI edits should bind to: the live settings
+    /// (applied immediately, persisted to disk on every change).
+    fn settings_mut(&mut self) -> &mut freecamp_core::config::Settings {
+        &mut self.settings
     }
 
-    /// The settings object GUI edits should bind to: the draft view while
-    /// the Settings dialog holds the swap, otherwise the staged draft.
-    fn edit_settings(&mut self) -> &mut freecamp_core::config::Settings {
-        if self.draft_swapped {
-            &mut self.settings
+    /// Persist settings to disk immediately and notify the worker.
+    /// Called whenever any setting changes so there is no draft model
+    /// and no Apply/Cancel round-trip.
+    fn save_settings(&mut self) {
+        if self.settings.download_path.trim().is_empty() {
+            self.settings.download_path = default_download_dir();
+        }
+        if self.settings.free.mail_providers.is_empty() {
+            self.settings
+                .free
+                .mail_providers
+                .push("guerrillamail".to_string());
+        }
+        if let Err(e) = freecamp_core::config::save(&self.config_path(), &self.settings) {
+            self.push_log(
+                crate::worker::LogLevel::Error,
+                format!("settings save failed: {e}"),
+            );
         } else {
-            self.draft_mut()
+            self.worker
+                .send(crate::worker::Command::UpdateSettings(Box::new(
+                    self.settings.clone(),
+                )));
         }
     }
 
@@ -1283,7 +1292,7 @@ impl FreecampApp {
     /// §9.3).
     fn insert_pattern_tag(&mut self, token: &str) {
         let range = self.pattern_cursor_range;
-        let pattern = &mut self.edit_settings().pattern;
+        let pattern = &mut self.settings_mut().pattern;
         let (lo, hi) = match range {
             Some(r) => {
                 let a = r.primary.index.0;
@@ -1459,7 +1468,7 @@ impl FreecampApp {
                 multiline: f.multiline,
             })
             .collect();
-        let target = self.edit_settings();
+        let target = self.settings_mut();
         target.tags.field_order = names;
         target.tags.custom_fields = customs;
         self.push_log(
@@ -2505,34 +2514,6 @@ impl FreecampApp {
         });
     }
 
-    /// Activate the applied draft in memory and push it to the worker.
-    /// Deliberately does NOT write the config file (exit-only persistence).
-    fn apply_settings_draft(&mut self) {
-        if self.settings.download_path.trim().is_empty() {
-            self.settings.download_path = default_download_dir();
-        }
-        if self.settings.free.mail_providers.is_empty() {
-            self.settings
-                .free
-                .mail_providers
-                .push("guerrillamail".to_string());
-        }
-        self.push_log(
-            LogLevel::Info,
-            format!(
-                "settings applied (saved on exit): {}",
-                self.config_path().display()
-            ),
-        );
-        let lang = if self.settings.language.trim().is_empty() {
-            "en"
-        } else {
-            self.settings.language.as_str()
-        };
-        self.translator = freecamp_core::i18n::Translator::load(lang, &exe_dir());
-        self.worker
-            .send(Command::UpdateSettings(Box::new(self.settings.clone())));
-    }
 
     /// Persist configuration to disk. Called ONLY on normal exit.
     /// Handles location migration: write + verify the new location first,
@@ -3417,15 +3398,6 @@ impl eframe::App for FreecampApp {
     }
 
     fn on_exit(&mut self, _gl: Option<&eframe::glow::Context>) {
-        // If the Settings dialog is mid-swap at exit, discard the draft:
-        // only applied (active) settings may reach disk.
-        if self.draft_swapped {
-            if let Some(draft) = self.settings_draft.as_mut() {
-                std::mem::swap(&mut self.settings, draft);
-            }
-            self.draft_swapped = false;
-            self.settings_draft = None;
-        }
         self.settings.window.link_ratio = self.link_ratio;
 
         // Acknowledged shutdown protocol:
@@ -5548,14 +5520,9 @@ mod tests {
             multiline: false,
         });
         app.stage_metadata_layout();
-        // Active settings untouched until Apply; draft carries the change.
-        assert_eq!(app.settings.tags.field_order, active_before);
-        let draft = app.settings_draft.as_ref().expect("draft staged");
-        assert!(draft.tags.field_order.iter().any(|f| f == "CustomField"));
-        // Footer-style edits also land in the draft, not active settings.
-        app.edit_settings().pattern = "%album%".to_string();
-        assert_ne!(app.settings.pattern, "%album%");
-        assert_eq!(app.settings_draft.as_ref().unwrap().pattern, "%album%");
+        // Edits land directly in active settings (immediate apply).
+        app.settings_mut().pattern = "%album%".to_string();
+        assert_eq!(app.settings.pattern, "%album%");
     }
     fn test_album(
         title: &str,

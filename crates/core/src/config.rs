@@ -101,7 +101,7 @@ impl ThemeColor {
 }
 
 /// Persisted main-window geometry.
-#[derive(Debug, Clone, Copy, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct WindowState {
     pub x: f32,
@@ -153,7 +153,7 @@ impl Default for WindowState {
 }
 
 /// User-editable palette. Missing entries fall back to the built-in skin.
-#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Palette {
     pub background: Option<ThemeColor>,
@@ -166,7 +166,7 @@ pub struct Palette {
 
 /// Soft semantic colours for catalogue status icons (Stage 3E).
 /// Each status category has its own colour; all are user-configurable.
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct StatusColors {
     pub yellow: ThemeColor,
@@ -195,7 +195,7 @@ impl Default for StatusColors {
 }
 
 /// Progress-bar rendering style.
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct ProgressStyle {
     /// Gradient mode: `none`, `horizontal`, `vertical`.
@@ -214,7 +214,7 @@ impl Default for ProgressStyle {
 }
 
 /// Download engine tuning.
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct DownloadSettings {
     /// Maximum number of files downloaded concurrently.
@@ -245,7 +245,7 @@ impl Default for DownloadSettings {
 }
 
 /// Artwork handling.
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct ArtworkSettings {
     /// Save the album cover as a file in the album folder.
@@ -297,7 +297,7 @@ impl Default for ArtworkSettings {
 }
 
 /// Tagging behaviour.
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct TagSettings {
     /// Write tags to downloaded files.
@@ -435,7 +435,7 @@ pub fn validate_slug(
 }
 
 /// Free-download (name-your-price) behaviour.
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct FreeSettings {
     /// Preferred download format for free downloads.
@@ -471,7 +471,7 @@ impl Default for FreeSettings {
 }
 
 /// The full settings document.
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Settings {
     /// Configuration schema version (migration marker; currently 2).

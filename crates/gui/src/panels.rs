@@ -72,20 +72,20 @@ impl crate::FreecampApp {
                         ui.horizontal(|ui| {
                             // Path: no label — the placeholder identifies the field.
                             let path_response = ui.add(
-                                egui::TextEdit::singleline(&mut self.edit_settings().download_path)
+                                egui::TextEdit::singleline(&mut self.settings_mut().download_path)
                                     .hint_text(default_path.clone())
                                     .desired_width((left_w * 0.45).max(150.0)),
                             );
                             text_context_menu_with_default(
                                 ui,
                                 &path_response,
-                                &mut self.edit_settings().download_path,
+                                &mut self.settings_mut().download_path,
                                 Some(&default_path),
                             );
                             // Pattern: stretches to the right edge, directly before Browse.
                             let pattern_id = egui::Id::unique("pattern_field");
                             let pattern_response = ui.add(
-                                egui::TextEdit::singleline(&mut self.edit_settings().pattern)
+                                egui::TextEdit::singleline(&mut self.settings_mut().pattern)
                                     .id(pattern_id)
                                     .hint_text(default_pattern.clone())
                                     .desired_width(f32::INFINITY),
@@ -93,7 +93,7 @@ impl crate::FreecampApp {
                             text_context_menu_with_default(
                                 ui,
                                 &pattern_response,
-                                &mut self.edit_settings().pattern,
+                                &mut self.settings_mut().pattern,
                                 Some(&default_pattern),
                             );
                             pattern_rect = Some(pattern_response.rect);
@@ -112,7 +112,7 @@ impl crate::FreecampApp {
                             ui.add_space(8.0);
                             if ui.button("Browse").clicked() {
                                 if let Some(p) = rfd::FileDialog::new().pick_folder() {
-                                    self.edit_settings().download_path = p.display().to_string();
+                                    self.settings_mut().download_path = p.display().to_string();
                                 }
                             }
                         });
