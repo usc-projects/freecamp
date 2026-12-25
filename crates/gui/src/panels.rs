@@ -354,6 +354,27 @@ impl crate::FreecampApp {
                                 .hint_text("https://artist.bandcamp.com/album/..."),
                         );
                         text_context_menu(ui, &response, &mut self.link_input);
+
+                        // Ellipsis indicator: when the field is not focused and
+                        // the text is wider than the available width, show a
+                        // trailing ellipsis so the user knows the text continues.
+                        // When focused, the full text is editable with horizontal
+                        // scroll (clip_text(true) + layout_no_wrap layouter).
+                        if !response.has_focus() && !self.link_input.is_empty() {
+                            let text_w = ui.fonts_mut(|f| {
+                                f.layout_no_wrap(
+                                    self.link_input.clone(),
+                                    egui::FontId::monospace(FONT_MONO),
+                                    Color32::BLACK,
+                                )
+                                .size()
+                                .x
+                            });
+                            if text_w > inner.width() {
+                                ui.label("…");
+                                response.on_hover_text(&self.link_input);
+                            }
+                        }
                     });
             },
         );
