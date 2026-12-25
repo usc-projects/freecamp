@@ -1420,7 +1420,7 @@ impl FreecampApp {
 
     /// A tag button: underlined, pointer on hover, active on click.
     fn pattern_tag_button(&self, ui: &mut egui::Ui, token: &str) -> bool {
-        let mut label =
+        let label =
             egui::Label::new(egui::RichText::new(token).underline()).sense(egui::Sense::click());
         let response = ui.add(label);
         if response.hovered() {
@@ -5543,6 +5543,7 @@ mod tests {
         let active_before = app.settings.tags.field_order.clone();
         app.metadata.push(MetadataField {
             name: "CustomField".into(),
+            slug: "custom_field".into(),
             value: String::new(),
             multiline: false,
         });
@@ -7030,6 +7031,7 @@ mod tests {
         }
         app.metadata.push(MetadataField {
             name: "Mood".into(),
+            slug: "mood".into(),
             value: "<multiple values>".into(),
             multiline: false,
         });
