@@ -83,7 +83,7 @@ impl crate::FreecampApp {
                                 Some(&default_path),
                             );
                             // Pattern: stretches to the right edge, directly before Browse.
-                            let pattern_id = egui::Id::new("pattern_field");
+                            let pattern_id = egui::Id::unique("pattern_field");
                             let pattern_response = ui.add(
                                 egui::TextEdit::singleline(&mut self.edit_settings().pattern)
                                     .id(pattern_id)

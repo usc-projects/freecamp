@@ -419,7 +419,7 @@ pub fn validate_slug(
                     or trailing dash (e.g. \"release-country\").".to_string());
     }
     let lower = slug.to_lowercase();
-    if reserved.iter().any(|r| *r == lower) {
+    if reserved.contains(&lower) {
         return Err(format!(
             "Slug “{}” is reserved for a standard metadata field.",
             slug
