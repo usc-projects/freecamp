@@ -129,9 +129,9 @@ or later**. See [`LICENSE`](LICENSE).
 ## Authors
 
 - **Concept and management** — Peter Sølvert.
+- **CI and release pipeline setup, task management** — GPT-6 (OpenAI).
 - **Initial architecture coding** — ERNIE-5.5-Flash (Baidu).
-- **Comprehensive GUI overhaul** — Nemotron 3 Super VL / Ultra (Nvidia), Tinsel Alpha / Muse Ember 1.1 (Meta), Particle-1 (Particle AI).
-- **CI and release pipeline setup** — GPT-6 (OpenAI).
+- **Comprehensive GUI overhaul** — Nemotron 3.5 Super VL / 3 Ultra (Nvidia), Tinsel Alpha (Stealth) / Muse Ember 1.1 (Meta), Particle-1 (Particle AI).
 - **Original idea of MITM-proxy CAPTCHA-session** — Gemini (Google).
 
 ## Icons

@@ -4,15 +4,13 @@
 
 use egui::containers::scroll_area::ScrollBarVisibility;
 use egui::{Align, Color32, Context, Key, Layout, Rect, RichText};
-use lucide_static_svg::Icon;
-
 use freecamp_core::config::RangeSelection;
 use freecamp_core::sanitize::sanitize_text;
 
 use crate::layout::fit_aspect;
 use crate::theme::theme_is_dark;
 use crate::widgets::{
-    color_row, framed_empty_state, freecamp_logo_texture, icon_button, status_color_row,
+    color_row, framed_empty_state, freecamp_logo_texture, status_color_row,
 };
 use crate::worker::{self, LogLevel};
 use crate::{default_metadata, MetadataField, ABOUT_CREDITS, COUNTRIES};
@@ -369,13 +367,6 @@ pub(crate) const SETTINGS_INDEX: &[SettingsIndexEntry] = &[
         title: "Postcode",
         description: "Postcode used for availability checks.",
         keywords: "postcode zip postal индекс",
-    },
-    SettingsIndexEntry {
-        tab: SettingsTab::Free,
-        field: "check_providers",
-        title: "Check mail providers",
-        description: "Check disposable mailbox availability before use.",
-        keywords: "mail check providers availability почта провайдер",
     },
     SettingsIndexEntry {
         tab: SettingsTab::Free,
@@ -1004,46 +995,6 @@ impl crate::FreecampApp {
                                         });
                                     }
                                     SettingsTab::Downloads => {
-                                        ui.heading(this.translator.t("heading.downloads"));
-                                        ui.horizontal(|ui| {
-                                            let path_label =
-                                                ui.label(this.translator.t("label.path"));
-                                            this.jump_to(ui, "download_path", ui.cursor().min);
-                                            let path_resp = ui.add(
-                                                egui::TextEdit::singleline(
-                                                    &mut this.settings.download_path,
-                                                )
-                                                .desired_width(360.0),
-                                            );
-                                            path_resp.labelled_by(path_label.id);
-                                            if icon_button(
-                                                ui,
-                                                &mut this.icons,
-                                                Icon::FolderOpen,
-                                                18.0,
-                                            )
-                                            .clicked()
-                                            {
-                                                if let Some(p) =
-                                                    rfd::FileDialog::new().pick_folder()
-                                                {
-                                                    this.settings.download_path =
-                                                        p.display().to_string();
-                                                }
-                                            }
-                                        });
-                                        ui.horizontal(|ui| {
-                                            let pattern_label =
-                                                ui.label(this.translator.t("label.pattern"));
-                                            this.jump_to(ui, "pattern", ui.cursor().min);
-                                            let pattern_resp = ui.add(
-                                                egui::TextEdit::singleline(
-                                                    &mut this.settings.pattern,
-                                                )
-                                                .desired_width(420.0),
-                                            );
-                                            pattern_resp.labelled_by(pattern_label.id);
-                                        });
                                         ui.horizontal(|ui| {
                                             this.jump_to(ui, "concurrent_files", ui.cursor().min);
                                             this.jump_to(ui, "connections_per_file", ui.cursor().min);
@@ -1241,11 +1192,6 @@ impl crate::FreecampApp {
                                                 .desired_width(120.0),
                                             );
                                             postcode_resp.labelled_by(postcode_label.id);
-                                            this.jump_to(ui, "check_providers", ui.cursor().min);
-                                            ui.checkbox(
-                                                &mut this.settings.free.check_providers,
-                                                "Check mail providers",
-                                            );
                                         });
                                         this.jump_to(ui, "mail_providers", ui.cursor().min);
                                         ui.label("Mail providers:");

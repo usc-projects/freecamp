@@ -522,10 +522,6 @@ impl crate::FreecampApp {
             );
         }
         response.context_menu(|ui| {
-            ui.label("Size");
-            for s in [200u32, 250, 300] {
-                ui.radio_value(&mut self.settings.cover_size, s, format!("{s} px"));
-            }
             ui.separator();
             ui.checkbox(&mut self.cover_enabled, "Enable cover");
         });
