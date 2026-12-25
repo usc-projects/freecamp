@@ -27,6 +27,41 @@ jobs:
             ~/.cargo/git
             target
           key: ${{ runner.os }}-cargo-${{ hashFiles('**/Cargo.lock') }}
+      - name: Version consistency check
+        shell: bash
+        run: |
+          # Verify VERSION format (MAJOR.MINOR.REVISION.BUILD)
+          VERSION=$(cat VERSION | tr -d '[:space:]')
+          if ! echo "$VERSION" | grep -qE '^[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+$'; then
+            echo "::error::VERSION must use MAJOR.MINOR.REVISION.BUILD format; got '$VERSION'"
+            exit 1
+          fi
+
+          # Verify Cargo.toml matches VERSION (first 3 components)
+          CARGO_VERSION=$(grep '^version = ' Cargo.toml | head -1 | sed -E 's/.*=\s*"([^"]+)".*//')
+          EXPECTED_CARGO=$(echo "$VERSION" | cut -d. -f1-3)
+          if [ "$CARGO_VERSION" != "$EXPECTED_CARGO" ]; then
+            echo "::error::Cargo.toml version '$CARGO_VERSION' does not match VERSION '$VERSION' (expected '$EXPECTED_CARGO')"
+            exit 1
+          fi
+
+          # Verify README version badge matches VERSION
+          if grep -q "img.shields.io/badge/version-" README.md; then
+            README_VERSION=$(grep "img.shields.io/badge/version-" README.md | grep -oE '[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+' | head -1)
+            if [ "$README_VERSION" != "$VERSION" ]; then
+              echo "::error::README version badge '$README_VERSION' does not match VERSION '$VERSION'"
+              exit 1
+            fi
+          fi
+
+          # Verify CHANGELOG first section matches VERSION
+          FIRST_HEADING=$(grep '^## \[' CHANGELOG.md | head -1 | sed -E 's/^## \[([^\]]+)\].*//')
+          if [ "$FIRST_HEADING" != "$VERSION" ]; then
+            echo "::error::CHANGELOG first section '$FIRST_HEADING' does not match VERSION '$VERSION'"
+            exit 1
+          fi
+
+          echo "OK: VERSION=$VERSION  Cargo.toml=$CARGO_VERSION"
       - name: Install native Wayland/X11 build dependencies
         run: sudo apt-get update && sudo apt-get install -y libwayland-dev libxkbcommon-dev
       - run: cargo fmt --all --check

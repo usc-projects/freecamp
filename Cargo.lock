@@ -645,6 +645,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "bump-version"
+version = "0.1.0"
+dependencies = [
+ "freecamp-core",
+]
+
+[[package]]
 name = "bumpalo"
 version = "3.20.4"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1710,7 +1717,7 @@ dependencies = [
 
 [[package]]
 name = "freecamp"
-version = "0.8.0"
+version = "0.2.7"
 dependencies = [
  "arboard",
  "eframe",
@@ -1735,7 +1742,7 @@ dependencies = [
 
 [[package]]
 name = "freecamp-cli"
-version = "0.8.0"
+version = "0.2.7"
 dependencies = [
  "clap",
  "freecamp-core",
@@ -1749,7 +1756,7 @@ dependencies = [
 
 [[package]]
 name = "freecamp-core"
-version = "0.8.0"
+version = "0.2.7"
 dependencies = [
  "aes-gcm",
  "async-trait",
