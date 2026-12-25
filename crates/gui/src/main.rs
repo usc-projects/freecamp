@@ -278,6 +278,9 @@ const STANDARD_FIELDS: [&str; 15] = [
 #[derive(Clone)]
 struct MetadataField {
     name: String,
+    /// Technical slug used as the `%slug%` pattern token (custom fields
+    /// only; empty for standard fields).
+    slug: String,
     value: String,
     multiline: bool,
 }
@@ -297,11 +300,18 @@ fn merged_metadata_fields(settings: &freecamp_core::config::Settings) -> Vec<Met
         .tags
         .custom_fields
         .iter()
-        .map(|(n, v)| (n.to_lowercase(), v == "multiline"))
+        .map(|f| (f.slug.to_lowercase(), f.multiline))
+        .collect();
+    let slug_lookup: std::collections::HashMap<String, String> = settings
+        .tags
+        .custom_fields
+        .iter()
+        .map(|f| (f.display_name.to_lowercase(), f.slug.clone()))
         .collect();
     names
         .into_iter()
         .map(|n| MetadataField {
+            slug: slug_lookup.get(&n.to_lowercase()).cloned().unwrap_or_default(),
             multiline: multi_flags
                 .get(&n.to_lowercase())
                 .copied()
@@ -411,6 +421,7 @@ struct FreecampApp {
         std::collections::HashMap<(String, String), Option<freecamp_core::tags::TagData>>,
     >,
     new_field_name: String,
+    new_field_slug: String,
     show_add_field: bool,
 
     log: Vec<(LogLevel, String)>,
@@ -478,6 +489,11 @@ struct FreecampApp {
     /// Last on-screen rect of the Pattern help popup, kept so the
     /// popup stays open while the pointer is inside it (scroll/drag).
     pattern_tip_rect: Option<Rect>,
+    /// Pattern Information window is open.
+    pattern_info_open: bool,
+    /// Last captured cursor range of the Pattern field, used for
+    /// cursor-aware tag insertion from the Information window.
+    pattern_cursor_range: Option<egui::text::CCursorRange>,
 }
 
 impl FreecampApp {
@@ -554,6 +570,7 @@ impl FreecampApp {
             editing_metadata: None,
             edit_buffer: String::new(),
             new_field_name: String::new(),
+            new_field_slug: String::new(),
             show_add_field: false,
             log: vec![(LogLevel::Info, ready)],
             log_autoscroll: true,
@@ -606,6 +623,8 @@ impl FreecampApp {
             collection_fetch_in_flight: false,
             display_speed_bps: 0.0,
             pattern_tip_rect: None,
+            pattern_info_open: false,
+            pattern_cursor_range: None,
         };
         let mut app = app;
         // Pending Windows replacement recovery for ledger-known files
@@ -1258,6 +1277,158 @@ impl FreecampApp {
         }
     }
 
+    /// Insert a pattern token at the pattern field's cursor position,
+    /// replacing the selection when one is active. Keeps the rest of the
+    /// text and leaves the caret right after the inserted token (redesign
+    /// §9.3).
+    fn insert_pattern_tag(&mut self, token: &str) {
+        let range = self.pattern_cursor_range;
+        let pattern = &mut self.edit_settings().pattern;
+        let (lo, hi) = match range {
+            Some(r) => {
+                let a = r.primary.index.0;
+                let b = r.secondary.index.0;
+                (a.min(b), a.max(b))
+            }
+            None => {
+                let n = pattern.chars().count();
+                (n, n)
+            }
+        };
+        let char_to_byte = |s: &str, char_idx: usize| {
+            s.char_indices()
+                .nth(char_idx)
+                .map(|(byte, _)| byte)
+                .unwrap_or(s.len())
+        };
+        let b_lo = char_to_byte(pattern, lo);
+        let b_hi = char_to_byte(pattern, hi);
+        let mut out = String::new();
+        out.push_str(&pattern[..b_lo]);
+        out.push_str(token);
+        out.push_str(&pattern[b_hi..]);
+        *pattern = out;
+        // Leave the caret just after the inserted token.
+        self.pattern_cursor_range = Some(egui::text::CCursorRange::two(
+            egui::text::CCursor::new(lo + token.chars().count()),
+            egui::text::CCursor::new(lo + token.chars().count()),
+        ));
+    }
+
+    /// Pattern Information window (redesign §9): a scrollable modeless
+    /// window listing the standard and user-defined pattern tags. Clicking
+    /// a tag inserts it at the pattern field cursor position.
+    pub(crate) fn pattern_info_ui(&mut self, ctx: &egui::Context) {
+        if !self.pattern_info_open {
+            return;
+        }
+        let mut open = true;
+        egui::Window::new("Pattern information")
+            .open(&mut open)
+            .resizable(true)
+            .default_size([560.0, 460.0])
+            .min_size([400.0, 300.0])
+            .show(ctx, |ui| {
+                egui::ScrollArea::vertical()
+                    .id_salt("pattern_info_scroll")
+                    .auto_shrink([false, false])
+                    .show(ui, |ui| {
+                        ui.heading("Pattern tags");
+                        ui.label(
+                            "Click a tag to insert it into the Pattern field at the current \
+                             cursor position (replacing any selection). Unknown tags stay literal.",
+                        );
+                        ui.add_space(8.0);
+                        ui.label("Standard tags:");
+                        egui::Grid::new("pattern_info_standard")
+                            .num_columns(2)
+                            .spacing([12.0, 4.0])
+                            .show(ui, |ui| {
+                                for token in self.standard_pattern_tags() {
+                                    if self.pattern_tag_button(ui, token) {
+                                        self.insert_pattern_tag(token);
+                                    }
+                                    ui.label(self.pattern_tag_description(token));
+                                    ui.end_row();
+                                }
+                            });
+                        ui.add_space(12.0);
+                        let customs: Vec<String> = self
+                            .settings
+                            .tags
+                            .custom_fields
+                            .iter()
+                            .map(|f| f.slug.clone())
+                            .collect();
+                        if !customs.is_empty() {
+                            ui.label("Custom tags:");
+                            egui::Grid::new("pattern_info_custom")
+                                .num_columns(2)
+                                .spacing([12.0, 4.0])
+                                .show(ui, |ui| {
+                                    for slug in &customs {
+                                        let token = format!("%{slug}%");
+                                        if self.pattern_tag_button(ui, &token) {
+                                            self.insert_pattern_tag(&token);
+                                        }
+                                        ui.label(format!("Custom field “{slug}”"));
+                                        ui.end_row();
+                                    }
+                                });
+                        }
+                    });
+            });
+        if !open {
+            self.pattern_info_open = false;
+            self.pattern_cursor_range = None;
+        }
+    }
+
+    /// Standard pattern tokens available for insertion.
+    fn standard_pattern_tags(&self) -> Vec<&'static str> {
+        vec![
+            "%artist%", "%album artist%", "%album%", "%title%", "%tracknumber%",
+            "%date%", "%year%", "%track%", "%tracks%", "%disc%", "%discs%",
+            "%genre%", "%composer%", "%performer%", "%label%", "%catalog%",
+            "%comment%",
+        ]
+    }
+
+    /// Human description for a standard pattern token.
+    fn pattern_tag_description(&self, token: &str) -> &'static str {
+        match token {
+            "%artist%" => "Track artist.",
+            "%album artist%" => "Album artist (falls back to track artist).",
+            "%album%" => "Album title.",
+            "%title%" => "Track title.",
+            "%tracknumber%" => "Track number; %track% is an alias.",
+            "%track%" => "Alias of %tracknumber%.",
+            "%date%" => "Release date in cleaned YYYY-MM-DD form.",
+            "%year%" => "Four-digit release year (empty when unknown).",
+            "%tracks%" => "Total number of tracks on the release.",
+            "%disc%" => "Disc number.",
+            "%discs%" => "Total number of discs.",
+            "%genre%" => "Genre.",
+            "%composer%" => "Composer.",
+            "%performer%" => "Performer.",
+            "%label%" => "Label.",
+            "%catalog%" => "Catalog number.",
+            "%comment%" => "Comment.",
+            _ => "",
+        }
+    }
+
+    /// A tag button: underlined, pointer on hover, active on click.
+    fn pattern_tag_button(&self, ui: &mut egui::Ui, token: &str) -> bool {
+        let mut label =
+            egui::Label::new(egui::RichText::new(token).underline()).sense(egui::Sense::click());
+        let response = ui.add(label);
+        if response.hovered() {
+            ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+        }
+        response.clicked()
+    }
+
     fn rebuild_metadata_from_settings(&mut self) {
         self.metadata = merged_metadata_fields(&self.settings);
         self.metadata_focus_sig.clear();
@@ -1267,14 +1438,25 @@ impl FreecampApp {
     /// config file is only written on normal exit).
     fn stage_metadata_layout(&mut self) {
         let names: Vec<String> = self.metadata.iter().map(|f| f.name.clone()).collect();
-        let customs: Vec<(String, String)> = self
+        let standard: std::collections::HashSet<String> =
+            freecamp_core::config::default_field_order()
+                .iter()
+                .cloned()
+                .collect();
+        // Only user-added custom fields are stored as CustomField; standard
+        // fields keep their multiline flag via the comment rule.
+        let customs: Vec<freecamp_core::config::CustomField> = self
             .metadata
             .iter()
-            .map(|f| {
-                (
-                    f.name.clone(),
-                    if f.multiline { "multiline" } else { "single" }.to_string(),
-                )
+            .filter(|f| !standard.contains(&f.name))
+            .map(|f| freecamp_core::config::CustomField {
+                display_name: f.name.clone(),
+                slug: if f.slug.is_empty() {
+                    freecamp_core::config::normalize_slug(&f.name)
+                } else {
+                    f.slug.clone()
+                },
+                multiline: f.multiline,
             })
             .collect();
         let target = self.edit_settings();
@@ -3231,6 +3413,7 @@ impl eframe::App for FreecampApp {
         self.add_field_window(ui.ctx());
         self.confirm_ui(ui.ctx());
         self.info_viewer_ui(ui.ctx());
+        self.pattern_info_ui(ui.ctx());
     }
 
     fn on_exit(&mut self, _gl: Option<&eframe::glow::Context>) {
@@ -4867,6 +5050,7 @@ fn default_metadata() -> Vec<MetadataField> {
     freecamp_core::config::default_field_order()
         .into_iter()
         .map(|name| MetadataField {
+            slug: String::new(),
             multiline: name.eq_ignore_ascii_case("comment"),
             name,
             value: String::new(),

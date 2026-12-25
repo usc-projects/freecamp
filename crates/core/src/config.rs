@@ -310,8 +310,22 @@ pub struct TagSettings {
     pub assign_album_artist: bool,
     /// Field order shown in the tag panel (foobar2000-style).
     pub field_order: Vec<String>,
-    /// Extra custom fields the user added (name → pattern).
-    pub custom_fields: Vec<(String, String)>,
+    /// Extra custom fields the user added. Each field carries an
+    /// independent human-readable display name and a technical slug used
+    /// as the `%slug%` pattern token.
+    pub custom_fields: Vec<CustomField>,
+}
+
+/// A user-defined custom metadata field.
+///
+/// The display name is shown to the user; the slug is the technical
+/// identifier used as a `%slug%` pattern token. They are independent
+/// values: changing the display name never changes the slug.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CustomField {
+    pub display_name: String,
+    pub slug: String,
+    pub multiline: bool,
 }
 
 impl Default for TagSettings {
@@ -354,6 +368,70 @@ pub fn default_field_order() -> Vec<String> {
     .iter()
     .map(|s| s.to_string())
     .collect()
+}
+
+/// Normalize a display name into a stable slug: lowercase, runs of
+/// non-alphanumeric characters collapsed to a single dash, no leading or
+/// trailing dashes. Empty when the name has no alphanumeric characters.
+pub fn normalize_slug(name: &str) -> String {
+    let mut out = String::new();
+    let mut prev_dash = true;
+    for c in name.to_lowercase().chars() {
+        if c.is_ascii_alphanumeric() {
+            out.push(c);
+            prev_dash = false;
+        } else if !prev_dash {
+            out.push('-');
+            prev_dash = true;
+        }
+    }
+    while out.ends_with('-') {
+        out.pop();
+    }
+    out
+}
+
+/// Slugs reserved for the standard metadata fields. Custom slugs must not
+/// collide with these (comparison is case-insensitive).
+pub fn reserved_slugs() -> Vec<String> {
+    default_field_order()
+        .iter()
+        .map(|name| name.to_lowercase())
+        .collect()
+}
+
+/// Validate a user-provided custom-field slug.
+///
+/// Returns an error with a user-facing message when the slug is empty,
+/// uses disallowed characters, collides with a reserved standard-field
+/// slug, or duplicates an existing custom slug (case-insensitively).
+pub fn validate_slug(
+    slug: &str,
+    reserved: &[String],
+    existing: &[String],
+) -> Result<String, String> {
+    let normalized = normalize_slug(slug);
+    if normalized.is_empty() {
+        return Err("Slug cannot be empty.".to_string());
+    }
+    if normalized != slug {
+        return Err("Slug may only contain lowercase letters, digits and dashes, with no leading \
+                    or trailing dash (e.g. \"release-country\").".to_string());
+    }
+    let lower = slug.to_lowercase();
+    if reserved.iter().any(|r| *r == lower) {
+        return Err(format!(
+            "Slug “{}” is reserved for a standard metadata field.",
+            slug
+        ));
+    }
+    if existing.iter().any(|e| e.to_lowercase() == lower) {
+        return Err(format!(
+            "Slug “{}” is already used by another custom field.",
+            slug
+        ));
+    }
+    Ok(normalized)
 }
 
 /// Free-download (name-your-price) behaviour.
@@ -1049,9 +1127,36 @@ pub fn normalize_value(root: &mut serde_json::Value) -> bool {
         keep_string_vec(t, "field_order");
         match t.get_mut("custom_fields") {
             Some(Value::Array(items)) => {
-                items.retain(|i| {
-                    matches!(i, Value::Array(p) if p.len()==2 && p.iter().all(|x| x.is_string()))
-                });
+                let mut migrated: Vec<Value> = Vec::new();
+                for item in items.drain(..) {
+                    let field = match item {
+                        // Legacy format: [display_name, multiline_flag] — the slug
+                        // is derived from the display name.
+                        Value::Array(pair)
+                            if pair.len() == 2 && pair.iter().all(|x| x.is_string()) =>
+                        {
+                            let name = pair[0].as_str().unwrap_or("").to_string();
+                            if name.is_empty() {
+                                continue;
+                            }
+                            let multiline = pair[1].as_str() == Some("multiline");
+                            let slug = normalize_slug(&name);
+                            serde_json::to_value(CustomField {
+                                display_name: name,
+                                slug,
+                                multiline,
+                            })
+                            .unwrap_or(Value::Null)
+                        }
+                        // Current format: { display_name, slug, multiline }.
+                        Value::Object(_) => item,
+                        other => other,
+                    };
+                    if !field.is_null() {
+                        migrated.push(field);
+                    }
+                }
+                *items = migrated;
             }
             Some(_) => {
                 t.remove("custom_fields");

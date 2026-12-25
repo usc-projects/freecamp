@@ -538,18 +538,33 @@ impl crate::FreecampApp {
         }
         let mut close = false;
         let mut add = false;
+        let mut add_error: Option<String> = None;
+        let reserved = freecamp_core::config::reserved_slugs();
+        let existing: Vec<String> = self
+            .metadata
+            .iter()
+            .filter_map(|f| if f.slug.is_empty() { None } else { Some(f.slug.clone()) })
+            .collect();
         egui::Modal::new(egui::Id::unique("add_field_dialog")).show(ctx, |ui| {
-            ui.set_width(280.0);
+            ui.set_width(320.0);
             ui.heading("Add field");
             ui.add_space(4.0);
-            ui.label("Field name:");
-            let resp =
-                ui.add(egui::TextEdit::singleline(&mut self.new_field_name).desired_width(220.0));
-            if resp.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter)) {
-                add = true;
+            ui.label("Display name:");
+            let name_resp = ui.add(
+                egui::TextEdit::singleline(&mut self.new_field_name).desired_width(260.0),
+            );
+            ui.add_space(4.0);
+            ui.label("Slug (pattern token %slug%):");
+            let _slug_resp = ui.add(
+                egui::TextEdit::singleline(&mut self.new_field_slug).desired_width(260.0),
+            );
+            if let Some(e) = &add_error {
+                ui.add_space(2.0);
+                ui.colored_label(egui::Color32::from_rgb(220, 80, 80), e);
             }
+            let submit = name_resp.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter));
             ui.horizontal(|ui| {
-                if ui.button("Add").clicked() {
+                if ui.button("Add").clicked() || submit {
                     add = true;
                 }
                 if ui.button("Cancel").clicked() {
@@ -559,28 +574,45 @@ impl crate::FreecampApp {
             if ui.input(|i| i.key_pressed(Key::Escape)) {
                 close = true;
             }
-        });
-        if add {
-            let name = sanitize_text(self.new_field_name.trim());
-            if !name.is_empty()
-                && !self
-                    .metadata
-                    .iter()
-                    .any(|f| f.name.eq_ignore_ascii_case(&name))
-            {
-                self.metadata.push(MetadataField {
-                    name,
-                    value: String::new(),
-                    multiline: false,
-                });
-                self.metadata_focus_sig.clear();
-                self.stage_metadata_layout();
+            if add {
+                let name = sanitize_text(self.new_field_name.trim());
+                let slug = sanitize_text(self.new_field_slug.trim());
+                let slug = if slug.is_empty() {
+                    freecamp_core::config::normalize_slug(&name)
+                } else {
+                    slug
+                };
+                if name.is_empty() {
+                    add_error = Some("Enter a display name.".to_string());
+                } else if self.metadata.iter().any(|f| f.name.eq_ignore_ascii_case(&name)) {
+                    add_error = Some(format!("A field named “{name}” already exists."));
+                } else if let Err(e) =
+                    freecamp_core::config::validate_slug(&slug, &reserved, &existing)
+                {
+                    add_error = Some(e);
+                } else {
+                    self.metadata.push(MetadataField {
+                        name,
+                        slug,
+                        value: String::new(),
+                        multiline: false,
+                    });
+                    self.metadata_focus_sig.clear();
+                    self.stage_metadata_layout();
+                    close = true;
+                }
             }
-            close = true;
-        }
-        if close {
+            if close {
+                self.show_add_field = false;
+                self.new_field_name.clear();
+                self.new_field_slug.clear();
+                add_error = None;
+            }
+        });
+        if close && add_error.is_none() {
             self.show_add_field = false;
             self.new_field_name.clear();
+            self.new_field_slug.clear();
         }
     }
 

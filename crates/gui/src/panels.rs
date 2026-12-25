@@ -83,8 +83,10 @@ impl crate::FreecampApp {
                                 Some(&default_path),
                             );
                             // Pattern: stretches to the right edge, directly before Browse.
+                            let pattern_id = egui::Id::new("pattern_field");
                             let pattern_response = ui.add(
                                 egui::TextEdit::singleline(&mut self.edit_settings().pattern)
+                                    .id(pattern_id)
                                     .hint_text(default_pattern.clone())
                                     .desired_width(f32::INFINITY),
                             );
@@ -97,6 +99,16 @@ impl crate::FreecampApp {
                             pattern_rect = Some(pattern_response.rect);
                             pattern_hovered = pattern_response.hovered();
                             pattern_dragged = pattern_response.dragged();
+                            // Remember the cursor range so the Information
+                            // window can insert a tag at the caret position.
+                            self.pattern_cursor_range = ui.ctx().memory(|_| {
+                                egui::widgets::text_edit::TextEditState::load(ui.ctx(), pattern_id)
+                                    .and_then(|s| s.cursor.char_range())
+                            });
+                            ui.add_space(8.0);
+                            if ui.button("[i]").clicked() {
+                                self.pattern_info_open = true;
+                            }
                             ui.add_space(8.0);
                             if ui.button("Browse").clicked() {
                                 if let Some(p) = rfd::FileDialog::new().pick_folder() {
