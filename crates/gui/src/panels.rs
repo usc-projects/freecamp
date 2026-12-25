@@ -5,7 +5,9 @@ use egui::containers::scroll_area::ScrollBarVisibility;
 use egui::{Align, Color32, Key, Layout, Rect, RichText, Sense};
 
 use crate::layout::{fit_aspect, paint_h_splitter, splitter_interaction};
-use crate::theme::{tokens_for, UiTokens, FONT_LOG, FONT_METADATA_LABEL, FONT_MONO};
+use crate::theme::{
+    tokens_for, UiTokens, FONT_BODY, FONT_LOG, FONT_METADATA_LABEL, FONT_MONO, FONT_SECONDARY,
+};
 use crate::widgets::{text_context_menu, text_context_menu_with_default};
 use crate::worker::{Command, LogLevel};
 use crate::{
@@ -68,33 +70,24 @@ impl crate::FreecampApp {
                     ui.vertical(|ui| {
                         ui.set_width(left_w);
                         ui.horizontal(|ui| {
-                            let path_label = ui.label(self.translator.t("label.path"));
-                            let width = (left_w - 150.0).max(120.0);
+                            // Path: no label — the placeholder identifies the field.
                             let path_response = ui.add(
                                 egui::TextEdit::singleline(&mut self.edit_settings().download_path)
-                                    .desired_width(width),
+                                    .hint_text(default_path.clone())
+                                    .desired_width((left_w * 0.45).max(150.0)),
                             );
-                            let path_response = path_response.labelled_by(path_label.id);
                             text_context_menu_with_default(
                                 ui,
                                 &path_response,
                                 &mut self.edit_settings().download_path,
                                 Some(&default_path),
                             );
-                            if ui.button("Browse").clicked() {
-                                if let Some(p) = rfd::FileDialog::new().pick_folder() {
-                                    self.edit_settings().download_path = p.display().to_string();
-                                }
-                            }
-                        });
-                        ui.horizontal(|ui| {
-                            let pattern_label = ui.label(self.translator.t("label.pattern"));
-                            let width = (left_w - 72.0).max(120.0);
+                            // Pattern: stretches to the right edge, directly before Browse.
                             let pattern_response = ui.add(
                                 egui::TextEdit::singleline(&mut self.edit_settings().pattern)
-                                    .desired_width(width),
+                                    .hint_text(default_pattern.clone())
+                                    .desired_width(f32::INFINITY),
                             );
-                            let pattern_response = pattern_response.labelled_by(pattern_label.id);
                             text_context_menu_with_default(
                                 ui,
                                 &pattern_response,
@@ -104,6 +97,12 @@ impl crate::FreecampApp {
                             pattern_rect = Some(pattern_response.rect);
                             pattern_hovered = pattern_response.hovered();
                             pattern_dragged = pattern_response.dragged();
+                            ui.add_space(8.0);
+                            if ui.button("Browse").clicked() {
+                                if let Some(p) = rfd::FileDialog::new().pick_folder() {
+                                    self.edit_settings().download_path = p.display().to_string();
+                                }
+                            }
                         });
                     });
                     ui.add_space(12.0);
@@ -216,14 +215,14 @@ impl crate::FreecampApp {
             center + egui::vec2(0.0, -6.0),
             egui::Align2::CENTER_CENTER,
             value,
-            egui::FontId::proportional(13.0),
+            egui::FontId::proportional(FONT_BODY),
             ui.visuals().strong_text_color(),
         );
         painter.text(
             center + egui::vec2(0.0, 8.0),
             egui::Align2::CENTER_CENTER,
             unit,
-            egui::FontId::proportional(8.5),
+            egui::FontId::proportional(FONT_SECONDARY),
             ui.visuals().weak_text_color(),
         );
     }
@@ -264,13 +263,13 @@ impl crate::FreecampApp {
         );
         let input_h = link_h.max(48.0);
 
-        // Link editor (acceptance corrections §7): fills its
-        // allocated rect with exactly one border; the scrollbars
-        // live on the inside of that border because the ScrollArea
-        // is inset by a couple of points. The frameless TextEdit is
-        // sized from the rect (rows from its height, width from the
-        // longest line) so long URLs scroll horizontally instead
-        // of wrapping or painting outside the editor.
+        // Link editor: one border, scrollbars inside it. No wrapping —
+        // long URLs scroll horizontally instead of wrapping or painting
+        // outside the editor. The vertical scrollbar appears only when
+        // the text really exceeds the available height, so an empty or
+        // single-line field never shows one, and resizing the container
+        // cannot make the scrollbar flicker on and off (rows are derived
+        // from the actual content height, not from the container height).
         let input_rect =
             Rect::from_min_size(rect.min, egui::vec2(rect.width(), input_h.min(link_h)));
         let inner = input_rect.shrink(2.0);
@@ -290,7 +289,18 @@ impl crate::FreecampApp {
                 .fold(0.0f32, f32::max);
             (lh, mw)
         });
-        let rows = ((inner.height() / line_h.max(1.0)).floor() as usize).max(1);
+        let line_h = line_h.max(1.0);
+        let content_lines = self.link_input.lines().count().max(1);
+        let content_h = content_lines as f32 * line_h;
+        // Fill the allocated rect while the text is short (stable
+        // geometry, no empty scrollbar); once the text genuinely
+        // overflows, match the content height so the ScrollArea scrolls.
+        let rows = if content_h + line_h < inner.height() {
+            (inner.height() / line_h).floor() as usize
+        } else {
+            content_lines
+        }
+        .max(1);
         let content_w = (max_line_w + 16.0).max(inner.width());
         ui.scope_builder(
             egui::UiBuilder::new()
@@ -498,7 +508,7 @@ impl crate::FreecampApp {
                     image_rect.center(),
                     egui::Align2::CENTER_CENTER,
                     text,
-                    egui::FontId::proportional(13.0),
+                    egui::FontId::proportional(FONT_SECONDARY),
                     ui.visuals().weak_text_color(),
                 );
             }
@@ -507,7 +517,7 @@ impl crate::FreecampApp {
                 image_rect.center(),
                 egui::Align2::CENTER_CENTER,
                 "cover disabled",
-                egui::FontId::proportional(13.0),
+                egui::FontId::proportional(FONT_SECONDARY),
                 ui.visuals().weak_text_color(),
             );
         }

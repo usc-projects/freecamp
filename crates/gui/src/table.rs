@@ -648,6 +648,8 @@ pub(crate) fn album_row_ui(
                     }
                 },
             );
+            // Fixed Select All column: visual divider from Year.
+            data_gap(ui, tokens.album_row_h, divider);
             if clickable_table_cell(
                 ui,
                 columns.year,
@@ -956,6 +958,8 @@ pub(crate) fn track_row_ui(
                     }
                 },
             );
+            // Fixed Select All column: visual divider from Year.
+            data_gap(ui, tokens.track_row_h, divider);
             // Year is an album-level fact: blank on track rows.
             ui.allocate_ui_with_layout(
                 egui::vec2(columns.year, tokens.track_row_h),

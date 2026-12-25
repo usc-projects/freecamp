@@ -329,16 +329,16 @@ impl Default for TagSettings {
 
 /// The default tag-panel field order.
 pub fn default_field_order() -> Vec<String> {
-    // Canonical 18-field inventory (Stage 4C). Existing user orders are
-    // merged with this list at GUI startup without losing custom fields.
+    // Canonical standard metadata fields (Stage 4C). `Subtitle`,
+    // `Subdate` and `Collection` are user fields, not standard Freecamp
+    // metadata — they are kept readable from existing files via
+    // `TagData` but are not presented as standard system fields; users
+    // can add them through Custom Metadata Fields instead.
     [
         "Artist",
         "Title",
         "Album",
-        "Subtitle",
-        "Collection",
         "Date",
-        "Subdate",
         "Genre",
         "Composer",
         "Performer",

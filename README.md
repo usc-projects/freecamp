@@ -130,11 +130,9 @@ or later**. See [`LICENSE`](LICENSE).
 
 - **Concept and management** — Peter Sølvert.
 - **Initial architecture coding** — ERNIE-5.5-Flash (Baidu).
-- **Comprehensive GUI overhaul** — Tinsel Alpha (Stealth), Particle-1 (Particle AI).
-- **Total conceptual rework** — Muse Ember 1.1 (Meta).
-- **CI and release pipeline restoration, lockfile and contribution-policy fixes** — GPT-6 (OpenAI).
+- **Comprehensive GUI overhaul** — Nemotron 3 Super VL / Ultra (Nvidia), Tinsel Alpha / Muse Ember 1.1 (Meta), Particle-1 (Particle AI).
+- **CI and release pipeline setup** — GPT-6 (OpenAI).
 - **Original idea of MITM-proxy CAPTCHA-session** — Gemini (Google).
-- **GUI redesign implementation** — Muse Ember 1.1 Free (OpenCode).
 
 ## Icons
 

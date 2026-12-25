@@ -254,14 +254,14 @@ enum FlatRow {
 }
 
 /// Canonical standard metadata fields (Stage 4C inventory).
-const STANDARD_FIELDS: [&str; 18] = [
+/// `Subtitle`, `Subdate` and `Collection` are user fields, not standard
+/// Freecamp metadata; they remain readable from existing files via
+/// `TagData` but are not listed as standard system fields.
+const STANDARD_FIELDS: [&str; 15] = [
     "Artist",
     "Title",
     "Album",
-    "Subtitle",
-    "Collection",
     "Date",
-    "Subdate",
     "Genre",
     "Composer",
     "Performer",
@@ -3563,7 +3563,7 @@ impl FreecampApp {
                     "Incomplete collection — enumeration did not finish. Retry to complete it.",
                 )
                 .weak()
-                .size(12.5),
+                .size(FONT_SECONDARY),
             );
         }
         ui.add_space(4.0);
@@ -4230,6 +4230,14 @@ impl FreecampApp {
                                 toggle_all = true;
                             }
                         },
+                    );
+                    // Fixed Select All column: a fixed-width slot with a clear
+                    // visual divider from the first data column (Year). It is
+                    // never resizable.
+                    data_gap(
+                        ui,
+                        h,
+                        ui.visuals().weak_text_color().gamma_multiply(0.45),
                     );
                     if Self::sortable_header_cell(
                         ui,
