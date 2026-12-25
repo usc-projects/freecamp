@@ -782,7 +782,7 @@ impl crate::FreecampApp {
             return;
         }
         let settings_viewport_id = egui::ViewportId::from_hash_of("freecamp_settings");
-        crate::modal_window::modal_begin(settings_viewport_id);
+        crate::modal_window::modal_begin(settings_viewport_id, "Settings");
         // Immediate-apply model: edits go directly into live settings and
         // are persisted on every change. No draft, no Apply/Cancel round-trip.
         let settings_before = self.settings.clone();
@@ -1735,7 +1735,7 @@ impl crate::FreecampApp {
             return;
         }
         let about_viewport_id = egui::ViewportId::from_hash_of("freecamp_about");
-        crate::modal_window::modal_begin(about_viewport_id);
+        crate::modal_window::modal_begin(about_viewport_id, "About");
         // Separate native top-level window (acceptance corrections
         // §5): fixed size, no maximize, movable anywhere, kept above
         // the owner (see the modality note in `settings_ui`).
