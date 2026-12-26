@@ -3247,19 +3247,9 @@ impl eframe::App for FreecampApp {
             self.display_speed_bps = smooth_speed_bps(self.display_speed_bps, 0.0);
         }
         self.update_window_state(ctx);
-        // Native modal dialogs block the main window only when they
-        // are real separate windows. On embedded-viewport backends
-        // (kittest, platforms without multi-window support) the
-        // dialog shares this viewport and its memory, so blocking
-        // here would break the dialog itself; see gui-limitations.md.
-        let native_modal_block = (self.show_settings || self.show_about) && !ctx.embed_viewports();
-        if native_modal_block {
-            // While a native modal dialog is open the main window
-            // must not keep keyboard focus: surrender text input in
-            // this (root) viewport every frame. The dialog runs in
-            // its own viewport with its own memory.
-            ctx.memory_mut(|m| m.stop_text_input());
-        }
+        // All dialogs in Freecamp use either egui::Modal (in-window modals)
+        // or owned modeless windows (Settings/About). egui::Modal handles its
+        // own input focus; modeless windows don't block at all.
 
         // Theme + palette.
         let palette = self.settings.palette.clone();
@@ -3387,35 +3377,13 @@ impl eframe::App for FreecampApp {
         self.bottom_panel_ui(ui, accent, danger);
         self.main_workspace_ui(ui, accent);
 
-        if native_modal_block {
-            // Invisible input blocker over the main window: a
-            // Foreground-layer click/drag sink with no fill, stroke
-            // or backdrop, so the main window looks unchanged while
-            // the native dialog is open. (eframe 0.38 has no
-            // owner/modal-disable API; see dialogs.rs.)
-            let blocker_ctx = ui.ctx().clone();
-            egui::Area::new(egui::Id::unique("modal_input_blocker"))
-                .order(egui::Order::Foreground)
-                .fixed_pos(egui::pos2(0.0, 0.0))
-                .show(&blocker_ctx, |ui| {
-                    ui.interact(
-                        Rect::from_min_size(
-                            egui::pos2(0.0, 0.0),
-                            blocker_ctx.content_rect().size(),
-                        ),
-                        egui::Id::unique("modal_input_block"),
-                        Sense::click_and_drag(),
-                    );
-                });
-        }
-
-        // Modal window lifecycle: track transitions and notify platform.
+        // Accessory window lifecycle: track transitions and notify platform.
         if self.show_settings_was_open && !self.show_settings {
-            crate::modal_window::modal_end(egui::ViewportId::from_hash_of("freecamp_settings"));
+            crate::modal_window::accessory_end(egui::ViewportId::from_hash_of("freecamp_settings"));
         }
         self.show_settings_was_open = self.show_settings;
         if self.show_about_was_open && !self.show_about {
-            crate::modal_window::modal_end(egui::ViewportId::from_hash_of("freecamp_about"));
+            crate::modal_window::accessory_end(egui::ViewportId::from_hash_of("freecamp_about"));
         }
         self.show_about_was_open = self.show_about;
 

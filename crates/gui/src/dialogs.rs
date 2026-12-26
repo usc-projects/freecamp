@@ -552,7 +552,7 @@ impl crate::FreecampApp {
     /// Track-description viewer (Stage 3E): shows the fetched individual
     /// track description only; never the album description.
     // Deliberately a non-modal Window: reading track info must not
-    // block the main UI (Settings/About are native modal dialogs;
+    // block the main UI (Settings/About are native accessory windows;
     // confirmations are in-window modals).
     pub(crate) fn info_viewer_ui(&mut self, ctx: &Context) {
         let Some((title, text)) = self.viewing_info.clone() else {
@@ -782,7 +782,7 @@ impl crate::FreecampApp {
             return;
         }
         let settings_viewport_id = egui::ViewportId::from_hash_of("freecamp_settings");
-        crate::modal_window::modal_begin(settings_viewport_id, "Settings");
+        crate::modal_window::accessory_begin(settings_viewport_id);
         // Immediate-apply model: edits go directly into live settings and
         // are persisted on every change. No draft, no Apply/Cancel round-trip.
         let settings_before = self.settings.clone();
@@ -795,22 +795,29 @@ impl crate::FreecampApp {
         let parent = ctx.input(|i| i.viewport().clone());
         let size = crate::layout::dialog_size(parent.monitor_size, egui::vec2(760.0, 560.0), 24.0);
         let pos = crate::layout::dialog_position(parent.outer_rect, size);
+        let viewport_id = egui::ViewportId::from_hash_of("freecamp_settings");
         ctx.show_viewport_immediate(
-            egui::ViewportId::from_hash_of("freecamp_settings"),
+            viewport_id,
             egui::ViewportBuilder::default()
                 .with_title("Settings")
                 .with_inner_size([size.x, size.y])
                 .with_min_inner_size([620.0, 420.0])
                 .with_resizable(true)
                 .with_taskbar(false)
-                .with_always_on_top()
+                // No always_on_top: owned top-level window appears above
+                // its owner naturally via OS window manager.
                 .with_position(pos),
             |ui, _class| {
+                // Establish native owner relationship after viewport is created
+                crate::modal_window::establish_owner(
+                    settings_viewport_id,
+                    "Settings",
+                );
                 if ui.ctx().input(|i| i.key_pressed(Key::Escape))
                     || ui.ctx().input(|i| i.viewport().close_requested())
                 {
                     this.show_settings = false;
-                    crate::modal_window::modal_end(settings_viewport_id);
+                    crate::modal_window::accessory_end(settings_viewport_id);
                     return;
                 }
                 let this = &mut *this;
@@ -1674,10 +1681,10 @@ impl crate::FreecampApp {
             return;
         }
         let about_viewport_id = egui::ViewportId::from_hash_of("freecamp_about");
-        crate::modal_window::modal_begin(about_viewport_id, "About");
-        // Separate native top-level window (acceptance corrections
-        // §5): fixed size, no maximize, movable anywhere, kept above
-        // the owner (see the modality note in `settings_ui`).
+        crate::modal_window::accessory_begin(about_viewport_id);
+        // Separate native top-level window: fixed size, no maximize or minimize,
+        // movable anywhere, owned by the main window (stays above owner via
+        // OS window manager; see the modality note in `settings_ui`).
         sync_dialog_with_owner(ctx, about_viewport_id, &mut self.about_parent_minimized);
         let this = self;
         let parent = ctx.input(|i| i.viewport().clone());
@@ -1692,17 +1699,23 @@ impl crate::FreecampApp {
                 .with_max_inner_size([size.x, size.y])
                 .with_resizable(false)
                 .with_maximize_button(false)
-                .with_minimize_button(true)
+                .with_minimize_button(false)
                 .with_close_button(true)
                 .with_taskbar(false)
-                .with_always_on_top()
+                // No always_on_top: owned top-level window appears above
+                // its owner naturally via OS window manager.
                 .with_position(pos),
             |ui, _class| {
+                // Establish native owner relationship after viewport is created
+                crate::modal_window::establish_owner(
+                    about_viewport_id,
+                    "About",
+                );
                 if ui.ctx().input(|i| i.key_pressed(Key::Escape))
                     || ui.ctx().input(|i| i.viewport().close_requested())
                 {
                     this.show_about = false;
-                    crate::modal_window::modal_end(about_viewport_id);
+                    crate::modal_window::accessory_end(about_viewport_id);
                     return;
                 }
                 let this = &mut *this;

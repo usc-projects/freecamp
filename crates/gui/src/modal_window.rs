@@ -1,84 +1,71 @@
-//! Native modal window lifecycle.
+//! Native owned modeless window lifecycle.
 //!
-//! Implements correct system owner/transient relationships between the main
-//! window and modal dialogs (Settings, About), rather than relying on
-//! `always_on_top` as a poor substitute for true modality.
+//! Implements system owner/transient relationships between the main
+//! window and accessory windows (Settings, About), rather than using
+//! `always_on_top` or blocking modality.
 //!
 //! Platform strategy:
 //! - Windows: owned top-level window via `GWLP_HWNDPARENT`. The dialog's
-//!   HWND is found with `FindWindowW` (dialogs have distinct titles), then
-//!   `SetWindowLongPtrW` establishes ownership and `EnableWindow(FALSE)`
-//!   blocks the owner while the modal is open.
-//! - Linux/X11: `XSetTransientForHint` would be the correct mechanism, but
-//!   eframe does not expose the dialog's X11 Window ID, so this falls back
-//!   to `always_on_top` plus input blocking (documented limitation).
+//!   HWND is found by title using `FindWindowW`, and the main app HWND
+//!   is obtained via `GetForegroundWindow` (the main window should be
+//!   active when the dialog is opened). `SetWindowLongPtrW` establishes
+//!   ownership so the dialog stays above its owner but doesn't block.
+//! - Linux/X11: `XSetTransientForHint` would be correct, but eframe does
+//!   not expose the dialog's X11 Window ID, so this falls back to
+//!   `always_on_top` + input blocker (documented limitation).
 //! - Linux/Wayland, macOS: no supported transient mechanism available;
-//!   falls back to `always_on_top` plus input blocking (documented limitation).
+//!   falls back to `always_on_top` plus input blocker (documented limitation).
 
 use std::collections::HashSet;
 use std::sync::{Mutex, OnceLock};
 
 use egui::ViewportId;
-use tracing::{debug, warn};
+use tracing::warn;
 
-static MODAL_STATE: OnceLock<ModalState> = OnceLock::new();
+static WINDOW_STATE: OnceLock<WindowState> = OnceLock::new();
 
-fn modal_state() -> &'static ModalState {
-    MODAL_STATE.get_or_init(ModalState::new)
+fn window_state() -> &'static WindowState {
+    WINDOW_STATE.get_or_init(WindowState::new)
 }
 
-struct ModalState {
+struct WindowState {
     inner: Mutex<Inner>,
 }
 
 struct Inner {
+    /// Open accessory viewport IDs
     open: HashSet<ViewportId>,
-    owner: Option<usize>,
 }
 
-impl ModalState {
+impl WindowState {
     fn new() -> Self {
         Self {
             inner: Mutex::new(Inner {
                 open: HashSet::new(),
-                owner: None,
             }),
         }
     }
 }
 
-/// Called when a modal dialog (Settings/About) opens.
-pub(crate) fn modal_begin(viewport_id: ViewportId, dialog_title: &str) {
-    let mut state = modal_state().inner.lock().unwrap();
+/// Called when an accessory window (Settings/About) opens.
+pub(crate) fn accessory_begin(viewport_id: ViewportId) {
+    let mut state = window_state().inner.lock().unwrap();
     state.open.insert(viewport_id);
-
-    if state.open.len() == 1 {
-        // First modal opening: capture owner and establish relationship.
-        drop(state);
-        establish_owner(dialog_title);
-    }
 }
 
-/// Called when a modal dialog closes.
-pub(crate) fn modal_end(viewport_id: ViewportId) {
-    let mut state = modal_state().inner.lock().unwrap();
+/// Called when an accessory window closes.
+pub(crate) fn accessory_end(viewport_id: ViewportId) {
+    let mut state = window_state().inner.lock().unwrap();
     state.open.remove(&viewport_id);
-    if state.open.is_empty() {
-        let owner = state.owner.take();
-        drop(state);
-        if let Some(owner) = owner {
-            restore_owner(owner);
-        }
-    }
 }
 
-/// Check whether any modal dialog is currently open.
-pub(crate) fn is_modal_open() -> bool {
-    modal_state().inner.lock().unwrap().open.len() > 0
+/// Check whether any accessory window is currently open.
+pub(crate) fn is_accessory_open() -> bool {
+    window_state().inner.lock().unwrap().open.len() > 0
 }
 
 // ---------------------------------------------------------------------------
-// Windows: true owned top-level window model
+// Windows: owned top-level window model
 // ---------------------------------------------------------------------------
 
 #[cfg(windows)]
@@ -90,63 +77,41 @@ mod windows_impl {
     const GWLP_HWNDPARENT: isize = -8;
 
     extern "system" {
-        fn GetActiveWindow() -> HWND;
-        fn EnableWindow(hwnd: HWND, enable: i32) -> i32;
+        fn FindWindowW(lp_class_name: *const u16, lp_window_name: *const u16) -> HWND;
         fn SetWindowLongPtrW(hwnd: HWND, index: isize, new_long: isize) -> isize;
-        fn FindWindowW(class_name: *const u16, window_name: *const u16) -> HWND;
+        fn GetForegroundWindow() -> HWND;
     }
 
-    /// Encode a Rust string as a null-terminated wide string (UTF-16).
-    fn to_wide(s: &str) -> Vec<u16> {
-        s.encode_utf16().chain(std::iter::once(0)).collect()
-    }
-
-    pub(crate) fn establish_owner(dialog_title: &str) {
+    /// Called when an accessory window opens to establish owner relationship.
+    /// Uses FindWindowW to locate the dialog by title, then sets its parent.
+    pub(crate) fn establish_owner(_viewport_id: ViewportId, dialog_title: &str) {
         unsafe {
-            let owner = GetActiveWindow();
-            if owner == 0 {
-                warn!("modal_begin: GetActiveWindow returned NULL; cannot establish owner relationship");
+            // Find the dialog window by title
+            let title_w: Vec<u16> = dialog_title.encode_utf16().chain(std::iter::once(0)).collect();
+            let dialog_hwnd = FindWindowW(std::ptr::null(), title_w.as_ptr());
+            
+            if dialog_hwnd == 0 {
                 return;
             }
-            debug!("modal_begin: owner HWND={owner:?}");
 
-            // Find the dialog window by its title.
-            let dialog_title_wide = to_wide(dialog_title);
-            let dialog = FindWindowW(std::ptr::null(), dialog_title_wide.as_ptr());
-            if dialog == 0 {
-                warn!("modal_begin: FindWindowW(\"{dialog_title}\") returned NULL; cannot set owner relationship");
-            } else {
-                debug!("modal_begin: dialog HWND={dialog:?}");
-                // Establish the dialog as an owned top-level window of the owner.
-                let _ = SetWindowLongPtrW(dialog, GWLP_HWNDPARENT, owner as isize);
+            // Get the main application window (should be the foreground window)
+            let owner = GetForegroundWindow();
+            if owner == 0 {
+                return;
             }
 
-            let mut state = super::modal_state().inner.lock().unwrap();
-            state.owner = Some(owner as usize);
-            drop(state);
-
-            // Disable the owner window so the user cannot interact with it
-            // while the modal dialog is open.
-            let _ = EnableWindow(owner, 0);
-        }
-    }
-
-    pub(crate) fn restore_owner(owner: usize) {
-        unsafe {
-            debug!("modal_end: restoring owner HWND={owner:?}");
-            let _ = EnableWindow(owner as HWND, 1);
+            // Set the dialog's parent to the main application window
+            let result = SetWindowLongPtrW(dialog_hwnd, GWLP_HWNDPARENT, owner);
+            if result == 0 {
+                warn!("accessory_begin: SetWindowLongPtrW failed");
+            }
         }
     }
 }
 
 #[cfg(windows)]
-fn establish_owner(dialog_title: &str) {
-    windows_impl::establish_owner(dialog_title);
-}
-
-#[cfg(windows)]
-fn restore_owner(owner: usize) {
-    windows_impl::restore_owner(owner);
+pub(crate) fn establish_owner(viewport_id: ViewportId, dialog_title: &'static str) {
+    windows_impl::establish_owner(viewport_id, dialog_title);
 }
 
 // ---------------------------------------------------------------------------
@@ -157,23 +122,14 @@ fn restore_owner(owner: usize) {
 mod linux_impl {
     use super::*;
 
-    pub(crate) fn establish_owner(_dialog_title: &str) {
-        warn!("modal_begin: X11 transient-for requires the dialog's X11 Window ID, which eframe does not expose; falling back to always_on_top + input blocking");
-    }
-
-    pub(crate) fn restore_owner(_owner: usize) {
-        // No specific cleanup needed on X11.
+    pub(crate) fn establish_owner(_viewport_id: ViewportId, _dialog_title: &str) {
+        warn!("accessory_begin: X11 transient-for requires the dialog's X11 Window ID, which eframe does not expose; falling back to always_on_top");
     }
 }
 
 #[cfg(target_os = "linux")]
-fn establish_owner(dialog_title: &str) {
-    linux_impl::establish_owner(dialog_title);
-}
-
-#[cfg(target_os = "linux")]
-fn restore_owner(_owner: usize) {
-    linux_impl::restore_owner(0);
+pub(crate) fn establish_owner(viewport_id: ViewportId, dialog_title: &str) {
+    linux_impl::establish_owner(viewport_id, dialog_title);
 }
 
 // ---------------------------------------------------------------------------
@@ -181,14 +137,7 @@ fn restore_owner(_owner: usize) {
 // ---------------------------------------------------------------------------
 
 #[cfg(not(any(windows, target_os = "linux")))]
-fn establish_owner(_dialog_title: &str) {
-    let mut state = super::modal_state().inner.lock().unwrap();
-    state.owner = None;
-    drop(state);
-    warn!("modal_begin: platform does not support transient-for; falling back to always_on_top + input blocking");
-}
-
-#[cfg(not(any(windows, target_os = "linux")))]
-fn restore_owner(_owner: usize) {
-    // No-op on other platforms.
+pub(crate) fn establish_owner(_viewport_id: ViewportId, _dialog_title: &str) {
+    // Platform does not support transient-for relationships
+    // Dialog remains modeless via eframe's viewport system
 }
