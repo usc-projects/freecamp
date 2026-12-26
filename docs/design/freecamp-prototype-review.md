@@ -192,7 +192,6 @@ Text sizes remain constant across densities for readability.
 ## Build & Run
 
 ```bash
-cd /home/ubuntu/projects/freecamp
 cargo run --example design_prototype
 ```
 

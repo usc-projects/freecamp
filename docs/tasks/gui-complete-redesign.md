@@ -42,8 +42,7 @@
 
 До изменения кода:
 
-1. Прочитать `AGENTS.md`, `CONTRIBUTING.md`, `README.md` и относящиеся к
-   GUI документы под `docs/concept/`.
+1. Прочитать относящиеся к GUI документы под `docs/concept/`.
 2. Изучить фактическую реализацию в `crates/gui/src/main.rs`,
    `crates/gui/src/worker.rs`, `crates/core/src/config.rs`, код SQLite и
    persistence, а также текущие сборочные настройки обоих исполняемых файлов.
