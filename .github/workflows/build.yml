@@ -38,7 +38,7 @@ jobs:
           fi
 
           # Verify Cargo.toml matches VERSION (first 3 components)
-          CARGO_VERSION=$(grep '^version = ' Cargo.toml | head -1 | sed -E 's/.*=\s*"([^"]+)".*//')
+          CARGO_VERSION=$(awk -F'"' '/^version = /{print $2; exit}' Cargo.toml)
           EXPECTED_CARGO=$(echo "$VERSION" | cut -d. -f1-3)
           if [ "$CARGO_VERSION" != "$EXPECTED_CARGO" ]; then
             echo "::error::Cargo.toml version '$CARGO_VERSION' does not match VERSION '$VERSION' (expected '$EXPECTED_CARGO')"
@@ -55,7 +55,7 @@ jobs:
           fi
 
           # Verify CHANGELOG first section matches VERSION
-          FIRST_HEADING=$(grep '^## \[' CHANGELOG.md | head -1 | sed -E 's/^## \[([^\]]+)\].*//')
+          FIRST_HEADING=$(awk '/^## \[/{sub(/^## \[/, ""); sub(/\].*$/, ""); print; exit}' CHANGELOG.md)
           if [ "$FIRST_HEADING" != "$VERSION" ]; then
             echo "::error::CHANGELOG first section '$FIRST_HEADING' does not match VERSION '$VERSION'"
             exit 1

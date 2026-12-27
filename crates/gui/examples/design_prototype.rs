@@ -3,6 +3,8 @@
 //! Isolated visual prototype demonstrating the Freecamp design system
 //! across all required screens. Run with:
 //!   cargo run --example design_prototype
+
+#![allow(dead_code)]
 //!
 //! This prototype uses NO production backend, NO network, NO database,
 //! and NO user settings. It demonstrates layout, typography, colors,
@@ -33,6 +35,7 @@ enum Density {
 }
 
 #[derive(Debug, Clone, Copy)]
+#[allow(dead_code)]
 struct DesignTokens {
     // Window & Layout
     window_margin: f32,
@@ -534,7 +537,7 @@ fn paint_speed_ring(
     tokens: &DesignTokens,
     fonts: &FontSizes,
     progress: f32,
-    speed_bps: f64,
+    _speed_bps: f64,
     center_text: &str,
 ) {
     let size = tokens.speed_ring_size;
@@ -614,7 +617,7 @@ fn draw_button(
     enabled: bool,
 ) -> egui::Response {
     let height = tokens.button_height;
-    let padding_x = tokens.button_padding_x;
+    let _padding_x = tokens.button_padding_x;
     let radius = tokens.radius_sm;
 
     let (bg, text_color, hover_bg) = if primary {
@@ -1211,7 +1214,7 @@ impl PrototypeApp {
                             &album.artist,
                             &album.album,
                             "",
-                            &album
+                            album
                                 .tracks
                                 .first()
                                 .map(|t| t.duration.as_str())
@@ -1373,7 +1376,7 @@ impl PrototypeApp {
                             });
                         });
                         for _ in 1..8 {
-                            row.col(|ui| {});
+                            row.col(|_ui| {});
                         }
                     });
                 }
@@ -1447,7 +1450,7 @@ impl PrototypeApp {
                                 draw_button(ui, tokens, fonts, "Open Settings", true, true);
                             });
                         });
-                        for _ in 1..7 { row.col(|ui| {}); }
+                        for _ in 1..7 { row.col(|_ui| {}); }
                     });
                 }
             });
@@ -1846,13 +1849,12 @@ impl PrototypeApp {
         );
         ui.add_space(8.0);
         ui.horizontal(|ui| {
-            for (i, (label, theme)) in [
+            for (label, theme) in [
                 ("Light", Theme::Light),
                 ("Dark", Theme::Dark),
                 ("System", Theme::System),
             ]
             .iter()
-            .enumerate()
             {
                 let active = self.theme_setting == *theme;
                 let resp = ui.selectable_label(active, *label);
@@ -1872,13 +1874,12 @@ impl PrototypeApp {
         );
         ui.add_space(8.0);
         ui.horizontal(|ui| {
-            for (i, (label, density)) in [
+            for (label, density) in [
                 ("Standard", Density::Standard),
                 ("Compact", Density::Compact),
                 ("Ultra Compact", Density::UltraCompact),
             ]
             .iter()
-            .enumerate()
             {
                 let active = self.density_setting == *density;
                 let resp = ui.selectable_label(active, *label);
@@ -2153,7 +2154,7 @@ impl PrototypeApp {
 
     fn render_about(&mut self, ui: &mut Ui, tokens: &DesignTokens, fonts: &FontSizes) {
         let width = 480.0;
-        let height = 400.0;
+        let _height = 400.0;
 
         ui.vertical_centered(|ui| {
             ui.set_width(width);

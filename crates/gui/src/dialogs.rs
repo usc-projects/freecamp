@@ -881,8 +881,14 @@ impl crate::FreecampApp {
                             ui.add_space(remaining);
                             ui.separator();
                             ui.add_space(4.0);
-                            let search_label = ui.label(
-                                RichText::new("Search settings:").small().weak(),
+                            // Accessible label for screen readers (visible label
+                            // removed per design; hint text remains as the visual cue).
+                            // Transparent text keeps it out of the visual layout
+                            // while preserving the accessible name.
+                            let search_label = ui.add(
+                                egui::Label::new(
+                                    RichText::new("Search settings:").color(egui::Color32::TRANSPARENT),
+                                ),
                             );
                             let resp = ui.add(
                                 egui::TextEdit::singleline(&mut this.settings_search)
@@ -903,15 +909,6 @@ impl crate::FreecampApp {
                     // two-column data-sheet (labels left, controls
                     // right), or search results while searching.
                     ui.vertical(|ui| {
-                        if this.settings_search.trim().is_empty() {
-                            ui.add_space(10.0);
-                            ui.label(
-                                RichText::new(settings_tab_label(this.settings_tab))
-                                    .strong()
-                                    .size(16.0),
-                            );
-                            ui.add_space(6.0);
-                        }
                         egui::ScrollArea::vertical()
                             .id_salt("settings_scroll")
                             .auto_shrink([false, false])
@@ -1088,7 +1085,7 @@ impl crate::FreecampApp {
                     ),
                 ] {
                     this.jump_to(ui, field, ui.cursor().min);
-                    let lbl = default_label(
+                    let _lbl = default_label(
                         ui,
                         &label,
                         settings_default_value(SettingsTab::Appearance, field),
@@ -1103,7 +1100,6 @@ impl crate::FreecampApp {
                         _ => unreachable!(),
                     };
                     color_row(ui, &label, color_slot, default_color);
-                    lbl.id;
                     ui.end_row();
                 }
 
@@ -1124,7 +1120,7 @@ impl crate::FreecampApp {
                     ("status_neutral", "Neutral (info)"),
                 ] {
                     this.jump_to(ui, field, ui.cursor().min);
-                    let lbl = default_label(
+                    let _lbl = default_label(
                         ui,
                         label,
                         settings_default_value(SettingsTab::Appearance, field),
@@ -1141,7 +1137,6 @@ impl crate::FreecampApp {
                         _ => unreachable!(),
                     };
                     status_color_row(ui, label, color_slot);
-                    lbl.id;
                     ui.end_row();
                 }
 
@@ -1416,7 +1411,7 @@ impl crate::FreecampApp {
                 // Alpha background
                 let bg = this.settings.artwork.png_alpha_background;
                 this.jump_to(ui, "alpha_background", ui.cursor().min);
-                let alpha_label = default_label(
+                let _alpha_label = default_label(
                     ui,
                     "Alpha background:",
                     settings_default_value(SettingsTab::Artwork, "alpha_background"),
@@ -1424,7 +1419,6 @@ impl crate::FreecampApp {
                 let mut rgb = egui::Color32::from_rgb(bg[0], bg[1], bg[2]);
                 ui.color_edit_button_srgba(&mut rgb);
                 this.settings.artwork.png_alpha_background = [rgb.r(), rgb.g(), rgb.b()];
-                alpha_label.id;
                 ui.end_row();
             });
     }

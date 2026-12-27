@@ -154,9 +154,9 @@ fn shade(x: f32, y: f32) -> [u8; 4] {
 
     for cx in [-13.0f32, 13.0f32] {
         let sdf = diamond_sdf(x - cx, y, 7.0, 9.0);
-        if sdf >= 0.0 && sdf < 1.7 {
+        if (0.0..1.7).contains(&sdf) {
             color = [16, 16, 16, 255];
-        } else if sdf < 0.0 && sdf >= -1.9 {
+        } else if (-1.9..0.0).contains(&sdf) {
             color = [245, 245, 245, 255];
         }
     }

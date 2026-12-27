@@ -68,6 +68,12 @@ struct Inner {
     root: Option<platform::NativeHandle>,
     accessories: HashMap<ViewportId, Accessory>,
     param: HashMap<ViewportId, ParamCursorState>,
+    /// Snapshot of the process's top-level windows taken at
+    /// `accessory_begin`, before the immediate viewport is created.
+    /// Used in `ensure_accessory` to diff against the post-creation
+    /// window set and identify the accessory's native handle without
+    /// guessing by title or foreground window.
+    before_snapshots: HashMap<ViewportId, HashSet<platform::NativeHandle>>,
     /// Candidate count last warned about, to avoid per-frame log spam.
     last_candidate_warn: Option<usize>,
     unsupported_warned: bool,
@@ -111,8 +117,17 @@ pub(crate) fn register_root(frame: &eframe::Frame) {
 }
 
 /// Called when an accessory window (Settings/About) opens.
+/// Captures a snapshot of the process's existing top-level windows so
+/// that, after the immediate viewport is created, the new native handle
+/// can be identified by diffing — never by title or foreground window.
 pub(crate) fn accessory_begin(viewport_id: ViewportId) {
-    lock_state().open.insert(viewport_id);
+    let mut inner = lock_state();
+    inner.open.insert(viewport_id);
+    if platform::is_supported() && inner.root.is_some() {
+        let before: HashSet<platform::NativeHandle> =
+            platform::enumerate_our_windows().into_iter().collect();
+        inner.before_snapshots.insert(viewport_id, before);
+    }
 }
 
 /// Called when an accessory window closes: drop its handle mapping and
@@ -122,6 +137,7 @@ pub(crate) fn accessory_end(viewport_id: ViewportId) {
         let mut inner = lock_state();
         inner.open.remove(&viewport_id);
         inner.param.remove(&viewport_id);
+        inner.before_snapshots.remove(&viewport_id);
         inner.accessories.remove(&viewport_id)
     };
     if let Some(accessory) = removed {
@@ -186,28 +202,71 @@ pub(crate) fn ensure_accessory(viewport_id: ViewportId) {
     let handle = match mapped {
         Some(handle) => handle,
         None => {
-            let known: HashSet<platform::NativeHandle> = {
-                let inner = lock_state();
-                let mut known: HashSet<_> = inner.accessories.values().map(|a| a.handle).collect();
-                if let Some(root) = inner.root {
-                    known.insert(root);
-                }
-                known
-            };
-            let candidates = platform::discover(root, &known);
-            match candidates.len() {
-                0 => return,
-                1 => candidates[0],
-                count => {
+            // Prefer the before/after snapshot diff: enumerate our
+            // windows now (post-creation) and diff against the snapshot
+            // taken at accessory_begin (pre-creation). The single new
+            // window is the accessory's native handle.
+            let snapshot_handle = {
+                let before = {
                     let mut inner = lock_state();
-                    if inner.last_candidate_warn != Some(count) {
-                        inner.last_candidate_warn = Some(count);
-                        warn!(
-                            "modal_window: {count} candidate windows for accessory {viewport_id:?}; \
-                             refusing to guess by title or foreground window"
-                        );
+                    inner.before_snapshots.remove(&viewport_id)
+                };
+                if let Some(before_set) = before {
+                    let after: HashSet<platform::NativeHandle> =
+                        platform::enumerate_our_windows().into_iter().collect();
+                    let new_windows: Vec<platform::NativeHandle> =
+                        after.difference(&before_set).copied().collect();
+                    match new_windows.len() {
+                        1 => Some(new_windows[0]),
+                        0 => {
+                            warn!(
+                                "modal_window: no new window found for accessory {viewport_id:?} \
+                                 via before/after snapshot"
+                            );
+                            None
+                        }
+                        count => {
+                            warn!(
+                                "modal_window: {count} new windows for accessory {viewport_id:?} \
+                                 via snapshot; refusing to guess"
+                            );
+                            None
+                        }
                     }
-                    return;
+                } else {
+                    None
+                }
+            };
+            match snapshot_handle {
+                Some(handle) => handle,
+                None => {
+                    // Fall back to the general discovery mechanism
+                    // (excludes root and all known accessory handles).
+                    let known: HashSet<platform::NativeHandle> = {
+                        let inner = lock_state();
+                        let mut known: HashSet<_> =
+                            inner.accessories.values().map(|a| a.handle).collect();
+                        if let Some(root) = inner.root {
+                            known.insert(root);
+                        }
+                        known
+                    };
+                    let candidates = platform::discover(root, &known);
+                    match candidates.len() {
+                        0 => return,
+                        1 => candidates[0],
+                        count => {
+                            let mut inner = lock_state();
+                            if inner.last_candidate_warn != Some(count) {
+                                inner.last_candidate_warn = Some(count);
+                                warn!(
+                                    "modal_window: {count} candidate windows for accessory {viewport_id:?}; \
+                                     refusing to guess by title or foreground window"
+                                );
+                            }
+                            return;
+                        }
+                    }
                 }
             }
         }
@@ -498,6 +557,36 @@ mod platform {
         all.into_iter()
             .filter(|h| *h != root && !known.contains(h))
             .collect()
+    }
+
+    /// Enumerate all visible top-level windows belonging to this process.
+    /// Used for the before/after snapshot diff when discovering a newly
+    /// created accessory window's native handle.
+    pub(super) fn enumerate_our_windows() -> Vec<NativeHandle> {
+        unsafe extern "system" fn collect(hwnd: Hwnd, param: Lparam) -> i32 {
+            let windows = &mut *(param as *mut Vec<Hwnd>);
+            let mut pid = 0u32;
+            GetWindowThreadProcessId(hwnd, &mut pid);
+            if pid != GetCurrentProcessId() || IsWindowVisible(hwnd) == 0 {
+                return 1;
+            }
+            let mut class_buf = [0u16; 64];
+            let len = GetClassNameW(hwnd, class_buf.as_mut_ptr(), class_buf.len() as i32);
+            if len > 0 {
+                let class = String::from_utf16_lossy(&class_buf[..len as usize]);
+                if class == "IME" {
+                    return 1;
+                }
+            }
+            windows.push(hwnd);
+            1
+        }
+
+        let mut all = Vec::new();
+        unsafe {
+            EnumWindows(Some(collect), (&mut all as *mut Vec<Hwnd>) as Lparam);
+        }
+        all
     }
 
     pub(super) fn establish_owner(child: NativeHandle, owner: NativeHandle) -> bool {
@@ -949,7 +1038,7 @@ mod platform {
     pub(super) fn root_handle(frame: &eframe::Frame) -> Option<NativeHandle> {
         use raw_window_handle::{HasWindowHandle, RawWindowHandle};
         match frame.window_handle().ok()?.as_raw() {
-            RawWindowHandle::Xlib(handle) => Some(handle.window as u64),
+            RawWindowHandle::Xlib(handle) => Some(handle.window),
             _ => None,
         }
     }
@@ -1048,6 +1137,83 @@ mod platform {
         candidates
     }
 
+    /// Enumerate all top-level windows belonging to this process,
+    /// walking the window tree from `root`. Used for the before/after
+    /// snapshot diff when discovering a newly created accessory
+    /// window's native handle.
+    pub(super) fn enumerate_our_windows() -> Vec<NativeHandle> {
+        let Some(conn) = x11() else { return Vec::new() };
+        let our_pid = std::process::id();
+        let mut windows = Vec::new();
+        let mut stack: Vec<(u64, u32)> = vec![(conn.root, 0)];
+        let mut visited: HashSet<u64> = HashSet::new();
+        while let Some((parent, depth)) = stack.pop() {
+            if depth > 4 || !visited.insert(parent) {
+                continue;
+            }
+            unsafe {
+                let mut root_return = 0u64;
+                let mut parent_return = 0u64;
+                let mut children: *mut u64 = std::ptr::null_mut();
+                let mut count: c_uint = 0;
+                if (conn.query_tree)(
+                    conn.display,
+                    parent,
+                    &mut root_return,
+                    &mut parent_return,
+                    &mut children,
+                    &mut count,
+                ) == 0
+                {
+                    continue;
+                }
+                if count == 0 || children.is_null() {
+                    continue;
+                }
+                let child_windows = std::slice::from_raw_parts(children, count as usize);
+                for window in child_windows {
+                    let window = *window;
+                    stack.push((window, depth + 1));
+                    let mut actual_type = 0u64;
+                    let mut actual_format: c_int = 0;
+                    let mut nitems: c_ulong = 0;
+                    let mut bytes_after: c_ulong = 0;
+                    let mut prop: *mut c_uchar = std::ptr::null_mut();
+                    let status = (conn.get_window_property)(
+                        conn.display,
+                        window,
+                        conn.pid_atom,
+                        0,
+                        1,
+                        0,
+                        XA_CARDINAL,
+                        &mut actual_type,
+                        &mut actual_format,
+                        &mut nitems,
+                        &mut bytes_after,
+                        &mut prop,
+                    );
+                    if status != 0 || prop.is_null() {
+                        continue;
+                    }
+                    let pid = if actual_format == 32 && nitems > 0 {
+                        *(prop as *const c_ulong) as u32
+                    } else {
+                        0
+                    };
+                    (conn.free)(prop as *mut c_void);
+                    if pid == our_pid {
+                        windows.push(window);
+                    }
+                }
+                if !children.is_null() {
+                    (conn.free)(children as *mut c_void);
+                }
+            }
+        }
+        windows
+    }
+
     pub(super) fn establish_owner(child: NativeHandle, owner: NativeHandle) -> bool {
         let Some(conn) = x11() else { return false };
         if child == 0 || owner == 0 || child == owner {
@@ -1137,7 +1303,9 @@ mod platform {
                 bitmap.width as usize * bitmap.height as usize,
             );
             // Xcursor pixels are premultiplied ARGB.
-            for (px, src) in pixels.iter_mut().zip(bitmap.rgba.chunks_exact(4)) {
+            let (chunks, remainder) = bitmap.rgba.as_chunks::<4>();
+            debug_assert!(remainder.is_empty());
+            for (px, src) in pixels.iter_mut().zip(chunks) {
                 let a = src[3] as u32;
                 let r = src[0] as u32 * a / 255;
                 let g = src[1] as u32 * a / 255;
@@ -1184,6 +1352,10 @@ mod platform {
         _root: NativeHandle,
         _known: &HashSet<NativeHandle>,
     ) -> Vec<NativeHandle> {
+        Vec::new()
+    }
+
+    pub(super) fn enumerate_our_windows() -> Vec<NativeHandle> {
         Vec::new()
     }
 

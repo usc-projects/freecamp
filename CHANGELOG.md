@@ -1,5 +1,24 @@
 # Changelog
 
+## [0.2.7.49]
+
+### Fixed
+
+- CI workflow: replaced non-printable control characters in `sed`
+  version-extraction expressions with portable `awk` commands
+- Settings: removed duplicate visible "Search settings:" label (the
+  `Search settings...` placeholder remains; screen-reader labeling
+  preserved) and removed the duplicate active-category title from the
+  right content panel (the category is already highlighted in the left
+  navigation)
+- Native accessory windows: added before/after top-level-window snapshot
+  diff to identify the newly created Settings/About native handle without
+  guessing by title or foreground window; handle mapping is cleaned up on
+  viewport close and refreshed on reopen
+- Screenshots: added `docs/design/review/` with About, Settings (all
+  categories, both themes), custom cursor (hover/drag/away), and splitter
+  cursor images captured from the running application
+
 ## [0.2.6.48]
 
 ### Changed
