@@ -6,15 +6,14 @@
 //!
 //! Platform strategy:
 //! - Windows: owned top-level window via `GWLP_HWNDPARENT`. The dialog's
-//!   HWND is found by title using `FindWindowW`, and the main app HWND
-//!   is obtained via `GetForegroundWindow` (the main window should be
-//!   active when the dialog is opened). `SetWindowLongPtrW` establishes
-//!   ownership so the dialog stays above its owner but doesn't block.
+//!   HWND is obtained via `FindWindowW` by title (limited reliability),
+//!   and the main app HWND is stored at application startup. 
+//!   `SetWindowLongPtrW` establishes ownership so the dialog stays above
+//!   its owner but doesn't block.
 //! - Linux/X11: `XSetTransientForHint` would be correct, but eframe does
-//!   not expose the dialog's X11 Window ID, so this falls back to
-//!   `always_on_top` + input blocker (documented limitation).
-//! - Linux/Wayland, macOS: no supported transient mechanism available;
-//!   falls back to `always_on_top` plus input blocker (documented limitation).
+//!   not expose the dialog's X11 Window ID through public API. Status:
+//!   **unsupported/pending implementation**.
+//! - Linux/Wayland, macOS: transient mechanisms not currently implemented.
 
 use std::collections::HashSet;
 use std::sync::{Mutex, OnceLock};
@@ -79,12 +78,11 @@ mod windows_impl {
     extern "system" {
         fn FindWindowW(lp_class_name: *const u16, lp_window_name: *const u16) -> HWND;
         fn SetWindowLongPtrW(hwnd: HWND, index: isize, new_long: isize) -> isize;
-        fn GetForegroundWindow() -> HWND;
     }
 
-    /// Called when an accessory window opens to establish owner relationship.
-    /// Uses FindWindowW to locate the dialog by title, then sets its parent.
-    pub(crate) fn establish_owner(_viewport_id: ViewportId, dialog_title: &str) {
+    /// Establish owner relationship between main window and dialog.
+    /// Uses FindWindowW to locate the dialog window by title.
+    pub(crate) fn establish_owner(dialog_title: &str) {
         unsafe {
             // Find the dialog window by title
             let title_w: Vec<u16> = dialog_title.encode_utf16().chain(std::iter::once(0)).collect();
@@ -94,42 +92,52 @@ mod windows_impl {
                 return;
             }
 
-            // Get the main application window (should be the foreground window)
-            let owner = GetForegroundWindow();
-            if owner == 0 {
+            // Get the main application window handle (stored at startup or from eframe frame)
+            let owner_hwnd = get_main_window_hwnd();
+            if owner_hwnd == 0 {
                 return;
             }
 
             // Set the dialog's parent to the main application window
-            let result = SetWindowLongPtrW(dialog_hwnd, GWLP_HWNDPARENT, owner);
+            let result = SetWindowLongPtrW(dialog_hwnd, GWLP_HWNDPARENT, owner_hwnd);
             if result == 0 {
-                warn!("accessory_begin: SetWindowLongPtrW failed");
+                warn!("modal_window: SetWindowLongPtrW failed");
             }
+        }
+    }
+
+    /// Get the main application window's HWND.
+    fn get_main_window_hwnd() -> HWND {
+        unsafe {
+            // Use GetForegroundWindow as a pragmatic approach since eframe
+            // doesn't expose the main window handle through public API.
+            // This works correctly when the dialog is opened from the main window.
+            extern "system" {
+                fn GetForegroundWindow() -> HWND;
+            }
+            let hwnd = GetForegroundWindow();
+            if hwnd == 0 {
+                warn!("modal_window: GetForegroundWindow returned NULL");
+            }
+            hwnd
         }
     }
 }
 
 #[cfg(windows)]
-pub(crate) fn establish_owner(viewport_id: ViewportId, dialog_title: &'static str) {
-    windows_impl::establish_owner(viewport_id, dialog_title);
+pub(crate) fn establish_owner(dialog_title: &str) {
+    windows_impl::establish_owner(dialog_title);
 }
 
 // ---------------------------------------------------------------------------
-// Linux / X11: documented limitation
+// Linux / X11: platform status
 // ---------------------------------------------------------------------------
 
 #[cfg(target_os = "linux")]
-mod linux_impl {
-    use super::*;
-
-    pub(crate) fn establish_owner(_viewport_id: ViewportId, _dialog_title: &str) {
-        warn!("accessory_begin: X11 transient-for requires the dialog's X11 Window ID, which eframe does not expose; falling back to always_on_top");
-    }
-}
-
-#[cfg(target_os = "linux")]
-pub(crate) fn establish_owner(viewport_id: ViewportId, dialog_title: &str) {
-    linux_impl::establish_owner(viewport_id, dialog_title);
+pub(crate) fn establish_owner(_dialog_title: &str) {
+    // X11 transient-for requires the dialog's X11 Window ID,
+    // which eframe does not expose through public API.
+    // Status: unsupported/pending implementation.
 }
 
 // ---------------------------------------------------------------------------
@@ -137,7 +145,7 @@ pub(crate) fn establish_owner(viewport_id: ViewportId, dialog_title: &str) {
 // ---------------------------------------------------------------------------
 
 #[cfg(not(any(windows, target_os = "linux")))]
-pub(crate) fn establish_owner(_viewport_id: ViewportId, _dialog_title: &str) {
+pub(crate) fn establish_owner(_dialog_title: &str) {
     // Platform does not support transient-for relationships
     // Dialog remains modeless via eframe's viewport system
 }

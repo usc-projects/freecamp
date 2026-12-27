@@ -809,10 +809,7 @@ impl crate::FreecampApp {
                 .with_position(pos),
             |ui, _class| {
                 // Establish native owner relationship after viewport is created
-                crate::modal_window::establish_owner(
-                    settings_viewport_id,
-                    "Settings",
-                );
+                crate::modal_window::establish_owner("Settings");
                 if ui.ctx().input(|i| i.key_pressed(Key::Escape))
                     || ui.ctx().input(|i| i.viewport().close_requested())
                 {
@@ -1707,10 +1704,7 @@ impl crate::FreecampApp {
                 .with_position(pos),
             |ui, _class| {
                 // Establish native owner relationship after viewport is created
-                crate::modal_window::establish_owner(
-                    about_viewport_id,
-                    "About",
-                );
+                crate::modal_window::establish_owner("About");
                 if ui.ctx().input(|i| i.key_pressed(Key::Escape))
                     || ui.ctx().input(|i| i.viewport().close_requested())
                 {
