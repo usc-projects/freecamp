@@ -11,6 +11,7 @@ mod dialogs;
 mod layout;
 mod modal_window;
 mod panels;
+mod param_cursor;
 mod table;
 mod theme;
 mod widgets;
@@ -3216,8 +3217,13 @@ impl FreecampApp {
 }
 
 impl eframe::App for FreecampApp {
-    fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
+    fn ui(&mut self, ui: &mut egui::Ui, frame: &mut eframe::Frame) {
         let ctx = ui.ctx();
+        // Register the main window's native handle (for accessory
+        // ownership and the native parameter-drag cursor), and reset
+        // the per-pass drag-cursor desired state for the root viewport.
+        crate::modal_window::register_root(frame);
+        crate::modal_window::param_cursor_begin_pass(egui::ViewportId::ROOT);
         self.drain_events();
         if self.snapshot_dirty
             && self.last_snapshot_write.elapsed() > std::time::Duration::from_secs(1)
@@ -3393,6 +3399,7 @@ impl eframe::App for FreecampApp {
         self.confirm_ui(ui.ctx());
         self.info_viewer_ui(ui.ctx());
         self.pattern_info_ui(ui.ctx());
+        crate::modal_window::apply_param_cursors();
     }
 
     fn on_exit(&mut self, _gl: Option<&eframe::glow::Context>) {
@@ -8773,8 +8780,8 @@ mod tests {
         harness.run();
         assert!(harness.state().show_settings, "settings modal opened");
         assert!(
-            harness.query_by_label("Apply").is_some(),
-            "settings dialog content visible"
+            harness.query_by_label("Reset palette").is_some(),
+            "settings dialog content visible (immediate-apply model has no Apply button)"
         );
         // The open dialog blocks the background: Fetch Links must not fire.
         harness.get_by_label("Fetch Links").click();

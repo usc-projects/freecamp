@@ -101,10 +101,13 @@ impl crate::FreecampApp {
                             pattern_dragged = pattern_response.dragged();
                             // Remember the cursor range so the Information
                             // window can insert a tag at the caret position.
-                            self.pattern_cursor_range = ui.ctx().memory(|_| {
+                            // Load the state directly: nesting this inside
+                            // `ctx.memory(...)` deadlocks, because `load`
+                            // needs the context write lock while `memory`
+                            // holds the read lock.
+                            self.pattern_cursor_range =
                                 egui::widgets::text_edit::TextEditState::load(ui.ctx(), pattern_id)
-                                    .and_then(|s| s.cursor.char_range())
-                            });
+                                    .and_then(|s| s.cursor.char_range());
                             ui.add_space(8.0);
                             if ui.button("[i]").clicked() {
                                 self.pattern_info_open = true;

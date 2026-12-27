@@ -89,15 +89,26 @@ pub(crate) fn default_label(
     text: impl AsRef<str>,
     default: &str,
 ) -> egui::Response {
-    let text = text.as_ref();
-    if default.is_empty() {
-        ui.label(text)
-    } else {
-        let rich = egui::RichText::new(format!("{text} (default: {default})"))
-            .small()
-            .color(ui.visuals().weak_text_color());
-        ui.label(rich)
-    }
+    let text = text.as_ref().to_owned();
+    let default = default.to_owned();
+    // Fixed-width left column of the Settings data-sheet: every grid
+    // sizes its label column from the widest cell, so reserving the
+    // same minimum here keeps labels aligned across all categories.
+    ui.allocate_ui_with_layout(
+        egui::vec2(232.0, 0.0),
+        Layout::left_to_right(Align::Center),
+        |ui| {
+            if default.is_empty() {
+                ui.label(text)
+            } else {
+                let rich = egui::RichText::new(format!("{text} (default: {default})"))
+                    .small()
+                    .color(ui.visuals().weak_text_color());
+                ui.label(rich)
+            }
+        },
+    )
+    .inner
 }
 
 /// A pending confirmation-dialog request.
@@ -786,30 +797,36 @@ impl crate::FreecampApp {
         // Immediate-apply model: edits go directly into live settings and
         // are persisted on every change. No draft, no Apply/Cancel round-trip.
         let settings_before = self.settings.clone();
-        sync_dialog_with_owner(
-            ctx,
-            settings_viewport_id,
-            &mut self.settings_parent_minimized,
-        );
+        // The manual minimize sync is only a fallback for platforms
+        // without a native owner relationship; once the OS owns the
+        // grouping, engaging it would conflict with the real thing.
+        if !crate::modal_window::native_owner_ready(settings_viewport_id) {
+            sync_dialog_with_owner(
+                ctx,
+                settings_viewport_id,
+                &mut self.settings_parent_minimized,
+            );
+        }
         let this = self;
         let parent = ctx.input(|i| i.viewport().clone());
-        let size = crate::layout::dialog_size(parent.monitor_size, egui::vec2(760.0, 560.0), 24.0);
+        let size = crate::layout::dialog_size(parent.monitor_size, egui::vec2(820.0, 600.0), 24.0);
         let pos = crate::layout::dialog_position(parent.outer_rect, size);
-        let viewport_id = egui::ViewportId::from_hash_of("freecamp_settings");
         ctx.show_viewport_immediate(
-            viewport_id,
+            settings_viewport_id,
             egui::ViewportBuilder::default()
                 .with_title("Settings")
                 .with_inner_size([size.x, size.y])
-                .with_min_inner_size([620.0, 420.0])
+                .with_min_inner_size([700.0, 450.0])
                 .with_resizable(true)
+                .with_close_button(true)
+                .with_minimize_button(false)
+                .with_maximize_button(false)
                 .with_taskbar(false)
-                // No always_on_top: owned top-level window appears above
-                // its owner naturally via OS window manager.
+                // No always_on_top: the native owner relationship keeps
+                // this window above its owner only.
                 .with_position(pos),
             |ui, _class| {
-                // Establish native owner relationship after viewport is created
-                crate::modal_window::establish_owner("Settings");
+                crate::modal_window::param_cursor_begin_pass(settings_viewport_id);
                 if ui.ctx().input(|i| i.key_pressed(Key::Escape))
                     || ui.ctx().input(|i| i.viewport().close_requested())
                 {
@@ -818,69 +835,118 @@ impl crate::FreecampApp {
                     return;
                 }
                 let this = &mut *this;
-                ui.vertical(|ui| {
-                    ui.add_space(8.0);
-                    // True tabs: active tab fills and merges visually with content area.
-                    ui.vertical(|ui| {
-                        for (tab, label) in [
-                            (SettingsTab::Appearance, "Appearance"),
-                            (SettingsTab::Downloads, "Downloads"),
-                            (SettingsTab::Artwork, "Artwork"),
-                            (SettingsTab::Free, "Free downloads"),
-                            (SettingsTab::Config, "Configuration"),
-                            (SettingsTab::Defaults, "Defaults"),
-                        ] {
-                            let active = this.settings_tab == tab;
-                            let btn = egui::Button::new(label);
-                            let btn = if active {
-                                btn.fill(
-                                    ui.visuals()
-                                        .selection
-                                        .bg_fill
-                                        .gamma_multiply(0.35),
-                                )
-                            } else {
-                                btn
-                            };
-                            if ui.add(btn).clicked() {
-                                this.settings_tab = tab;
-                            }
-                        }
-                    });
-                    ui.with_layout(Layout::bottom_up(Align::Min), |ui| {
-                        let resp = ui.add(
-                            egui::TextEdit::singleline(&mut this.settings_search)
-                                .desired_width(150.0)
-                                .hint_text("Search settings..."),
-                        );
-                        resp.on_hover_text(
-                            "Filters settings by title, description and keywords. Word order does not matter.",
-                        );
-                    });
-                    ui.separator();
-                    egui::ScrollArea::vertical()
-                        .id_salt("settings_scroll")
-                        .auto_shrink([false, false])
-                        .max_height((ui.available_height() - 44.0).max(80.0))
-                        .scroll_bar_visibility(ScrollBarVisibility::VisibleWhenNeeded)
-                        .show(ui, |ui| {
-                            ui.add_space(8.0);
-                            if !this.settings_search.trim().is_empty() {
-                                this.settings_search_results_ui(ui);
-                            } else {
-                                match this.settings_tab {
-                                    SettingsTab::Appearance => this.settings_appearance_ui(ui),
-                                    SettingsTab::Downloads => this.settings_downloads_ui(ui),
-                                    SettingsTab::Artwork => this.settings_artwork_ui(ui),
-                                    SettingsTab::Free => this.settings_free_ui(ui),
-                                    SettingsTab::Config => this.settings_config_ui(ui),
-                                    SettingsTab::Defaults => this.settings_defaults_ui(ui),
+                // Immediate viewports clear transparent-black; paint the
+                // themed background explicitly so light mode is legible.
+                let fill = ui.visuals().panel_fill;
+                ui.painter()
+                    .rect_filled(ui.max_rect(), egui::CornerRadius::ZERO, fill);
+                ui.horizontal(|ui| {
+                    // Left navigation region: category list with the
+                    // search field anchored at the bottom.
+                    // `available_height()` inside a horizontal scope is
+                    // shrunk to previous-frame content, so measure the
+                    // full viewport height instead.
+                    let nav_width = 186.0;
+                    let nav_height = ui
+                        .ctx()
+                        .input(|i| i.viewport().inner_rect)
+                        .map(|r| r.height())
+                        .unwrap_or_else(|| ui.available_height());
+                    ui.allocate_ui_with_layout(
+                        egui::vec2(nav_width, nav_height),
+                        Layout::top_down(Align::Min),
+                        |ui| {
+                            ui.set_width(nav_width);
+                            let nav_top = ui.cursor().min.y;
+                            ui.add_space(10.0);
+                            for (tab, label) in [
+                                (SettingsTab::Appearance, "Appearance"),
+                                (SettingsTab::Downloads, "Downloads"),
+                                (SettingsTab::Artwork, "Artwork"),
+                                (SettingsTab::Free, "Free downloads"),
+                                (SettingsTab::Config, "Configuration"),
+                                (SettingsTab::Defaults, "Defaults"),
+                            ] {
+                                let active = this.settings_tab == tab;
+                                let btn = egui::Button::new(label).selected(active);
+                                if ui.add_sized([nav_width - 16.0, 30.0], btn).clicked() {
+                                    this.settings_tab = tab;
                                 }
+                                ui.add_space(2.0);
                             }
-                        });
+                            // Search anchored at the bottom of the nav.
+                            let search_height = 58.0;
+                            let used = ui.cursor().min.y - nav_top;
+                            let remaining = (nav_height - used - search_height).max(0.0);
+                            ui.add_space(remaining);
+                            ui.separator();
+                            ui.add_space(4.0);
+                            let search_label = ui.label(
+                                RichText::new("Search settings:").small().weak(),
+                            );
+                            let resp = ui.add(
+                                egui::TextEdit::singleline(&mut this.settings_search)
+                                    .desired_width(nav_width - 16.0)
+                                    .hint_text("Search settings..."),
+                            );
+                            resp.labelled_by(search_label.id)
+                                .on_hover_text(
+                                    "Filters settings by title, description and keywords. Word order does not matter.",
+                                );
+                            ui.add_space(6.0);
+                        },
+                    );
+
+                    ui.separator();
+
+                    // Right content region: the selected category's
+                    // two-column data-sheet (labels left, controls
+                    // right), or search results while searching.
+                    ui.vertical(|ui| {
+                        if this.settings_search.trim().is_empty() {
+                            ui.add_space(10.0);
+                            ui.label(
+                                RichText::new(settings_tab_label(this.settings_tab))
+                                    .strong()
+                                    .size(16.0),
+                            );
+                            ui.add_space(6.0);
+                        }
+                        egui::ScrollArea::vertical()
+                            .id_salt("settings_scroll")
+                            .auto_shrink([false, false])
+                            .max_height(ui.available_height().max(80.0))
+                            .scroll_bar_visibility(ScrollBarVisibility::VisibleWhenNeeded)
+                            .show(ui, |ui| {
+                                ui.add_space(8.0);
+                                if !this.settings_search.trim().is_empty() {
+                                    this.settings_search_results_ui(ui);
+                                } else {
+                                    match this.settings_tab {
+                                        SettingsTab::Appearance => {
+                                            this.settings_appearance_ui(ui)
+                                        }
+                                        SettingsTab::Downloads => {
+                                            this.settings_downloads_ui(ui)
+                                        }
+                                        SettingsTab::Artwork => this.settings_artwork_ui(ui),
+                                        SettingsTab::Free => this.settings_free_ui(ui),
+                                        SettingsTab::Config => this.settings_config_ui(ui),
+                                        SettingsTab::Defaults => {
+                                            this.settings_defaults_ui(ui)
+                                        }
+                                    }
+                                }
+                            });
                     });
+                });
             },
         );
+        // The immediate viewport's native window now exists: map its
+        // handle and establish ownership once, and push any desired
+        // parameter-drag cursor to it.
+        crate::modal_window::ensure_accessory(settings_viewport_id);
+        crate::modal_window::apply_param_cursors();
         if this.settings != settings_before {
             this.save_settings();
         }
@@ -940,7 +1006,8 @@ impl crate::FreecampApp {
                 this.settings.cover_size = size;
                 ui.end_row();
 
-                ui.add_space(6.0);
+                ui.label(RichText::new("").size(6.0));
+                ui.end_row();
 
                 // Density
                 this.jump_to(ui, "density", ui.cursor().min);
@@ -949,16 +1016,18 @@ impl crate::FreecampApp {
                     "Density:",
                     settings_default_value(SettingsTab::Appearance, "density"),
                 );
-                for (value, label) in [
-                    (freecamp_core::config::Density::Standard, "Standard"),
-                    (freecamp_core::config::Density::Compact, "Compact"),
-                    (
-                        freecamp_core::config::Density::UltraCompact,
-                        "Ultra-compact",
-                    ),
-                ] {
-                    ui.selectable_value(&mut this.settings.density, value, label);
-                }
+                ui.horizontal(|ui| {
+                    for (value, label) in [
+                        (freecamp_core::config::Density::Standard, "Standard"),
+                        (freecamp_core::config::Density::Compact, "Compact"),
+                        (
+                            freecamp_core::config::Density::UltraCompact,
+                            "Ultra-compact",
+                        ),
+                    ] {
+                        ui.selectable_value(&mut this.settings.density, value, label);
+                    }
+                });
                 ui.end_row();
 
                 // Range selection
@@ -968,19 +1037,22 @@ impl crate::FreecampApp {
                     "Range selection in release list:",
                     settings_default_value(SettingsTab::Appearance, "range_selection"),
                 );
-                ui.selectable_value(
-                    &mut this.settings.range_selection,
-                    RangeSelection::Add,
-                    "Add",
-                );
-                ui.selectable_value(
-                    &mut this.settings.range_selection,
-                    RangeSelection::Invert,
-                    "Invert",
-                );
+                ui.horizontal(|ui| {
+                    ui.selectable_value(
+                        &mut this.settings.range_selection,
+                        RangeSelection::Add,
+                        "Add",
+                    );
+                    ui.selectable_value(
+                        &mut this.settings.range_selection,
+                        RangeSelection::Invert,
+                        "Invert",
+                    );
+                });
                 ui.end_row();
 
-                ui.add_space(6.0);
+                ui.label(RichText::new("").size(6.0));
+                ui.end_row();
 
                 // Palette colors
                 for (field, label, default_color) in [
@@ -1128,7 +1200,8 @@ impl crate::FreecampApp {
                     "Concurrent files:",
                     settings_default_value(SettingsTab::Downloads, "concurrent_files"),
                 );
-                let conc_resp = ui.add(
+                let conc_resp = crate::param_cursor::drag_value(
+                    ui,
                     egui::DragValue::new(&mut this.settings.download.max_concurrent_files)
                         .range(1..=16),
                 );
@@ -1141,7 +1214,8 @@ impl crate::FreecampApp {
                     "Connections/file:",
                     settings_default_value(SettingsTab::Downloads, "connections_per_file"),
                 );
-                let conn_resp = ui.add(
+                let conn_resp = crate::param_cursor::drag_value(
+                    ui,
                     egui::DragValue::new(&mut this.settings.download.max_connections_per_file)
                         .range(1..=16),
                 );
@@ -1157,7 +1231,8 @@ impl crate::FreecampApp {
                     "Retries:",
                     settings_default_value(SettingsTab::Downloads, "retries"),
                 );
-                let retries_resp = ui.add(
+                let retries_resp = crate::param_cursor::drag_value(
+                    ui,
                     egui::DragValue::new(&mut this.settings.download.max_retries).range(0..=20),
                 );
                 retries_resp.labelled_by(retries_label.id);
@@ -1169,7 +1244,8 @@ impl crate::FreecampApp {
                     "Cooldown (s):",
                     settings_default_value(SettingsTab::Downloads, "retry_cooldown"),
                 );
-                let cooldown_resp = ui.add(
+                let cooldown_resp = crate::param_cursor::drag_value(
+                    ui,
                     egui::DragValue::new(&mut this.settings.download.retry_cooldown_secs)
                         .range(0..=120),
                 );
@@ -1177,46 +1253,52 @@ impl crate::FreecampApp {
                 ui.end_row();
 
                 // Resume
-                default_label(
+                let resume_label = default_label(
                     ui,
                     "Resume:",
                     settings_default_value(SettingsTab::Downloads, "resume_downloads"),
                 );
-                ui.checkbox(&mut this.settings.download.resume, "");
+                ui.checkbox(&mut this.settings.download.resume, "")
+                    .labelled_by(resume_label.id);
                 ui.end_row();
 
                 // Delete incomplete
                 this.jump_to(ui, "delete_incomplete", ui.cursor().min);
-                default_label(
+                let delete_label = default_label(
                     ui,
                     "Delete incomplete on failure:",
                     settings_default_value(SettingsTab::Downloads, "delete_incomplete"),
                 );
-                ui.checkbox(&mut this.settings.download.delete_incomplete_on_failure, "");
+                ui.checkbox(&mut this.settings.download.delete_incomplete_on_failure, "")
+                    .labelled_by(delete_label.id);
                 ui.end_row();
 
-                ui.add_space(6.0);
+                ui.label(RichText::new("").size(6.0));
+                ui.end_row();
+
                 ui.label("Tags:");
                 ui.end_row();
 
                 // Modify tags
                 this.jump_to(ui, "tags_modify", ui.cursor().min);
-                default_label(
+                let modify_tags_label = default_label(
                     ui,
                     "Modify tags:",
                     settings_default_value(SettingsTab::Downloads, "tags_modify"),
                 );
-                ui.checkbox(&mut this.settings.tags.modify_tags, "");
+                ui.checkbox(&mut this.settings.tags.modify_tags, "")
+                    .labelled_by(modify_tags_label.id);
                 ui.end_row();
 
                 // Write info.txt
                 this.jump_to(ui, "tags_info_txt", ui.cursor().min);
-                default_label(
+                let info_txt_label = default_label(
                     ui,
                     "Write info.txt:",
                     settings_default_value(SettingsTab::Downloads, "tags_info_txt"),
                 );
-                ui.checkbox(&mut this.settings.tags.write_info_txt, "");
+                ui.checkbox(&mut this.settings.tags.write_info_txt, "")
+                    .labelled_by(info_txt_label.id);
                 ui.end_row();
             });
     }
@@ -1231,94 +1313,104 @@ impl crate::FreecampApp {
             .show(ui, |ui| {
                 // Save cover in folder
                 this.jump_to(ui, "save_in_folder", ui.cursor().min);
-                default_label(
+                let save_in_folder_label = default_label(
                     ui,
                     "Save cover in folder:",
                     settings_default_value(SettingsTab::Artwork, "save_in_folder"),
                 );
-                ui.checkbox(&mut this.settings.artwork.save_in_folder, "");
+                ui.checkbox(&mut this.settings.artwork.save_in_folder, "")
+                    .labelled_by(save_in_folder_label.id);
                 ui.end_row();
 
                 // Embed cover in tags
                 this.jump_to(ui, "save_in_tags", ui.cursor().min);
-                default_label(
+                let save_in_tags_label = default_label(
                     ui,
                     "Embed cover in tags:",
                     settings_default_value(SettingsTab::Artwork, "save_in_tags"),
                 );
-                ui.checkbox(&mut this.settings.artwork.save_in_tags, "");
+                ui.checkbox(&mut this.settings.artwork.save_in_tags, "")
+                    .labelled_by(save_in_tags_label.id);
                 ui.end_row();
 
                 // Save per-track covers
                 this.jump_to(ui, "save_track_covers", ui.cursor().min);
-                default_label(
+                let save_track_covers_label = default_label(
                     ui,
                     "Save per-track covers:",
                     settings_default_value(SettingsTab::Artwork, "save_track_covers"),
                 );
-                ui.checkbox(&mut this.settings.artwork.save_track_covers, "");
+                ui.checkbox(&mut this.settings.artwork.save_track_covers, "")
+                    .labelled_by(save_track_covers_label.id);
                 ui.end_row();
 
                 // Save extra artwork
                 this.jump_to(ui, "save_extra_artwork", ui.cursor().min);
-                default_label(
+                let save_extra_artwork_label = default_label(
                     ui,
                     "Save extra artwork:",
                     settings_default_value(SettingsTab::Artwork, "save_extra_artwork"),
                 );
-                ui.checkbox(&mut this.settings.artwork.save_extra_artwork, "");
+                ui.checkbox(&mut this.settings.artwork.save_extra_artwork, "")
+                    .labelled_by(save_extra_artwork_label.id);
                 ui.end_row();
 
                 // Save profile image
                 this.jump_to(ui, "save_profile_image", ui.cursor().min);
-                default_label(
+                let save_profile_image_label = default_label(
                     ui,
                     "Save profile image:",
                     settings_default_value(SettingsTab::Artwork, "save_profile_image"),
                 );
-                ui.checkbox(&mut this.settings.artwork.save_profile_image, "");
+                ui.checkbox(&mut this.settings.artwork.save_profile_image, "")
+                    .labelled_by(save_profile_image_label.id);
                 ui.end_row();
 
                 // Save top bar image
                 this.jump_to(ui, "save_top_bar_image", ui.cursor().min);
-                default_label(
+                let save_top_bar_image_label = default_label(
                     ui,
                     "Save top bar image:",
                     settings_default_value(SettingsTab::Artwork, "save_top_bar_image"),
                 );
-                ui.checkbox(&mut this.settings.artwork.save_top_bar_image, "");
+                ui.checkbox(&mut this.settings.artwork.save_top_bar_image, "")
+                    .labelled_by(save_top_bar_image_label.id);
                 ui.end_row();
 
-                ui.add_space(6.0);
+                ui.label(RichText::new("").size(6.0));
+                ui.end_row();
 
                 // Strip alpha covers
                 this.jump_to(ui, "strip_alpha_covers", ui.cursor().min);
-                default_label(
+                let strip_alpha_covers_label = default_label(
                     ui,
                     "Strip alpha: covers:",
                     settings_default_value(SettingsTab::Artwork, "strip_alpha_covers"),
                 );
-                ui.checkbox(&mut this.settings.artwork.strip_alpha_covers, "");
+                ui.checkbox(&mut this.settings.artwork.strip_alpha_covers, "")
+                    .labelled_by(strip_alpha_covers_label.id);
                 ui.end_row();
 
                 // Strip alpha extra
                 this.jump_to(ui, "strip_alpha_extra", ui.cursor().min);
-                default_label(
+                let strip_alpha_extra_label = default_label(
                     ui,
                     "Strip alpha: extra:",
                     settings_default_value(SettingsTab::Artwork, "strip_alpha_extra"),
                 );
-                ui.checkbox(&mut this.settings.artwork.strip_alpha_extra, "");
+                ui.checkbox(&mut this.settings.artwork.strip_alpha_extra, "")
+                    .labelled_by(strip_alpha_extra_label.id);
                 ui.end_row();
 
                 // Strip alpha misc
                 this.jump_to(ui, "strip_alpha_misc", ui.cursor().min);
-                default_label(
+                let strip_alpha_misc_label = default_label(
                     ui,
                     "Strip alpha: misc:",
                     settings_default_value(SettingsTab::Artwork, "strip_alpha_misc"),
                 );
-                ui.checkbox(&mut this.settings.artwork.strip_alpha_misc, "");
+                ui.checkbox(&mut this.settings.artwork.strip_alpha_misc, "")
+                    .labelled_by(strip_alpha_misc_label.id);
                 ui.end_row();
 
                 // Alpha background
@@ -1373,9 +1465,14 @@ impl crate::FreecampApp {
                     settings_default_value(SettingsTab::Free, "free_limit"),
                 );
                 let mut limit = this.settings.free.list_limit;
-                ui.add(egui::DragValue::new(&mut limit).range(1..=9999).speed(10));
+                ui.horizontal(|ui| {
+                    crate::param_cursor::drag_value(
+                        ui,
+                        egui::DragValue::new(&mut limit).range(1..=9999).speed(10),
+                    );
+                    ui.label(RichText::new("(unique releases)").weak());
+                });
                 this.settings.free.list_limit = limit;
-                ui.label("(unique releases, default 1000)");
                 ui.end_row();
 
                 // Country
@@ -1422,23 +1519,26 @@ impl crate::FreecampApp {
                     settings_default_value(SettingsTab::Free, "mail_providers"),
                 );
                 let mut provider_changed = false;
-                for (key, label) in [
-                    ("guerrillamail", "Guerrilla Mail"),
-                    ("mail.tm", "Mail.tm"),
-                    ("1secmail", "1SecMail"),
-                ] {
-                    let mut checked = this.settings.free.mail_providers.iter().any(|p| p == key);
-                    if ui.checkbox(&mut checked, label).changed() {
-                        provider_changed = true;
-                        if checked {
-                            if !this.settings.free.mail_providers.iter().any(|p| p == key) {
-                                this.settings.free.mail_providers.push(key.to_string());
+                ui.vertical(|ui| {
+                    for (key, label) in [
+                        ("guerrillamail", "Guerrilla Mail"),
+                        ("mail.tm", "Mail.tm"),
+                        ("1secmail", "1SecMail"),
+                    ] {
+                        let mut checked =
+                            this.settings.free.mail_providers.iter().any(|p| p == key);
+                        if ui.checkbox(&mut checked, label).changed() {
+                            provider_changed = true;
+                            if checked {
+                                if !this.settings.free.mail_providers.iter().any(|p| p == key) {
+                                    this.settings.free.mail_providers.push(key.to_string());
+                                }
+                            } else {
+                                this.settings.free.mail_providers.retain(|p| p != key);
                             }
-                        } else {
-                            this.settings.free.mail_providers.retain(|p| p != key);
                         }
                     }
-                }
+                });
                 if provider_changed && this.settings.free.mail_providers.is_empty() {
                     this.settings
                         .free
@@ -1466,7 +1566,8 @@ impl crate::FreecampApp {
                 language_resp.labelled_by(language_label.id);
                 ui.end_row();
 
-                ui.add_space(8.0);
+                ui.label(RichText::new("").size(8.0));
+                ui.end_row();
 
                 // Status
                 default_label(
@@ -1474,40 +1575,49 @@ impl crate::FreecampApp {
                     this.translator.t("label.status"),
                     settings_default_value(SettingsTab::Config, "language"),
                 );
-                ui.label(this.auth_state_label());
-                if let Some(u) = this.auth_username.clone() {
-                    ui.label(format!("({u})"));
-                }
+                ui.horizontal(|ui| {
+                    ui.label(this.auth_state_label());
+                    if let Some(u) = this.auth_username.clone() {
+                        ui.label(format!("({u})"));
+                    }
+                });
                 ui.end_row();
 
                 // Login credentials
                 this.jump_to(ui, "bandcamp_login", ui.cursor().min);
-                ui.add_enabled(
-                    !this.auth_busy(),
-                    egui::TextEdit::singleline(&mut this.login_username)
-                        .hint_text(this.translator.t("label.username"))
-                        .desired_width(220.0),
-                );
-                ui.add_enabled(
-                    !this.auth_busy(),
-                    egui::TextEdit::singleline(&mut this.login_password)
-                        .password(true)
-                        .hint_text(this.translator.t("label.password"))
-                        .desired_width(220.0),
-                );
-                if ui
-                    .add_enabled(!this.auth_busy(), egui::Button::new("Log in"))
-                    .clicked()
-                {
-                    this.try_start_login();
-                }
-                let can_logout = this.auth_state != worker::AuthState::NotLoggedIn;
-                if ui
-                    .add_enabled(can_logout, egui::Button::new("Log out"))
-                    .clicked()
-                {
-                    this.logout();
-                }
+                let login_label = ui.label("Bandcamp login:");
+                ui.vertical(|ui| {
+                    ui.add_enabled(
+                        !this.auth_busy(),
+                        egui::TextEdit::singleline(&mut this.login_username)
+                            .hint_text(this.translator.t("label.username"))
+                            .desired_width(220.0),
+                    )
+                    .labelled_by(login_label.id);
+                    ui.add_enabled(
+                        !this.auth_busy(),
+                        egui::TextEdit::singleline(&mut this.login_password)
+                            .password(true)
+                            .hint_text(this.translator.t("label.password"))
+                            .desired_width(220.0),
+                    )
+                    .labelled_by(login_label.id);
+                    ui.horizontal(|ui| {
+                        if ui
+                            .add_enabled(!this.auth_busy(), egui::Button::new("Log in"))
+                            .clicked()
+                        {
+                            this.try_start_login();
+                        }
+                        let can_logout = this.auth_state != worker::AuthState::NotLoggedIn;
+                        if ui
+                            .add_enabled(can_logout, egui::Button::new("Log out"))
+                            .clicked()
+                        {
+                            this.logout();
+                        }
+                    });
+                });
                 ui.end_row();
 
                 if let Some(m) = this.auth_message.clone() {
@@ -1547,12 +1657,16 @@ impl crate::FreecampApp {
                     settings_default_value(SettingsTab::Config, "language"),
                 );
                 this.jump_to(ui, "bandcamp_identity", ui.cursor().min);
-                ui.add(
-                    egui::TextEdit::singleline(&mut this.identity_input)
-                        .password(true)
-                        .desired_width(300.0),
-                );
-                if ui.button("Save identity").clicked() {
+                let mut save_identity_clicked = false;
+                ui.horizontal(|ui| {
+                    ui.add(
+                        egui::TextEdit::singleline(&mut this.identity_input)
+                            .password(true)
+                            .desired_width(180.0),
+                    );
+                    save_identity_clicked = ui.button("Save identity").clicked();
+                });
+                if save_identity_clicked {
                     let (storage, _exe) = this.auth_dirs();
                     let value = this.identity_input.trim().to_string();
                     let result = if value.is_empty() {
@@ -1600,14 +1714,24 @@ impl crate::FreecampApp {
                 this.settings.location = loc;
                 ui.end_row();
 
-                ui.label(
-                    RichText::new(this.config_path().display().to_string())
-                        .small()
-                        .color(ui.visuals().weak_text_color()),
+                // Keep the path inside the label column so a long
+                // portable path cannot widen the whole data-sheet.
+                ui.allocate_ui_with_layout(
+                    egui::vec2(232.0, 0.0),
+                    Layout::left_to_right(Align::Center),
+                    |ui| {
+                        ui.label(
+                            RichText::new(this.config_path().display().to_string())
+                                .small()
+                                .color(ui.visuals().weak_text_color()),
+                        );
+                    },
                 );
                 ui.end_row();
 
-                ui.add_space(10.0);
+                ui.label(RichText::new("").size(10.0));
+                ui.end_row();
+
                 this.jump_to(ui, "remembered_confirmations", ui.cursor().min);
                 ui.heading("Remembered confirmations");
                 ui.end_row();
@@ -1679,16 +1803,19 @@ impl crate::FreecampApp {
         }
         let about_viewport_id = egui::ViewportId::from_hash_of("freecamp_about");
         crate::modal_window::accessory_begin(about_viewport_id);
-        // Separate native top-level window: fixed size, no maximize or minimize,
-        // movable anywhere, owned by the main window (stays above owner via
-        // OS window manager; see the modality note in `settings_ui`).
-        sync_dialog_with_owner(ctx, about_viewport_id, &mut self.about_parent_minimized);
+        // Separate native top-level window: fixed size, no maximize or
+        // minimize, movable anywhere, owned by the main window. The
+        // manual minimize sync is only a fallback for platforms without
+        // a native owner relationship (see `modal_window`).
+        if !crate::modal_window::native_owner_ready(about_viewport_id) {
+            sync_dialog_with_owner(ctx, about_viewport_id, &mut self.about_parent_minimized);
+        }
         let this = self;
         let parent = ctx.input(|i| i.viewport().clone());
-        let size = crate::layout::dialog_size(parent.monitor_size, egui::vec2(400.0, 500.0), 24.0);
+        let size = crate::layout::dialog_size(parent.monitor_size, egui::vec2(660.0, 500.0), 24.0);
         let pos = crate::layout::dialog_position(parent.outer_rect, size);
         ctx.show_viewport_immediate(
-            egui::ViewportId::from_hash_of("freecamp_about"),
+            about_viewport_id,
             egui::ViewportBuilder::default()
                 .with_title("About")
                 .with_inner_size([size.x, size.y])
@@ -1699,12 +1826,10 @@ impl crate::FreecampApp {
                 .with_minimize_button(false)
                 .with_close_button(true)
                 .with_taskbar(false)
-                // No always_on_top: owned top-level window appears above
-                // its owner naturally via OS window manager.
+                // No always_on_top: the native owner relationship keeps
+                // this window above its owner only.
                 .with_position(pos),
             |ui, _class| {
-                // Establish native owner relationship after viewport is created
-                crate::modal_window::establish_owner("About");
                 if ui.ctx().input(|i| i.key_pressed(Key::Escape))
                     || ui.ctx().input(|i| i.viewport().close_requested())
                 {
@@ -1713,57 +1838,126 @@ impl crate::FreecampApp {
                     return;
                 }
                 let this = &mut *this;
-                    egui::ScrollArea::vertical()
-                        .id_salt("about_scroll")
-                        .auto_shrink([false, false])
-                        .show(ui, |ui| {
-                            ui.add_space(12.0);
-                            ui.vertical_centered(|ui| {
-                                let logo = freecamp_logo_texture(ui.ctx(), &mut this.icons);
-                                let logo_size = logo.resolution();
-                                let target =
-                                    fit_aspect(logo_size[0] as f32, logo_size[1] as f32, 200.0, 150.0);
-                                ui.add(egui::Image::new(&logo).fit_to_exact_size(target));
-                                ui.add_space(8.0);
-                                ui.heading(format!("Freecamp v{}", freecamp_core::VERSION));
-                                ui.add_space(8.0);
+                // Immediate viewports clear transparent-black; paint the
+                // themed background explicitly so light mode is legible.
+                let fill = ui.visuals().panel_fill;
+                ui.painter()
+                    .rect_filled(ui.max_rect(), egui::CornerRadius::ZERO, fill);
+                ui.vertical(|ui| {
+                    ui.add_space(14.0);
+                    // Header: large logo left, name/version right
+                    // (Thunderbird About proportions, Freecamp identity).
+                    ui.horizontal(|ui| {
+                        ui.add_space(10.0);
+                        let logo = freecamp_logo_texture(ui.ctx(), &mut this.icons);
+                        let logo_size = logo.resolution();
+                        let target =
+                            fit_aspect(logo_size[0] as f32, logo_size[1] as f32, 150.0, 150.0);
+                        ui.add(egui::Image::new(&logo).fit_to_exact_size(target));
+                        ui.add_space(18.0);
+                        ui.vertical(|ui| {
+                            ui.set_width(430.0);
+                            ui.add_space(6.0);
+                            ui.label(RichText::new("Freecamp").size(32.0).strong());
+                            ui.add_space(2.0);
+                            ui.horizontal(|ui| {
                                 ui.label(
-                                    "A fast, compact, cross-platform Bandcamp downloader in pure Rust.",
+                                    RichText::new(format!("Version {}", freecamp_core::VERSION))
+                                        .size(14.0),
                                 );
-                                ui.add_space(10.0);
-                                // Credits mirror README `## Authors`
-                                // (ABOUT_CREDITS is verified against it
-                                // by a test): the name is the primary
-                                // text, the role a secondary line.
-                                for (role, name) in ABOUT_CREDITS {
-                                    ui.label(RichText::new(*name).size(13.5));
-                                    ui.label(
-                                        RichText::new(*role)
-                                            .small()
-                                            .color(ui.visuals().weak_text_color()),
-                                    );
-                                    ui.add_space(5.0);
-                                }
-                                ui.separator();
-                                ui.add_space(6.0);
-                                ui.label(
-                                    RichText::new(
-                                        "Logo: concept Ideogram; sketch-to-SVG conversion ChatGPT; \
-                                                 final design and execution Peter Sølvert (Inkscape). CC BY 4.0.",
-                                    )
+                                ui.hyperlink_to(
+                                    "Release notes",
+                                    "https://github.com/usc-projects/freecamp/blob/master/CHANGELOG.md",
+                                );
+                            });
+                            ui.add_space(8.0);
+                            ui.label(
+                                "A fast, compact, cross-platform Bandcamp downloader in pure Rust.",
+                            );
+                            ui.add_space(4.0);
+                            ui.label(
+                                RichText::new("Free software under the GNU GPL v3.0 or later.")
                                     .small()
                                     .color(ui.visuals().weak_text_color()),
-                                );
-                                ui.add_space(8.0);
-                                ui.label(
-                                    RichText::new("Licensed under GNU GPL v3.0 or later.")
-                                        .small()
-                                        .color(ui.visuals().weak_text_color()),
-                                );
-                                ui.add_space(12.0);
-                            });
+                            );
                         });
+                    });
+                    ui.add_space(12.0);
+                    ui.separator();
+                    ui.add_space(10.0);
+                    // Credits mirror README `## Authors`
+                    // (ABOUT_CREDITS is verified against it by a test):
+                    // the name is the primary text, the role a secondary
+                    // line, in a two-column grid.
+                    ui.horizontal(|ui| {
+                        ui.add_space(10.0);
+                        // Two equal columns (not a Grid: wrapped labels
+                        // would freeze Grid column widths at their
+                        // first-frame minimum).
+                        ui.columns(2, |cols| {
+                            for (idx, (role, name)) in ABOUT_CREDITS.iter().enumerate() {
+                                let col = &mut cols[idx % 2];
+                                col.label(RichText::new(*name).size(13.5).strong());
+                                col.label(
+                                    RichText::new(*role)
+                                        .small()
+                                        .color(col.visuals().weak_text_color()),
+                                );
+                                col.add_space(10.0);
+                            }
+                        });
+                    });
+                    ui.add_space(10.0);
+                    ui.horizontal(|ui| {
+                        ui.add_space(10.0);
+                        ui.add(
+                            egui::Label::new(
+                                RichText::new(
+                                    "Logo: concept Ideogram; sketch-to-SVG conversion ChatGPT; \
+                                             final design and execution Peter Sølvert (Inkscape). CC BY 4.0.",
+                                )
+                                .small()
+                                .color(ui.visuals().weak_text_color()),
+                            )
+                            .wrap_mode(egui::TextWrapMode::Wrap),
+                        );
+                    });
+                    // Footer anchored at the bottom: license and legal
+                    // links spread across the width.
+                    let footer_height = 44.0;
+                    let remaining = (ui.available_height() - footer_height).max(0.0);
+                    ui.add_space(remaining);
+                    ui.separator();
+                    ui.add_space(6.0);
+                    ui.horizontal(|ui| {
+                        let spacing = ui.spacing().item_spacing.x;
+                        let third = (ui.available_width() - 2.0 * spacing) / 3.0;
+                        for (text, url) in [
+                            (
+                                "Licensing information",
+                                "https://www.gnu.org/licenses/gpl-3.0.html",
+                            ),
+                            ("Source code", "https://github.com/usc-projects/freecamp"),
+                            (
+                                "Logo licence (CC BY 4.0)",
+                                "https://creativecommons.org/licenses/by/4.0/",
+                            ),
+                        ] {
+                            ui.allocate_ui_with_layout(
+                                egui::vec2(third, 20.0),
+                                Layout::left_to_right(Align::Center),
+                                |ui| {
+                                    ui.centered_and_justified(|ui| {
+                                        ui.hyperlink_to(text, url);
+                                    });
+                                },
+                            );
+                        }
+                    });
+                    ui.add_space(8.0);
+                });
             },
         );
+        crate::modal_window::ensure_accessory(about_viewport_id);
     }
 }

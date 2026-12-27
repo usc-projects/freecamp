@@ -1,90 +1,51 @@
 # Instructions for Coding Agents
 
-These instructions apply to AI coding agents working in this repository.
-Shared project principles, development practices, documentation policy,
-versioning, changelog rules and release automation are defined in
-[CONTRIBUTING.md](CONTRIBUTING.md). Follow that document instead of duplicating
-its policies here.
+This file contains instructions specifically for automated coding agents.
+Project-wide principles, contribution rules, verification commands, versioning,
+and changelog policy are defined in `CONTRIBUTING.md`. Follow that document;
+do not duplicate or redefine its rules here.
 
-## Before making changes
+## Before starting work
 
-1. Read `CONTRIBUTING.md` and `README.md`.
-2. Read the documentation pages relevant to the assigned task, especially the
-   corresponding pages under `docs/`.
-3. Inspect the actual branch, working-tree state, recent commits and configured
-   remotes. Do not assume branch names or repository state.
-4. Preserve all pre-existing work. Do not reset, overwrite, reformat or discard
+1. Read `CONTRIBUTING.md` before making changes.
+2. Read `README.md` to understand the product and its documented behaviour.
+3. Read only the documentation pages relevant to the assigned task.
+4. Inspect the repository state: current branch, working-tree changes, recent
+   commits, configured remotes, and the pull request target when applicable.
+   Do not guess branch or remote names.
+5. Preserve all pre-existing work. Do not discard, overwrite, reset, or reformat
    unrelated changes.
 
 ## While working
 
-- Keep the change within the requested scope. Do not introduce unrelated
-  refactoring, dependencies, features or persistent-data migrations.
-- Follow the project architecture and shared policies in
-  [CONTRIBUTING.md](CONTRIBUTING.md).
-- Add or update focused tests for behavior changes and bug fixes.
-- Keep the CLI automation interface stable: preserve established subcommands,
-  `--json` output and exit codes unless the task explicitly changes them.
-- Update the relevant documentation when behavior, interfaces, supported
-  platforms or architecture change. Keep Russian documentation under
-  `docs/` synchronized with the implementation.
-- Do not add or alter author/contributor credits, package authorship or program
-  attribution unless the maintainer explicitly requests it.
-
-## GUI engineering requirements
-
-- Before implementing a common GUI behavior, inspect the APIs and official
-  examples for the exact egui/eframe version used by the workspace. Prefer
-  maintained built-in components and established crates over custom
-  implementations.
-- Do not recreate standard window, modal, layout, table, text-editing,
-  scrolling, docking or accessibility behavior without first checking the
-  framework and operating-system facilities.
-- If a custom implementation is still necessary, document which standard
-  options were evaluated, why they do not meet the requirements, and how the
-  custom behavior will be tested.
-- Use shared design tokens and reusable components for spacing, typography,
-  dimensions, borders and interaction states. Avoid scattered magic numbers
-  and per-screen variations of common controls.
-- Hover must not change widget geometry or border thickness. Keyboard focus
-  must remain visible and accessible without causing layout shifts.
-- Preserve existing Queue/Collection behavior when replacing their renderer.
-  A table implementation is not equivalent until selection, hierarchy,
-  sorting, resizing, autosize, scrolling, metadata synchronization, context
-  actions and large-list performance have been checked.
-- Do not delete a working renderer or component until the replacement passes
-  functional-equivalence tests and visual acceptance.
-- A successful build, Clippy run or unit-test suite does not prove GUI quality.
-  Desktop window behavior, DPI scaling, focus, minimize/restore, resizing and
-  visual layout must be checked on a real supported desktop platform.
-- Do not report visual acceptance unless it was actually performed. Include
-  reproducible screenshots for significant GUI changes.
-
-For the current GUI acceptance fixes, follow
-[GUI acceptance corrections](docs/tasks/gui-acceptance-corrections.md).
-This task supersedes earlier assumptions that Settings/About should be
-in-window egui::Modal overlays: the required behavior is separate movable
-native top-level dialogs that block their owner window.
+- Keep changes within the requested scope. Do not introduce unrelated
+  refactoring, dependencies, features, or documentation changes.
+- Follow the shared project principles and policies in `CONTRIBUTING.md`.
+- Add or update tests for changed behaviour. Keep regression tests for defects
+  that have been fixed.
+- Update `CHANGELOG.md` and version metadata only as required by the task and
+  exactly as specified in `CONTRIBUTING.md`. Do not invent a separate
+  versioning or changelog convention.
+- Keep `README.md` user-facing. Do not put agent instructions, private
+  environment details, internal workflow notes, or development policy there.
+- Do not add an agent or model's name to authorship credits, contributor lists,
+  package metadata, or program information unless the maintainer explicitly
+  requests it. Do not alter existing authorship credits without that request.
 
 ## Git and release boundaries
 
-- Work on the task branch or pull-request branch specified for the task,
-  commit and publish changes.
-- Do not commit directly to `master`.
-- Verify the actual remote and branch before pushing.
-- Do not force-push, merge a pull request, create a version tag, create or edit
-  a GitHub Release, or publish release assets unless the maintainer explicitly
-  requests that action.
-- A documentation-only or workflow-only task must not change application
-  version metadata.
+- Work on the task branch or existing pull-request branch specified for the
+  task. Do not redirect changes to `master`.
+- Verify the actual remote and branch before pushing; never infer them from
+  their names or from the machine being used.
+- Do not force-push, merge a pull request, create a release tag, or publish a
+  release unless the maintainer explicitly requests that action.
 
 ## Verification and handoff
 
-1. Run the applicable commands from the verification section in
-   [CONTRIBUTING.md](CONTRIBUTING.md).
-2. Inspect CI for the exact final commit. A pending, skipped, cancelled or
-   missing check is not a pass.
-3. Review the final diff for unrelated changes, stale documentation and
-   mismatched version references.
-4. Report the changed areas, final commit SHA, checks actually completed on
-   each platform, pending checks and anything that remains unverified.
+- Run the applicable local checks listed in `CONTRIBUTING.md`.
+- Inspect GitHub Actions for the exact final commit being reported.
+- A skipped, cancelled, pending, or missing check is not a successful check.
+  Report each platform's result accurately.
+- In the final report, state what changed, the final commit SHA, the checks
+  actually run and their results, and anything that remains unverified.

@@ -343,30 +343,35 @@ pub(crate) fn freecamp_logo_texture(
 
 pub(crate) fn color_row(
     ui: &mut egui::Ui,
-    label: &str,
+    _label: &str,
     slot: &mut Option<freecamp_core::config::ThemeColor>,
     default: Color32,
 ) {
+    // No label here: in the Settings data-sheet the label (with its
+    // `(default: …)` annotation) is the left column, rendered by the
+    // caller. Drawing it again would misalign the controls column.
     ui.horizontal(|ui| {
-        ui.label(label);
         let mut c = slot.map(theme_color).unwrap_or(default);
-        ui.color_edit_button_srgba(&mut c);
-        *slot = Some(freecamp_core::config::ThemeColor {
-            r: c.r(),
-            g: c.g(),
-            b: c.b(),
-            a: c.a(),
-        });
+        // Only persist when the user actually picks a colour: writing
+        // the displayed default unconditionally would bake dark-theme
+        // defaults into the palette on first render and break light mode.
+        if ui.color_edit_button_srgba(&mut c).changed() {
+            *slot = Some(freecamp_core::config::ThemeColor {
+                r: c.r(),
+                g: c.g(),
+                b: c.b(),
+                a: c.a(),
+            });
+        }
     });
 }
 
 pub(crate) fn status_color_row(
     ui: &mut egui::Ui,
-    label: &str,
+    _label: &str,
     slot: &mut freecamp_core::config::ThemeColor,
 ) {
     ui.horizontal(|ui| {
-        ui.label(label);
         let mut c = theme_color(*slot);
         ui.color_edit_button_srgba(&mut c);
         *slot = freecamp_core::config::ThemeColor {

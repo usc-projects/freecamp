@@ -1729,6 +1729,7 @@ dependencies = [
  "ico",
  "image",
  "lucide-static-svg",
+ "raw-window-handle",
  "reqwest",
  "resvg",
  "rfd",
