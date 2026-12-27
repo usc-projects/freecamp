@@ -37,6 +37,35 @@ messages and events.
 - **Verifiable behavior.** Add focused automated coverage for bug fixes and
   behavior changes where practical.
 
+### GUI engineering requirements
+
+- Before implementing a common GUI behavior, inspect the APIs and official
+  examples for the exact egui/eframe version used by the workspace. Prefer
+  maintained built-in components and established crates over custom
+  implementations.
+- Do not recreate standard window, modal, layout, table, text-editing,
+  scrolling, docking or accessibility behavior without first checking the
+  framework and operating-system facilities.
+- If a custom implementation is still necessary, document which standard
+  options were evaluated, why they do not meet the requirements, and how the
+  custom behavior will be tested.
+- Use shared design tokens and reusable components for spacing, typography,
+  dimensions, borders and interaction states. Avoid scattered magic numbers
+  and per-screen variations of common controls.
+- Hover must not change widget geometry or border thickness. Keyboard focus
+  must remain visible and accessible without causing layout shifts.
+- A successful build, Clippy run or unit-test suite does not prove GUI quality.
+  Desktop window behavior, DPI scaling, focus, minimize/restore, resizing and
+  visual layout must be checked on a real supported desktop platform.
+- Do not report visual acceptance unless it was actually performed. Include
+  reproducible screenshots for significant GUI changes.
+- Platform checks that cannot be physically performed (e.g., Windows runtime
+  verification without a Windows machine) must be marked as pending and not
+  reported as completed.
+- The current model for Settings/About is owned modeless native accessory
+  windows (separate top-level windows with an owner relationship), not
+  in-window `egui::Modal` overlays and not blocking the main window.
+
 ## Documentation policy and style
 
 - Public repository documentation, including `README.md`,
