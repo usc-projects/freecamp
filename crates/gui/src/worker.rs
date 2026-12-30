@@ -216,7 +216,7 @@ pub enum Event {
 }
 
 /// A track row for the GUI list.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Default)]
 pub struct TrackRow {
     pub number: u32,
     pub title: String,

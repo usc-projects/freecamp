@@ -33,19 +33,19 @@ pub(crate) enum SortCol {
 /// Unified table columns for Queue and Collection (GUI redesign §4.3).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum TableCol {
-    Year,
+    Date,
     Artist,
     Album,
     Title,
     Duration,
-    Audio,
+    Params,
     Format,
 }
 
 impl TableCol {
     pub(crate) fn from_sort_col(c: SortCol) -> Self {
         match c {
-            SortCol::Date => TableCol::Year,
+            SortCol::Date => TableCol::Date,
             SortCol::Artist => TableCol::Artist,
             SortCol::Title => TableCol::Album,
             SortCol::Duration => TableCol::Duration,
@@ -56,13 +56,13 @@ impl TableCol {
 /// Persisted width bounds per catalogue column.
 pub(crate) fn col_bounds(col: TableCol) -> (f32, f32) {
     match col {
-        TableCol::Year => (58.0, 240.0),
-        TableCol::Artist => (64.0, 420.0),
-        TableCol::Album => (80.0, 640.0),
-        TableCol::Title => (90.0, 700.0),
-        TableCol::Duration => (54.0, 170.0),
-        TableCol::Audio => (58.0, 160.0),
-        TableCol::Format => (84.0, 240.0),
+        TableCol::Date => (70.0, 240.0),
+        TableCol::Artist => (100.0, 420.0),
+        TableCol::Album => (100.0, 640.0),
+        TableCol::Title => (100.0, 700.0),
+        TableCol::Duration => (40.0, 170.0),
+        TableCol::Params => (50.0, 160.0),
+        TableCol::Format => (70.0, 240.0),
     }
 }
 
@@ -218,12 +218,12 @@ pub(crate) struct TrackRowAction {
 
 #[derive(Clone, Copy)]
 pub(crate) struct Columns {
-    pub(crate) year: f32,
+    pub(crate) date: f32,
     pub(crate) artist: f32,
     pub(crate) album: f32,
     pub(crate) title: f32,
     pub(crate) duration: f32,
-    pub(crate) audio: f32,
+    pub(crate) params: f32,
     pub(crate) format: f32,
 }
 
@@ -331,14 +331,18 @@ pub(crate) fn album_acquisition_state(a: &AlbumRow) -> Option<AcquisitionState> 
     }
 }
 
-pub(crate) fn album_year(a: &AlbumRow) -> String {
-    let y = &a.release_date;
-    if y.len() >= 4 && y[..4].chars().all(|c| c.is_ascii_digit()) {
-        y[..4].to_string()
-    } else if y.is_empty() {
+/// Format the release date as YYYY.MM.DD, or just year if only year is known.
+pub(crate) fn album_date(a: &AlbumRow) -> String {
+    let d = &a.release_date;
+    if d.len() >= 10 && d[4..5].starts_with('.') && d[7..8].starts_with('.') {
+        // Already in YYYY.MM.DD format
+        d[..10].to_string()
+    } else if d.len() >= 4 && d[..4].chars().all(|c| c.is_ascii_digit()) {
+        d[..4].to_string()
+    } else if d.is_empty() {
         "—".to_string()
     } else {
-        y.clone()
+        d.clone()
     }
 }
 
@@ -392,38 +396,133 @@ pub(crate) fn track_quality_cells(t: &TrackRow) -> ((String, String), (String, S
 }
 
 /// Album aggregate cells with the Stage 3D.1 semantics applied to GUI
-/// rows: value only when every real track's value is known and agrees;
-/// Mixed when >=2 known values differ; blank otherwise. Tooltip always
-/// names provenance (mixed sources are called out, never homogenised).
-/// Compact Audio column value: sample rate in kHz (`44.1`) and bit
-/// depth (`16`) joined by `/`, e.g. `44.1/16`. Unknown parts show the
-/// shared placeholder; `Mixed` aggregates pass through. Full values
-/// stay available in the cell tooltip.
-pub(crate) fn audio_compact(sr_text: &str, bd_text: &str) -> String {
-    fn part_sr(s: &str) -> String {
-        if s.is_empty() {
-            return "—".to_string();
+/// Compute the compact Params value for an album: `sr_kHz_int * 100 + bit_depth`
+/// e.g. 44.1kHz/16bit -> 4416, 48kHz/24bit -> 4824.
+/// Returns (display_text, tooltip).
+pub(crate) fn album_params_cell(a: &AlbumRow) -> (String, String) {
+    use freecamp_core::model::QualitySource as QS;
+    let real: Vec<&TrackRow> = a.tracks.iter().filter(|t| !t.is_placeholder).collect();
+    if real.is_empty() {
+        return ("—".to_string(), "No tracks".to_string());
+    }
+    let mut sr_values: Vec<u32> = Vec::new();
+    let mut bd_values: Vec<u8> = Vec::new();
+    let mut sr_sources: Vec<QS> = Vec::new();
+    let mut bd_sources: Vec<QS> = Vec::new();
+    let mut any_sr_unknown = false;
+    let mut any_bd_unknown = false;
+    for t in &real {
+        match t.sample_rate_hz {
+            Some(v) => {
+                if !sr_values.contains(&v) {
+                    sr_values.push(v);
+                }
+                let s = t.sample_rate_source;
+                if !sr_sources.contains(&s) {
+                    sr_sources.push(s);
+                }
+            }
+            None => any_sr_unknown = true,
         }
-        if s == "Mixed" {
-            return "Mixed".to_string();
-        }
-        let num = s.trim_end_matches(" kHz").trim();
-        match num.parse::<f32>() {
-            Ok(v) if v.fract() == 0.0 => format!("{}", v as i32),
-            Ok(v) => format!("{v}"),
-            Err(_) => num.to_string(),
+        match t.bit_depth {
+            Some(v) => {
+                if !bd_values.contains(&v) {
+                    bd_values.push(v);
+                }
+                let s = t.bit_depth_source;
+                if !bd_sources.contains(&s) {
+                    bd_sources.push(s);
+                }
+            }
+            None => any_bd_unknown = true,
         }
     }
-    fn part_bd(s: &str) -> String {
-        if s.is_empty() {
-            "—".to_string()
-        } else if s == "Mixed" {
-            "Mixed".to_string()
-        } else {
-            s.trim_end_matches(" bit").trim().to_string()
-        }
-    }
-    format!("{}/{}", part_sr(sr_text), part_bd(bd_text))
+    let sr_text = if sr_values.len() > 1 {
+        "Mixed".to_string()
+    } else if any_sr_unknown || sr_values.is_empty() {
+        String::new()
+    } else {
+        let sr_khz_int = sr_values[0] / 1000;
+        sr_khz_int.to_string()
+    };
+    let bd_text = if bd_values.len() > 1 {
+        "Mixed".to_string()
+    } else if any_bd_unknown || bd_values.is_empty() {
+        String::new()
+    } else {
+        bd_values[0].to_string()
+    };
+    let display = if sr_text.is_empty() || bd_text.is_empty() {
+        "—".to_string()
+    } else if sr_text == "Mixed" || bd_text == "Mixed" {
+        "Mixed".to_string()
+    } else {
+        let sr = sr_text.parse::<u32>().unwrap_or(0);
+        let bd = bd_text.parse::<u8>().unwrap_or(0);
+        format!("{}", sr * 100 + bd as u32)
+    };
+    // Build tooltip with full details
+    let sr_tooltip = if sr_values.len() > 1 {
+        format!(
+            "Mixed sample rates: {}",
+            sr_values
+                .iter()
+                .map(|v| fmt_sr(*v))
+                .collect::<Vec<_>>()
+                .join(", ")
+        )
+    } else if any_sr_unknown || sr_values.is_empty() {
+        "Sample rate unknown".to_string()
+    } else {
+        let src_labels: Vec<&str> = sr_sources.iter().map(|s| source_label(*s)).collect();
+        format!("{} — {}", fmt_sr(sr_values[0]), src_labels.join(", "))
+    };
+    let bd_tooltip = if bd_values.len() > 1 {
+        format!(
+            "Mixed bit depths: {}",
+            bd_values
+                .iter()
+                .map(|v| fmt_bd(*v))
+                .collect::<Vec<_>>()
+                .join(", ")
+        )
+    } else if any_bd_unknown || bd_values.is_empty() {
+        "Bit depth unknown".to_string()
+    } else {
+        let src_labels: Vec<&str> = bd_sources.iter().map(|s| source_label(*s)).collect();
+        format!("{} — {}", fmt_bd(bd_values[0]), src_labels.join(", "))
+    };
+    let tooltip = format!("{}\n{}", sr_tooltip, bd_tooltip);
+    (display, tooltip)
+}
+
+/// Compute the compact Params value for a single track.
+pub(crate) fn track_params_cell(t: &TrackRow) -> (String, String) {
+    let sr_text = match t.sample_rate_hz {
+        Some(v) => (v / 1000).to_string(),
+        None => String::new(),
+    };
+    let bd_text = match t.bit_depth {
+        Some(v) => v.to_string(),
+        None => String::new(),
+    };
+    let display = if sr_text.is_empty() || bd_text.is_empty() {
+        "—".to_string()
+    } else {
+        let sr = sr_text.parse::<u32>().unwrap_or(0);
+        let bd = bd_text.parse::<u8>().unwrap_or(0);
+        format!("{}", sr * 100 + bd as u32)
+    };
+    let sr_tooltip = match t.sample_rate_hz {
+        Some(v) => format!("{} — {}", fmt_sr(v), source_label(t.sample_rate_source)),
+        None => "Sample rate unknown".to_string(),
+    };
+    let bd_tooltip = match t.bit_depth {
+        Some(v) => format!("{} — {}", fmt_bd(v), source_label(t.bit_depth_source)),
+        None => "Bit depth unknown".to_string(),
+    };
+    let tooltip = format!("{}\n{}", sr_tooltip, bd_tooltip);
+    (display, tooltip)
 }
 
 pub(crate) fn album_quality_cells(a: &AlbumRow) -> ((String, String), (String, String)) {
@@ -652,9 +751,9 @@ pub(crate) fn album_row_ui(
             data_gap(ui, tokens.album_row_h, divider);
             if clickable_table_cell(
                 ui,
-                columns.year,
+                columns.date,
                 tokens.album_row_h,
-                &album_year(album),
+                &album_date(album),
                 false,
                 true,
             ) {
@@ -709,22 +808,20 @@ pub(crate) fn album_row_ui(
                 },
             );
             data_gap(ui, tokens.album_row_h, divider);
-            let ((sr_text, sr_tip), (bd_text, bd_tip)) = album_quality_cells(album);
-            let audio_resp = ui.allocate_ui_with_layout(
-                egui::vec2(columns.audio, tokens.album_row_h),
+            let (params_text, params_tip) = album_params_cell(album);
+            let params_resp = ui.allocate_ui_with_layout(
+                egui::vec2(columns.params, tokens.album_row_h),
                 Layout::left_to_right(Align::Center),
                 |ui| {
                     ui.add_space(4.0);
                     ui.label(
-                        RichText::new(audio_compact(&sr_text, &bd_text))
+                        RichText::new(params_text)
                             .small()
                             .color(ui.visuals().weak_text_color()),
                     );
                 },
             );
-            audio_resp
-                .response
-                .on_hover_text(format!("{sr_tip}\n{bd_tip}"));
+            params_resp.response.on_hover_text(params_tip);
             data_gap(ui, tokens.album_row_h, divider);
             let fmt_text = album_format_label(album, configured_format);
             let fmt_resp = ui.allocate_ui_with_layout(
@@ -958,11 +1055,11 @@ pub(crate) fn track_row_ui(
                     }
                 },
             );
-            // Fixed Select All column: visual divider from Year.
+            // Fixed Select All column: visual divider from Date.
             data_gap(ui, tokens.track_row_h, divider);
-            // Year is an album-level fact: blank on track rows.
+            // Date is an album-level fact: blank on track rows.
             ui.allocate_ui_with_layout(
-                egui::vec2(columns.year, tokens.track_row_h),
+                egui::vec2(columns.date, tokens.track_row_h),
                 Layout::left_to_right(Align::Center),
                 |_ui| {},
             );
@@ -1026,22 +1123,21 @@ pub(crate) fn track_row_ui(
                 },
             );
             data_gap(ui, tokens.track_row_h, divider);
-            let ((sr_text, sr_tip), (bd_text, bd_tip)) = track_quality_cells(track);
-            let audio_resp = ui.allocate_ui_with_layout(
-                egui::vec2(columns.audio, tokens.track_row_h),
+            data_gap(ui, tokens.track_row_h, divider);
+            let (params_text, params_tip) = track_params_cell(track);
+            let params_resp = ui.allocate_ui_with_layout(
+                egui::vec2(columns.params, tokens.track_row_h),
                 Layout::left_to_right(Align::Center),
                 |ui| {
                     ui.add_space(4.0);
                     ui.label(
-                        RichText::new(audio_compact(&sr_text, &bd_text))
+                        RichText::new(params_text)
                             .small()
                             .color(ui.visuals().weak_text_color()),
                     );
                 },
             );
-            audio_resp
-                .response
-                .on_hover_text(format!("{sr_tip}\n{bd_tip}"));
+            params_resp.response.on_hover_text(params_tip);
             data_gap(ui, tokens.track_row_h, divider);
             let fmt_text = track_format_label(track, configured_format, album.acquisition);
             let fmt_resp = ui.allocate_ui_with_layout(
@@ -1438,30 +1534,30 @@ pub(crate) fn resized_column_width(current: f32, dx: f32, min_w: f32, max_w: f32
 }
 
 pub(crate) fn compute_columns(total: f32, window: &freecamp_core::config::WindowState) -> Columns {
-    // Budget: checkbox + Year + Artist + Album + Title + Time +
-    // Audio + Format + status icons.
-    // All eight data columns keep persisted preferences (shrunk toward
+    // Budget: checkbox + Date + Artist + Album + Title + Time +
+    // Params + Format + status icons.
+    // All seven data columns keep persisted preferences (shrunk toward
     // minimums under pressure, in a fixed order); leftover slack goes
     // to Title (up to its maximum) so the table fills the pane.
     let fixed = CHECK_W + ICONS_W + COL_GAP * 6.0;
     let available = (total - fixed).max(120.0);
-    let mut year = window.col_date_w.clamp(58.0, 240.0);
-    let mut artist = window.col_artist_w.clamp(64.0, 420.0);
-    let mut album = window.col_album_w.clamp(80.0, 640.0);
-    let mut title = window.col_title_w.clamp(90.0, 700.0);
-    let mut duration = window.col_duration_w.clamp(54.0, 170.0);
-    let mut audio = window.col_audio_w.clamp(58.0, 160.0);
-    let mut format = window.col_format_w.clamp(84.0, 240.0);
+    let mut date = window.col_date_w.clamp(70.0, 240.0);
+    let mut artist = window.col_artist_w.clamp(100.0, 420.0);
+    let mut album = window.col_album_w.clamp(100.0, 640.0);
+    let mut title = window.col_title_w.clamp(100.0, 700.0);
+    let mut duration = window.col_duration_w.clamp(40.0, 170.0);
+    let mut params = window.col_params_w.clamp(50.0, 160.0);
+    let mut format = window.col_format_w.clamp(70.0, 240.0);
     let mut excess =
-        (year + artist + album + title + duration + audio + format - available).max(0.0);
+        (date + artist + album + title + duration + params + format - available).max(0.0);
     for (value, min) in [
-        (&mut artist, 64.0f32),
-        (&mut year, 58.0),
-        (&mut album, 80.0),
-        (&mut title, 90.0),
-        (&mut audio, 58.0),
-        (&mut format, 84.0),
-        (&mut duration, 54.0),
+        (&mut artist, 100.0f32),
+        (&mut date, 70.0),
+        (&mut album, 100.0),
+        (&mut title, 100.0),
+        (&mut params, 50.0),
+        (&mut format, 70.0),
+        (&mut duration, 40.0),
     ] {
         let take = (*value - min).min(excess);
         *value -= take;
@@ -1474,41 +1570,41 @@ pub(crate) fn compute_columns(total: f32, window: &freecamp_core::config::Window
         // pane instead of forcing a horizontal scrollbar. Only a
         // pane narrower than the floors summed keeps overflowing.
         let pairs: [(&mut f32, f32); 7] = [
-            (&mut year, 58.0),
-            (&mut artist, 64.0),
-            (&mut album, 80.0),
-            (&mut title, 90.0),
-            (&mut duration, 54.0),
-            (&mut audio, 58.0),
-            (&mut format, 84.0),
+            (&mut date, 70.0),
+            (&mut artist, 100.0),
+            (&mut album, 100.0),
+            (&mut title, 100.0),
+            (&mut duration, 40.0),
+            (&mut params, 50.0),
+            (&mut format, 70.0),
         ];
         let sum_min: f32 = pairs.iter().map(|(_, m)| *m).sum();
         let scale = (available / sum_min).clamp(0.0, 1.0);
         for (value, min) in pairs {
             *value = (min * scale).max(min * 0.55);
         }
-        let used_now = year + artist + album + title + duration + audio + format;
+        let used_now = date + artist + album + title + duration + params + format;
         if used_now > available && used_now > 0.0 {
             let s2 = available / used_now;
-            year *= s2;
+            date *= s2;
             artist *= s2;
             album *= s2;
             title *= s2;
             duration *= s2;
-            audio *= s2;
+            params *= s2;
             format *= s2;
         }
     }
-    let used = year + artist + album + title + duration + audio + format;
+    let used = date + artist + album + title + duration + params + format;
     let slack = (available - used).max(0.0);
     title += slack.min(700.0 - title);
     Columns {
-        year,
+        date,
         artist,
         album,
         title,
         duration,
-        audio,
+        params,
         format,
     }
 }

@@ -3871,7 +3871,7 @@ impl FreecampApp {
                             );
                             clickable_table_cell_colored(
                                 ui,
-                                columns.year,
+                                columns.date,
                                 row_h,
                                 "—",
                                 false,
@@ -3946,7 +3946,7 @@ impl FreecampApp {
                             data_gap(ui, row_h, divider);
                             clickable_table_cell_colored(
                                 ui,
-                                columns.audio,
+                                columns.params,
                                 row_h,
                                 "—",
                                 false,
@@ -4043,7 +4043,7 @@ impl FreecampApp {
             let header_enabled = !self.downloading;
             let header_active = Some((TableCol::from_sort_col(self.sort_col), self.sort_asc));
             let header_sortable: &[TableCol] = &[
-                TableCol::Year,
+                TableCol::Date,
                 TableCol::Artist,
                 TableCol::Album,
                 TableCol::Duration,
@@ -4099,7 +4099,7 @@ impl FreecampApp {
                 }
                 if let Some(c) = sort_click {
                     header_sort_click = Some(match c {
-                        TableCol::Year => SortCol::Date,
+                        TableCol::Date => SortCol::Date,
                         TableCol::Artist => SortCol::Artist,
                         TableCol::Album => SortCol::Title,
                         _ => SortCol::Duration,
@@ -4397,16 +4397,16 @@ impl FreecampApp {
                     data_gap(ui, h, ui.visuals().weak_text_color().gamma_multiply(0.45));
                     if Self::sortable_header_cell(
                         ui,
-                        columns.year,
+                        columns.date,
                         h,
-                        "Year",
-                        dir_for(TableCol::Year),
-                        sortable.contains(&TableCol::Year),
+                        "Date",
+                        dir_for(TableCol::Date),
+                        sortable.contains(&TableCol::Date),
                     ) {
-                        clicked_sort = Some(TableCol::Year);
+                        clicked_sort = Some(TableCol::Date);
                     }
                     {
-                        let (mn, mx) = col_bounds(TableCol::Year);
+                        let (mn, mx) = col_bounds(TableCol::Date);
                         if column_resize_handle(
                             ui,
                             "col_date_handle",
@@ -4415,7 +4415,7 @@ impl FreecampApp {
                             mx,
                             h,
                         ) {
-                            autosize_click = Some(TableCol::Year);
+                            autosize_click = Some(TableCol::Date);
                         }
                     }
                     if Self::sortable_header_cell(
@@ -4501,18 +4501,18 @@ impl FreecampApp {
                             autosize_click = Some(TableCol::Duration);
                         }
                     }
-                    table_label_cell(ui, columns.audio, h, "Audio");
+                    table_label_cell(ui, columns.params, h, "Params");
                     {
-                        let (mn, mx) = col_bounds(TableCol::Audio);
+                        let (mn, mx) = col_bounds(TableCol::Params);
                         if column_resize_handle(
                             ui,
-                            "col_audio_handle",
-                            &mut window.col_audio_w,
+                            "col_params_handle",
+                            &mut window.col_params_w,
                             mn,
                             mx,
                             h,
                         ) {
-                            autosize_click = Some(TableCol::Audio);
+                            autosize_click = Some(TableCol::Params);
                         }
                     }
                     table_label_cell(ui, columns.format, h, "Format");
@@ -4623,12 +4623,12 @@ impl FreecampApp {
     fn set_column_width(&mut self, col: TableCol, w: f32) {
         let win = &mut self.settings.window;
         match col {
-            TableCol::Year => win.col_date_w = w,
+            TableCol::Date => win.col_date_w = w,
             TableCol::Artist => win.col_artist_w = w,
             TableCol::Album => win.col_album_w = w,
             TableCol::Title => win.col_title_w = w,
             TableCol::Duration => win.col_duration_w = w,
-            TableCol::Audio => win.col_audio_w = w,
+            TableCol::Params => win.col_params_w = w,
             TableCol::Format => win.col_format_w = w,
         }
         self.snapshot_dirty = true;
@@ -4639,19 +4639,19 @@ impl FreecampApp {
     fn apply_release_column_autosize(&mut self, ui: &mut egui::Ui, col: TableCol) {
         let (min_w, max_w) = col_bounds(col);
         let header = match col {
-            TableCol::Year => "Year",
+            TableCol::Date => "Date",
             TableCol::Artist => "Artist",
             TableCol::Album => "Album",
             TableCol::Title => "Title",
             TableCol::Duration => "Time",
-            TableCol::Audio => "Audio",
+            TableCol::Params => "Params",
             TableCol::Format => "Download Format",
         };
         let mut maxw = measured_text_width(ui, header, 13.0);
         let configured = configured_format_label(&self.settings.free.format);
         for a in &self.albums {
             let texts: Vec<String> = match col {
-                TableCol::Year => vec![album_year(a)],
+                TableCol::Date => vec![album_date(a)],
                 TableCol::Artist => {
                     let mut v = vec![a.artist.clone()];
                     v.extend(a.tracks.iter().filter_map(|t| t.artist.clone()));
@@ -4669,15 +4669,9 @@ impl FreecampApp {
                     v.push(format_duration(album_duration_secs(a)));
                     v
                 }
-                TableCol::Audio => {
-                    let mut v = vec![audio_compact(
-                        &album_quality_cells(a).0 .0,
-                        &album_quality_cells(a).1 .0,
-                    )];
-                    v.extend(a.tracks.iter().map(|t| {
-                        let q = track_quality_cells(t);
-                        audio_compact(&q.0 .0, &q.1 .0)
-                    }));
+                TableCol::Params => {
+                    let mut v = vec![album_params_cell(a).0];
+                    v.extend(a.tracks.iter().map(|t| track_params_cell(t).0));
                     v
                 }
                 TableCol::Format => {
@@ -4705,18 +4699,18 @@ impl FreecampApp {
     fn apply_collection_column_autosize(&mut self, ui: &mut egui::Ui, col: TableCol) {
         let (min_w, max_w) = col_bounds(col);
         let header = match col {
-            TableCol::Year => "Year",
+            TableCol::Date => "Date",
             TableCol::Artist => "Artist",
             TableCol::Album => "Album",
             TableCol::Title => "Title",
             TableCol::Duration => "Time",
-            TableCol::Audio => "Audio",
+            TableCol::Params => "Params",
             TableCol::Format => "Download Format",
         };
         let mut maxw = measured_text_width(ui, header, 13.0);
         for c in &self.collection {
             let texts: Vec<String> = match col {
-                TableCol::Year | TableCol::Audio | TableCol::Format => Vec::new(),
+                TableCol::Date | TableCol::Params | TableCol::Format => Vec::new(),
                 TableCol::Artist => {
                     vec![c.artist.as_deref().unwrap_or("—").to_string()]
                 }
@@ -5315,24 +5309,24 @@ mod tests {
 
     #[test]
     fn columns_fit_the_minimum_release_pane() {
-        // At the 720 px minimum content width every column bottoms out
+        // At the 746 px minimum content width every column bottoms out
         // at its minimum (Title absorbs the last slack) and the whole
         // set fits exactly.
         let win = freecamp_core::config::WindowState::default();
-        let columns = compute_columns(720.0, &win);
+        let columns = compute_columns(746.0, &win);
         let used = CHECK_W
             + ICONS_W
             + COL_GAP * 6.0
-            + columns.year
+            + columns.date
             + columns.artist
             + columns.album
             + columns.title
             + columns.duration
-            + columns.audio
+            + columns.params
             + columns.format;
-        assert!((used - 720.0).abs() < 0.5, "columns use {used} px");
-        assert!(columns.title >= 90.0);
-        assert!(columns.duration >= 54.0);
+        assert!((used - 746.0).abs() < 0.5, "columns use {used} px");
+        assert!(columns.title >= 100.0);
+        assert!(columns.duration >= 40.0);
     }
 
     #[test]
@@ -5348,15 +5342,15 @@ mod tests {
             let used = CHECK_W
                 + ICONS_W
                 + COL_GAP * 6.0
-                + c.year
+                + c.date
                 + c.artist
                 + c.album
                 + c.title
                 + c.duration
-                + c.audio
+                + c.params
                 + c.format;
             assert!(used <= total + 0.5, "total {total}: used {used}");
-            assert!(c.year > 0.0 && c.title > 0.0, "columns stay positive");
+            assert!(c.date > 0.0 && c.title > 0.0, "columns stay positive");
         }
     }
 
@@ -5916,7 +5910,7 @@ mod tests {
         let c = compute_columns(1200.0, &win);
         assert!(c.title > 50.0, "title column has usable width: {}", c.title);
         assert!(c.album > 50.0);
-        let total = c.year + c.artist + c.album + c.title + c.duration + c.audio + c.format;
+        let total = c.date + c.artist + c.album + c.title + c.duration + c.params + c.format;
         let available = 1200.0 - CHECK_W - ICONS_W - COL_GAP * 6.0;
         assert!(
             (total - available).abs() < 1.0,
@@ -8573,13 +8567,45 @@ mod tests {
     }
 
     #[test]
-    fn audio_compact_formats_sample_rate_and_bit_depth() {
-        assert_eq!(audio_compact("44.1 kHz", "16 bit"), "44.1/16");
-        assert_eq!(audio_compact("48 kHz", "24 bit"), "48/24");
-        assert_eq!(audio_compact("44.1 kHz", ""), "44.1/—");
-        assert_eq!(audio_compact("", "16 bit"), "—/16");
-        assert_eq!(audio_compact("", ""), "—/—");
-        assert_eq!(audio_compact("Mixed", "Mixed"), "Mixed/Mixed");
+    fn track_params_cell_formats_sample_rate_and_bit_depth() {
+        use crate::TrackRow;
+        use freecamp_core::model::QualitySource;
+        let track = TrackRow {
+            sample_rate_hz: Some(44100),
+            bit_depth: Some(16),
+            sample_rate_source: QualitySource::Page,
+            bit_depth_source: QualitySource::Page,
+            ..Default::default()
+        };
+        let (display, _) = track_params_cell(&track);
+        assert_eq!(display, "4416");
+        let track2 = TrackRow {
+            sample_rate_hz: Some(48000),
+            bit_depth: Some(24),
+            sample_rate_source: QualitySource::Page,
+            bit_depth_source: QualitySource::Page,
+            ..Default::default()
+        };
+        let (display2, _) = track_params_cell(&track2);
+        assert_eq!(display2, "4824");
+        let track3 = TrackRow {
+            sample_rate_hz: Some(96000),
+            bit_depth: Some(16),
+            sample_rate_source: QualitySource::Page,
+            bit_depth_source: QualitySource::Page,
+            ..Default::default()
+        };
+        let (display3, _) = track_params_cell(&track3);
+        assert_eq!(display3, "9616");
+        let track4 = TrackRow {
+            sample_rate_hz: None,
+            bit_depth: Some(16),
+            sample_rate_source: QualitySource::Page,
+            bit_depth_source: QualitySource::Page,
+            ..Default::default()
+        };
+        let (display4, _) = track_params_cell(&track4);
+        assert_eq!(display4, "—");
     }
 
     #[test]
