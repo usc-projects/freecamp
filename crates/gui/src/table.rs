@@ -331,19 +331,58 @@ pub(crate) fn album_acquisition_state(a: &AlbumRow) -> Option<AcquisitionState> 
     }
 }
 
+/// Normalize a date string to YYYY.MM.DD format.
+/// - YYYY-MM-DD → YYYY.MM.DD
+/// - YYYY.MM.DD → YYYY.MM.DD
+/// - YYYY (year only) → YYYY
+/// - Empty → "—"
+/// - Invalid/malformed → "—" (never fabricates a date)
+pub(crate) fn normalize_date(d: &str) -> String {
+    let d = d.trim();
+    if d.is_empty() {
+        return "—".to_string();
+    }
+
+    // Try to parse as YYYY-MM-DD (ISO) or YYYY.MM.DD
+    if d.len() >= 10 {
+        let sep = d.chars().nth(4);
+        let sep2 = d.chars().nth(7);
+        if matches!(sep, Some('-' | '.')) && matches!(sep2, Some('-' | '.')) {
+            // Valid separator at positions 4 and 7
+            let year = &d[0..4];
+            let month = &d[5..7];
+            let day = &d[8..10];
+            if year.chars().all(|c| c.is_ascii_digit())
+                && month.chars().all(|c| c.is_ascii_digit())
+                && day.chars().all(|c| c.is_ascii_digit())
+            {
+                // Validate month and day ranges
+                if let (Ok(m), Ok(d)) = (month.parse::<u32>(), day.parse::<u32>()) {
+                    if (1..=12).contains(&m) && (1..=31).contains(&d) {
+                        // Valid date components, normalize to YYYY.MM.DD
+                        return format!("{year}.{month}.{day}");
+                    }
+                }
+            }
+        }
+    }
+
+    // Try year-only (YYYY)
+    if d.len() >= 4 && d[..4].chars().all(|c| c.is_ascii_digit()) {
+        // Check if the rest is empty or just separators
+        let rest = &d[4..];
+        if rest.is_empty() || rest.chars().all(|c| matches!(c, '-' | '.' | '/')) {
+            return d[..4].to_string();
+        }
+    }
+
+    // Invalid/malformed date - don't fabricate
+    "—".to_string()
+}
+
 /// Format the release date as YYYY.MM.DD, or just year if only year is known.
 pub(crate) fn album_date(a: &AlbumRow) -> String {
-    let d = &a.release_date;
-    if d.len() >= 10 && d[4..5].starts_with('.') && d[7..8].starts_with('.') {
-        // Already in YYYY.MM.DD format
-        d[..10].to_string()
-    } else if d.len() >= 4 && d[..4].chars().all(|c| c.is_ascii_digit()) {
-        d[..4].to_string()
-    } else if d.is_empty() {
-        "—".to_string()
-    } else {
-        d.clone()
-    }
+    normalize_date(&a.release_date)
 }
 
 pub(crate) fn fmt_sr(v: u32) -> String {
@@ -1671,4 +1710,71 @@ pub(crate) fn visible_range_uniform(
     let start0 = ((offset / row_h).floor() as usize).min(rows - 1);
     let end0 = (((offset + viewport_h) / row_h).ceil() as usize).min(rows);
     (start0.saturating_sub(30), (end0 + 30).min(rows))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn normalize_date_handles_iso_format() {
+        assert_eq!(normalize_date("2024-01-15"), "2024.01.15");
+        assert_eq!(normalize_date("2024-12-31"), "2024.12.31");
+        assert_eq!(normalize_date("2024-01-01"), "2024.01.01");
+    }
+
+    #[test]
+    fn normalize_date_handles_dot_format() {
+        assert_eq!(normalize_date("2024.01.15"), "2024.01.15");
+        assert_eq!(normalize_date("2024.12.31"), "2024.12.31");
+    }
+
+    #[test]
+    fn normalize_date_handles_year_only() {
+        assert_eq!(normalize_date("2024"), "2024");
+        assert_eq!(normalize_date("2024-"), "2024");
+        assert_eq!(normalize_date("2024."), "2024");
+        assert_eq!(normalize_date("2024/"), "2024");
+    }
+
+    #[test]
+    fn normalize_date_handles_empty() {
+        assert_eq!(normalize_date(""), "—");
+        assert_eq!(normalize_date("   "), "—");
+    }
+
+    #[test]
+    fn normalize_date_handles_invalid() {
+        assert_eq!(normalize_date("not-a-date"), "—");
+        assert_eq!(normalize_date("2024-13-45"), "—");
+        assert_eq!(normalize_date("abcd-ef-gh"), "—");
+        assert_eq!(normalize_date("2024/01/15"), "—");
+    }
+
+    #[test]
+    fn album_date_uses_normalize_date() {
+        let a = AlbumRow {
+            release_date: "2024-01-15".to_string(),
+            ..Default::default()
+        };
+        assert_eq!(album_date(&a), "2024.01.15");
+
+        let a = AlbumRow {
+            release_date: "2024.01.15".to_string(),
+            ..Default::default()
+        };
+        assert_eq!(album_date(&a), "2024.01.15");
+
+        let a = AlbumRow {
+            release_date: "2024".to_string(),
+            ..Default::default()
+        };
+        assert_eq!(album_date(&a), "2024");
+
+        let a = AlbumRow {
+            release_date: "".to_string(),
+            ..Default::default()
+        };
+        assert_eq!(album_date(&a), "—");
+    }
 }

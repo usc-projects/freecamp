@@ -1067,10 +1067,18 @@ impl Pipeline {
     ) -> Result<FreeResult> {
         let mut current_url = url.to_string();
         // Bounded HTML-page resolution rounds (was an unbounded loop).
-        for _round in 0..3 {
+        for round in 0..3 {
             self.reporter.report(Progress::Downloading {
                 name: dest.display().to_string(),
             });
+            self.log(
+                LogLevel::Info,
+                format!(
+                    "free download round {}: fetching {}",
+                    round + 1,
+                    current_url
+                ),
+            );
             let mut opts = self.download_opts(4);
             opts.allow_html_page = true;
             let progress = FileProgress::new(dest);
@@ -1101,29 +1109,66 @@ impl Pipeline {
                     || head_text.contains("data-blob")
                 {
                     // Server returned an HTML download page: resolve media URL.
+                    self.log(
+                        LogLevel::Info,
+                        format!(
+                            "free download round {}: got HTML page, parsing for media URL",
+                            round + 1
+                        ),
+                    );
                     let raw = std::fs::read(dest).map_err(|e| Error::io(dest, e))?;
                     let html = String::from_utf8_lossy(&raw);
+                    let preferred_format = crate::bandcamp::download::DownloadFormat::from_name(
+                        &self.opts.settings.free.format,
+                    )
+                    .unwrap_or(crate::bandcamp::download::DownloadFormat::Flac);
                     let resolved = crate::bandcamp::download::parse_download_page(&html)
                         .ok()
                         .and_then(|item| {
-                            let format = crate::bandcamp::download::DownloadFormat::from_name(
-                                &self.opts.settings.free.format,
-                            )
-                            .unwrap_or(crate::bandcamp::download::DownloadFormat::Flac);
-                            item.url_for(format)
+                            // Try preferred format first
+                            item.url_for(preferred_format)
                                 .map(|s| s.to_string())
+                                // Fallback to FLAC if preferred not available
+                                .or_else(|| {
+                                    if preferred_format
+                                        != crate::bandcamp::download::DownloadFormat::Flac
+                                    {
+                                        item.url_for(
+                                            crate::bandcamp::download::DownloadFormat::Flac,
+                                        )
+                                        .map(|s| s.to_string())
+                                    } else {
+                                        None
+                                    }
+                                })
+                                // Fallback to any available format
                                 .or_else(|| item.downloads.first().map(|(_, u)| u.clone()))
                         });
                     let _ = tokio::fs::remove_file(dest).await;
                     match resolved {
                         Some(real_url) => {
+                            self.log(
+                                LogLevel::Info,
+                                format!(
+                                    "free download round {}: resolved to {}",
+                                    round + 1,
+                                    real_url
+                                ),
+                            );
                             current_url = real_url;
                             continue;
                         }
                         None => {
+                            self.log(
+                                LogLevel::Error,
+                                format!(
+                                    "free download round {}: failed to extract media URL from HTML page",
+                                    round + 1
+                                ),
+                            );
                             return Err(Error::NotAvailable(format!(
                                 "download URL {current_url} returned an HTML page instead of audio or ZIP"
-                            )))
+                            )));
                         }
                     }
                 }
@@ -1135,6 +1180,10 @@ impl Pipeline {
                     key: ProgressKey::new(release_key.to_string(), "", false),
                     name: final_path.display().to_string(),
                 });
+                self.log(
+                    LogLevel::Info,
+                    format!("free download complete: {}", final_path.display()),
+                );
                 return Ok(FreeResult {
                     files: vec![final_path],
                     sha256,
@@ -1149,10 +1198,21 @@ impl Pipeline {
                     name: f.display().to_string(),
                 });
             }
+            self.log(
+                LogLevel::Info,
+                format!(
+                    "free download complete (ZIP unpacked): {} files",
+                    files.len()
+                ),
+            );
             return Ok(FreeResult { files, sha256 });
         }
+        self.log(
+            LogLevel::Error,
+            "free download failed after 3 rounds: kept returning HTML page".to_string(),
+        );
         Err(Error::NotAvailable(
-            "download kept returning an HTML page".to_string(),
+            "download kept returning an HTML page after 3 rounds".to_string(),
         ))
     }
 
