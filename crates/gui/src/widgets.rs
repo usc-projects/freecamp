@@ -9,7 +9,7 @@ use lucide_static_svg::Icon;
 
 use crate::theme::{color_to_hex, shade, theme_color};
 
-#[derive(Clone, Copy, PartialEq, Eq)]
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub(crate) enum TriState {
     Unchecked,
     Partial,

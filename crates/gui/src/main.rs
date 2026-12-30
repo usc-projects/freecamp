@@ -223,9 +223,55 @@ struct AlbumRow {
 
 /// Identity of one visible row. Album indices are stable while the list is sorted.
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
-struct RowRef {
-    album: usize,
-    track: Option<usize>,
+enum RowRef {
+    /// An album row (not expanded).
+    Album { idx: usize },
+    /// A track row within an expanded album.
+    Track { album: usize, track: usize },
+    /// A standalone track (not part of any album).
+    StandaloneTrack { idx: usize },
+}
+
+impl RowRef {
+    /// Returns the album index if this row is an album or track, None for standalone tracks.
+    fn album_idx(&self) -> Option<usize> {
+        match self {
+            RowRef::Album { idx } => Some(*idx),
+            RowRef::Track { album, .. } => Some(*album),
+            RowRef::StandaloneTrack { .. } => None,
+        }
+    }
+
+    /// Returns the track index if this row is a track, None otherwise.
+    fn track_idx(&self) -> Option<usize> {
+        match self {
+            RowRef::Track { track, .. } => Some(*track),
+            _ => None,
+        }
+    }
+
+    /// Returns the standalone track index if this row is a standalone track, None otherwise.
+    fn standalone_idx(&self) -> Option<usize> {
+        match self {
+            RowRef::StandaloneTrack { idx } => Some(*idx),
+            _ => None,
+        }
+    }
+
+    /// Returns true if this row represents an album (not expanded).
+    fn is_album(&self) -> bool {
+        matches!(self, RowRef::Album { .. })
+    }
+
+    /// Returns true if this row represents a track within an album.
+    fn is_track(&self) -> bool {
+        matches!(self, RowRef::Track { .. })
+    }
+
+    /// Returns true if this row represents a standalone track.
+    fn is_standalone(&self) -> bool {
+        matches!(self, RowRef::StandaloneTrack { .. })
+    }
 }
 
 /// Which catalogue is shown in the centre pane. Free List state is
@@ -863,29 +909,26 @@ impl FreecampApp {
     fn rowref_for_key(&self, sel: &freecamp_core::session::SessionSelection) -> Option<RowRef> {
         let ai = self.albums.iter().position(|a| a.url == sel.source_url)?;
         match sel.track_number {
-            None => Some(RowRef {
-                album: ai,
-                track: None,
-            }),
+            None => Some(RowRef::Album { idx: ai }),
             Some(n) => {
                 let ti = self.albums[ai]
                     .tracks
                     .iter()
                     .position(|t| t.number == n && !t.is_placeholder)?;
-                Some(RowRef {
+                Some(RowRef::Track {
                     album: ai,
-                    track: Some(ti),
+                    track: ti,
                 })
             }
         }
     }
 
     fn focus_key(&self, row: RowRef) -> Option<freecamp_core::session::SessionSelection> {
-        let album = self.albums.get(row.album)?;
-        let track_number = match row.track {
-            None => None,
-            Some(ti) => Some(album.tracks.get(ti)?.number),
-        };
+        let album_idx = row.album_idx()?;
+        let album = self.albums.get(album_idx)?;
+        let track_number = row
+            .track_idx()
+            .and_then(|ti| Some(album.tracks.get(ti)?.number));
         Some(freecamp_core::session::SessionSelection {
             source_url: album.url.clone(),
             track_number,
@@ -1595,6 +1638,7 @@ impl FreecampApp {
             ConfirmAction::RemoveAlbum { url } => {
                 self.albums.retain(|a| a.url != url);
                 self.standalone_tracks.retain(|(_, u, _)| u != &url);
+                self.list_version += 1;
             }
             ConfirmAction::RemoveGroup { domain } => {
                 self.albums
@@ -1602,11 +1646,13 @@ impl FreecampApp {
                 self.standalone_tracks
                     .retain(|(_, u, _)| source_domain(u, u) != domain);
                 self.collapsed_groups.remove(&domain);
+                self.list_version += 1;
             }
             ConfirmAction::ClearFreeList => {
                 self.albums.clear();
                 self.standalone_tracks.clear();
                 self.collapsed_groups.clear();
+                self.list_version += 1;
             }
         }
         // Catalogue removal only: ledger rows, downloaded files and
@@ -1999,6 +2045,7 @@ impl FreecampApp {
                     };
                     self.snapshot_dirty = true;
                     self.standalone_tracks.push((tr, url, false));
+                    self.list_version += 1;
                 }
                 Event::CollectionItem {
                     account,
@@ -2637,13 +2684,37 @@ impl FreecampApp {
         }
     }
 
+    fn set_standalone_track_checked(&mut self, idx: usize, checked: bool) {
+        self.snapshot_dirty = true;
+        if let Some((t, _, sel)) = self.standalone_tracks.get_mut(idx) {
+            if t.is_available {
+                t.selected = checked;
+            }
+            *sel = checked;
+        }
+    }
+
     /// Tri-state for the Queue table header checkbox.
     fn queue_select_all_state(&self) -> TriState {
-        let all = !self.albums.is_empty() && self.albums.iter().all(|a| a.selected);
-        let any = self
+        let albums_all_selected = !self.albums.is_empty() && self.albums.iter().all(|a| a.selected);
+        let standalone_all_selected = !self.standalone_tracks.is_empty()
+            && self
+                .standalone_tracks
+                .iter()
+                .all(|(t, _, sel)| !t.is_available || (t.is_available && *sel));
+        let all = (self.albums.is_empty() || albums_all_selected)
+            && (self.standalone_tracks.is_empty() || standalone_all_selected);
+
+        let albums_any_selected = self
             .albums
             .iter()
             .any(|a| a.selected || a.tracks.iter().any(|t| t.selected));
+        let standalone_any_selected = self
+            .standalone_tracks
+            .iter()
+            .any(|(t, _, sel)| t.is_available && *sel);
+        let any = albums_any_selected || standalone_any_selected;
+
         if all {
             TriState::Checked
         } else if any {
@@ -2662,13 +2733,24 @@ impl FreecampApp {
                 }
             }
         }
+        for (t, _, sel) in &mut self.standalone_tracks {
+            if t.is_available {
+                t.selected = selected;
+                *sel = selected;
+            }
+        }
     }
 
     fn is_placeholder_row(&self, row: RowRef) -> bool {
-        row.track
-            .and_then(|t| self.albums.get(row.album).and_then(|a| a.tracks.get(t)))
-            .map(|t| t.is_placeholder)
-            .unwrap_or(false)
+        match row {
+            RowRef::Track { album, track } => self
+                .albums
+                .get(album)
+                .and_then(|a| a.tracks.get(track))
+                .map(|t| t.is_placeholder)
+                .unwrap_or(false),
+            _ => false,
+        }
     }
 
     fn apply_row_click(&mut self, row: RowRef, visible: &[RowRef], mods: egui::Modifiers) {
@@ -2713,19 +2795,26 @@ impl FreecampApp {
     fn selected_cover_art(&self) -> Option<u64> {
         let mut found: Option<u64> = None;
         for row in &self.focused_rows {
-            let Some(a) = self.albums.get(row.album) else {
-                continue;
-            };
-            let id = a.art_id.or_else(|| {
-                row.track
-                    .and_then(|t| a.tracks.get(t))
-                    .and_then(|t| t.art_id)
-            });
-            if let Some(id) = id {
-                match found {
-                    None => found = Some(id),
-                    Some(prev) if prev != id => return None,
-                    _ => {}
+            match row {
+                RowRef::Album { idx } | RowRef::Track { album: idx, .. } => {
+                    let Some(a) = self.albums.get(*idx) else {
+                        continue;
+                    };
+                    let id = a.art_id.or_else(|| {
+                        row.track_idx()
+                            .and_then(|t| a.tracks.get(t))
+                            .and_then(|t| t.art_id)
+                    });
+                    if let Some(id) = id {
+                        match found {
+                            None => found = Some(id),
+                            Some(prev) if prev != id => return None,
+                            _ => {}
+                        }
+                    }
+                }
+                RowRef::StandaloneTrack { .. } => {
+                    // Standalone tracks don't have cover art in the same way
                 }
             }
         }
@@ -2763,7 +2852,7 @@ impl FreecampApp {
         let key = name.to_lowercase();
         match key.as_str() {
             "artist" => row
-                .track
+                .track_idx()
                 .and_then(|t| a.tracks.get(t))
                 .and_then(|t| t.artist.clone())
                 .filter(|s| !s.is_empty())
@@ -2778,12 +2867,12 @@ impl FreecampApp {
             "comment" => String::new(),
             "album" => a.title.clone(),
             "title" => row
-                .track
+                .track_idx()
                 .and_then(|t| a.tracks.get(t))
                 .map(|t| t.title.clone())
                 .unwrap_or_default(),
             "track" | "tracknumber" => row
-                .track
+                .track_idx()
                 .and_then(|t| a.tracks.get(t))
                 .map(|t| format_track_number(t.number, a.tracks.len()))
                 .unwrap_or_default(),
@@ -2813,7 +2902,7 @@ impl FreecampApp {
     }
 
     fn track_key_for(a: &AlbumRow, row: &RowRef) -> String {
-        row.track
+        row.track_idx()
             .and_then(|t| a.tracks.get(t))
             .map(|t| {
                 t.title_link
@@ -2865,9 +2954,11 @@ impl FreecampApp {
 
     fn focused_conflict(&self, name: &str) -> Option<(String, String, String)> {
         for row in &self.focused_rows {
-            if let Some(a) = self.albums.get(row.album) {
-                if let Some(c) = self.field_conflict(a, row, name) {
-                    return Some(c);
+            if let Some(album_idx) = row.album_idx() {
+                if let Some(a) = self.albums.get(album_idx) {
+                    if let Some(c) = self.field_conflict(a, row, name) {
+                        return Some(c);
+                    }
                 }
             }
         }
@@ -2881,7 +2972,10 @@ impl FreecampApp {
             return;
         };
         for row in self.focused_rows.clone() {
-            let Some(a) = self.albums.get(row.album) else {
+            let Some(album_idx) = row.album_idx() else {
+                continue;
+            };
+            let Some(a) = self.albums.get(album_idx) else {
                 continue;
             };
             if self.is_placeholder_row(row) {
@@ -2921,7 +3015,7 @@ impl FreecampApp {
     /// successful tag rewrite can refresh the recorded file size.
     fn resolved_downloaded_job(&self, a: &AlbumRow, row: &RowRef) -> Option<(i64, PathBuf)> {
         let ledger = self.ledger.as_ref()?;
-        let track = row.track.and_then(|t| a.tracks.get(t))?;
+        let track = row.track_idx().and_then(|t| a.tracks.get(t))?;
         if track.is_placeholder {
             return None;
         }
@@ -3088,7 +3182,10 @@ impl FreecampApp {
     /// saved even when a file write fails; download state is untouched.
     fn apply_override_to_existing_files(&mut self, field_name: &str, new_value: &str) {
         for row in self.focused_rows.clone() {
-            let Some(a) = self.albums.get(row.album) else {
+            let Some(album_idx) = row.album_idx() else {
+                continue;
+            };
+            let Some(a) = self.albums.get(album_idx) else {
                 continue;
             };
             if self.is_placeholder_row(row) {
@@ -3157,7 +3254,10 @@ impl FreecampApp {
         };
         let field = field_name.to_lowercase();
         for row in self.focused_rows.clone() {
-            let Some(a) = self.albums.get(row.album) else {
+            let Some(album_idx) = row.album_idx() else {
+                continue;
+            };
+            let Some(a) = self.albums.get(album_idx) else {
                 continue;
             };
             let original = self.source_value_for(a, &row, field_name);
@@ -3185,7 +3285,10 @@ impl FreecampApp {
         }
         let mut values = Vec::new();
         for row in &self.focused_rows {
-            let Some(a) = self.albums.get(row.album) else {
+            let Some(album_idx) = row.album_idx() else {
+                continue;
+            };
+            let Some(a) = self.albums.get(album_idx) else {
                 continue;
             };
             // Display precedence (Stage 4C.1 S2): user override >
@@ -4164,10 +4267,7 @@ impl FreecampApp {
                             }
                             FlatRow::Album { idx } => {
                                 let i = *idx;
-                                let row = RowRef {
-                                    album: i,
-                                    track: None,
-                                };
+                                let row = RowRef::Album { idx: i };
                                 let action = album_row_ui(
                                     ui,
                                     &albums[i],
@@ -4208,9 +4308,9 @@ impl FreecampApp {
                             } => {
                                 let i = *ai;
                                 let ti = *ti;
-                                let row = RowRef {
+                                let row = RowRef::Track {
                                     album: i,
-                                    track: Some(ti),
+                                    track: ti,
                                 };
                                 let taction = track_row_ui(
                                     ui,
@@ -4243,55 +4343,56 @@ impl FreecampApp {
                                 if let Some(url) = taction.open_url {
                                     actions.open_url = Some(url);
                                 }
-                            },
-                        FlatRow::StandaloneTrack { idx } => {
-                            let i = *idx;
-                            let row = RowRef {
-                                album: i,
-                                track: None,
-                            };
-                            let synthetic_album = AlbumRow {
-                                url: self.standalone_tracks[i].1.clone(),
-                                title: self.standalone_tracks[i].0.title.clone(),
-                                artist: self.standalone_tracks[i].0.artist.clone().unwrap_or_default(),
-                                release_date: String::new(),
-                                is_free: self.standalone_tracks[i].0.is_free,
-                                tracks: vec![self.standalone_tracks[i].0.clone()],
-                                ..Default::default()
-                            };
-                            let action = track_row_ui(
-                                ui,
-                                &synthetic_album,
-                                0,
-                                row,
-                                columns,
-                                focused.contains(&row),
-                                downloading,
-                                paused,
-                                icons,
-                                selection_bg,
-                                divider,
-                                &status_colors,
-                                &configured_format,
-                                tokens,
-                            );
-                            if action.clicked_row {
-                                actions.clicked_row = Some(row);
                             }
-                            if let Some(checked) = action.toggle_track {
-                                actions.toggle_track = Some((i, 0, checked));
-                            }
-                            if let Some(id) = action.request_art {
-                                actions.request_art = Some(id);
-                            }
-                            if let Some(info) = action.show_info {
-                                actions.show_info = Some(info);
-                            }
-                            if let Some(url) = action.open_url {
-                                actions.open_url = Some(url);
+                            FlatRow::StandaloneTrack { idx } => {
+                                let i = *idx;
+                                let row = RowRef::StandaloneTrack { idx: i };
+                                let synthetic_album = AlbumRow {
+                                    url: self.standalone_tracks[i].1.clone(),
+                                    title: self.standalone_tracks[i].0.title.clone(),
+                                    artist: self.standalone_tracks[i]
+                                        .0
+                                        .artist
+                                        .clone()
+                                        .unwrap_or_default(),
+                                    release_date: String::new(),
+                                    is_free: self.standalone_tracks[i].0.is_free,
+                                    tracks: vec![self.standalone_tracks[i].0.clone()],
+                                    ..Default::default()
+                                };
+                                let action = track_row_ui(
+                                    ui,
+                                    &synthetic_album,
+                                    0,
+                                    row,
+                                    columns,
+                                    focused.contains(&row),
+                                    downloading,
+                                    paused,
+                                    icons,
+                                    selection_bg,
+                                    divider,
+                                    &status_colors,
+                                    &configured_format,
+                                    tokens,
+                                );
+                                if action.clicked_row {
+                                    actions.clicked_row = Some(row);
+                                }
+                                if let Some(checked) = action.toggle_track {
+                                    actions.toggle_standalone_track = Some((i, checked));
+                                }
+                                if let Some(id) = action.request_art {
+                                    actions.request_art = Some(id);
+                                }
+                                if let Some(info) = action.show_info {
+                                    actions.show_info = Some(info);
+                                }
+                                if let Some(url) = action.open_url {
+                                    actions.open_url = Some(url);
+                                }
                             }
                         }
-                    }
                     }
 
                     let total_h = row_prefix.last().copied().unwrap_or(0.0);
@@ -4342,6 +4443,10 @@ impl FreecampApp {
         }
         if let Some((album, track, checked)) = actions.toggle_track {
             self.set_track_checked(album, track, checked);
+            self.snapshot_dirty = true;
+        }
+        if let Some((idx, checked)) = actions.toggle_standalone_track {
+            self.set_standalone_track_checked(idx, checked);
             self.snapshot_dirty = true;
         }
         if let Some(album) = actions.toggle_expanded {
@@ -4868,6 +4973,48 @@ impl FreecampApp {
             }
             rows.push(FlatRow::Gap);
         }
+
+        // Add standalone tracks as a separate group at the end
+        if !self.standalone_tracks.is_empty() {
+            // Group standalone tracks by their source domain
+            let mut standalone_groups: std::collections::HashMap<String, Vec<usize>> =
+                std::collections::HashMap::new();
+            for (i, (_track, url, _)) in self.standalone_tracks.iter().enumerate() {
+                let domain = source_domain(url, url);
+                standalone_groups.entry(domain).or_default().push(i);
+            }
+            // Sort groups by domain for consistent ordering
+            let mut sorted_domains: Vec<_> = standalone_groups.keys().cloned().collect();
+            sorted_domains.sort();
+            for domain in sorted_domains {
+                if let Some(indices) = standalone_groups.get(&domain) {
+                    let collapsed = self.collapsed_groups.contains(&domain);
+                    rows.push(FlatRow::Group {
+                        domain: domain.clone(),
+                        count: indices.len(),
+                    });
+                    if !collapsed {
+                        for &i in indices {
+                            // Filter standalone tracks by the same filter
+                            let track = &self.standalone_tracks[i].0;
+                            let filter = self.filter.to_lowercase();
+                            let matches = filter.is_empty()
+                                || track.title.to_lowercase().contains(&filter)
+                                || track
+                                    .artist
+                                    .as_ref()
+                                    .is_some_and(|a| a.to_lowercase().contains(&filter));
+                            if !matches {
+                                continue;
+                            }
+                            rows.push(FlatRow::StandaloneTrack { idx: i });
+                        }
+                    }
+                    rows.push(FlatRow::Gap);
+                }
+            }
+        }
+
         let tokens = self.tokens();
         let mut prefix: Vec<f32> = Vec::with_capacity(rows.len() + 1);
         prefix.push(0.0);
@@ -4892,18 +5039,12 @@ impl FreecampApp {
         self.row_cache
             .iter()
             .filter_map(|r| match r {
-                FlatRow::Album { idx } => Some(RowRef {
-                    album: *idx,
-                    track: None,
-                }),
-                FlatRow::Track { album, track } => Some(RowRef {
+                FlatRow::Album { idx } => Some(RowRef::Album { idx: *idx }),
+                FlatRow::Track { album, track } => Some(RowRef::Track {
                     album: *album,
-                    track: Some(*track),
+                    track: *track,
                 }),
-                FlatRow::StandaloneTrack { idx } => Some(RowRef {
-                    album: *idx,
-                    track: None,
-                }),
+                FlatRow::StandaloneTrack { idx } => Some(RowRef::StandaloneTrack { idx: *idx }),
                 _ => None,
             })
             .collect()
@@ -4918,6 +5059,7 @@ struct ReleaseActions {
     clicked_row: Option<RowRef>,
     toggle_album: Option<(usize, bool)>,
     toggle_track: Option<(usize, usize, bool)>,
+    toggle_standalone_track: Option<(usize, bool)>,
     toggle_expanded: Option<usize>,
     toggle_group: Option<String>,
     open_url: Option<String>,
@@ -5302,18 +5444,9 @@ mod tests {
 
     #[test]
     fn shift_add_keeps_existing_selection() {
-        let a = RowRef {
-            album: 0,
-            track: None,
-        };
-        let b = RowRef {
-            album: 1,
-            track: None,
-        };
-        let c = RowRef {
-            album: 2,
-            track: None,
-        };
+        let a = RowRef::Album { idx: 0 };
+        let b = RowRef::Album { idx: 1 };
+        let c = RowRef::Album { idx: 2 };
         let mut selected = vec![a, c];
         apply_shift_range(&mut selected, &[a, b, c], RangeSelection::Add);
         assert_eq!(selected, vec![a, c, b]);
@@ -5321,18 +5454,9 @@ mod tests {
 
     #[test]
     fn shift_invert_toggles_range_only() {
-        let a = RowRef {
-            album: 0,
-            track: None,
-        };
-        let b = RowRef {
-            album: 1,
-            track: None,
-        };
-        let c = RowRef {
-            album: 2,
-            track: None,
-        };
+        let a = RowRef::Album { idx: 0 };
+        let b = RowRef::Album { idx: 1 };
+        let c = RowRef::Album { idx: 2 };
         let mut selected = vec![a, c];
         apply_shift_range(&mut selected, &[a, b], RangeSelection::Invert);
         assert_eq!(selected, vec![c, b]);
@@ -5538,10 +5662,7 @@ mod tests {
             expanded: true,
             ..Default::default()
         });
-        app.focused_rows.push(RowRef {
-            album: 0,
-            track: Some(0),
-        });
+        app.focused_rows.push(RowRef::Track { album: 0, track: 0 });
         let ctx = egui::Context::default();
         for size in [egui::vec2(1020.0, 640.0), egui::vec2(1600.0, 900.0)] {
             let raw = egui::RawInput {
@@ -6019,18 +6140,9 @@ mod tests {
         album.tracks[1].is_available = false;
         app.albums.push(album);
         let visible = vec![
-            RowRef {
-                album: 0,
-                track: Some(0),
-            },
-            RowRef {
-                album: 0,
-                track: Some(1),
-            },
-            RowRef {
-                album: 0,
-                track: Some(2),
-            },
+            RowRef::Track { album: 0, track: 0 },
+            RowRef::Track { album: 0, track: 1 },
+            RowRef::Track { album: 0, track: 2 },
         ];
         app.apply_row_click(visible[1], &visible, egui::Modifiers::default());
         assert!(app.focused_rows.is_empty());
@@ -6042,7 +6154,7 @@ mod tests {
         };
         app.apply_row_click(visible[2], &visible, shift);
         assert_eq!(app.focused_rows.len(), 2);
-        assert!(app.focused_rows.iter().all(|r| r.track != Some(1)));
+        assert!(app.focused_rows.iter().all(|r| r.track_idx() != Some(1)));
     }
 
     #[test]
@@ -6528,10 +6640,7 @@ mod tests {
         album.tracks[1].is_placeholder = true;
         album.tracks[1].is_available = false;
         app.albums.push(album);
-        app.focused_rows = vec![RowRef {
-            album: 0,
-            track: Some(0),
-        }];
+        app.focused_rows = vec![RowRef::Track { album: 0, track: 0 }];
         // Shared on-disk test ledger: establish a clean slate first.
         let ledger = app.ledger.clone().expect("ledger");
         for key in ["", "#1", "/track/one"] {
@@ -6639,13 +6748,13 @@ mod tests {
             &["Same", "Same"],
         );
         app.focused_rows = vec![
-            RowRef {
+            RowRef::Track {
                 album: ai,
-                track: Some(0),
+                track: 0,
             },
-            RowRef {
+            RowRef::Track {
                 album: ai,
-                track: Some(1),
+                track: 1,
             },
         ];
         app.refresh_metadata_values();
@@ -6672,13 +6781,13 @@ mod tests {
         let url = "https://a.example.com/album/multi2";
         let ai = seed_album(&mut app, url, &["One", "Two"]);
         app.focused_rows = vec![
-            RowRef {
+            RowRef::Track {
                 album: ai,
-                track: Some(0),
+                track: 0,
             },
-            RowRef {
+            RowRef::Track {
                 album: ai,
-                track: Some(1),
+                track: 1,
             },
         ];
         let ti = field_idx(&app, "Title");
@@ -6719,13 +6828,13 @@ mod tests {
         let url = "https://a.example.com/album/clear1";
         let ai = seed_album(&mut app, url, &["One", "Two"]);
         app.focused_rows = vec![
-            RowRef {
+            RowRef::Track {
                 album: ai,
-                track: Some(0),
+                track: 0,
             },
-            RowRef {
+            RowRef::Track {
                 album: ai,
-                track: Some(1),
+                track: 1,
             },
         ];
         app.clear_metadata_field("Title");
@@ -6742,9 +6851,9 @@ mod tests {
         let mut app = test_app();
         let url = "https://a.example.com/album/conflict1";
         let ai = seed_album(&mut app, url, &["One"]);
-        app.focused_rows = vec![RowRef {
+        app.focused_rows = vec![RowRef::Track {
             album: ai,
-            track: Some(0),
+            track: 0,
         }];
         let ledger = app.ledger.clone().unwrap();
         // Override recorded when Bandcamp artist was "Old Artist".
@@ -6753,9 +6862,9 @@ mod tests {
             .unwrap();
         // Bandcamp has since changed the artist.
         app.albums[ai].artist = "New Artist".into();
-        let row = RowRef {
+        let row = RowRef::Track {
             album: ai,
-            track: Some(0),
+            track: 0,
         };
         let conflict = app
             .field_conflict(&app.albums[ai].clone(), &row, "Artist")
@@ -6801,18 +6910,18 @@ mod tests {
         ledger
             .set_override(url, "/track/one", "genre", "", "TrackGenre")
             .unwrap();
-        app.focused_rows = vec![RowRef {
+        app.focused_rows = vec![RowRef::Track {
             album: ai,
-            track: Some(0),
+            track: 0,
         }];
         assert_eq!(
             app.metadata_value("Genre"),
             "TrackGenre",
             "track scope wins"
         );
-        app.focused_rows = vec![RowRef {
+        app.focused_rows = vec![RowRef::Track {
             album: ai,
-            track: Some(1),
+            track: 1,
         }];
         assert_eq!(
             app.metadata_value("Genre"),
@@ -6826,9 +6935,9 @@ mod tests {
         let mut app = test_app();
         let url = "https://a.example.com/album/fileedit1";
         let ai = seed_album(&mut app, url, &["One"]);
-        app.focused_rows = vec![RowRef {
+        app.focused_rows = vec![RowRef::Track {
             album: ai,
-            track: Some(0),
+            track: 0,
         }];
         // Download a real WAV file and seed completed ledger job for it.
         let dir = tempfile::tempdir().unwrap();
@@ -6956,9 +7065,9 @@ mod tests {
         let mut app = test_app();
         let url = "https://a.example.com/album/recgate1";
         let ai = seed_album(&mut app, url, &["One"]);
-        app.focused_rows = vec![RowRef {
+        app.focused_rows = vec![RowRef::Track {
             album: ai,
-            track: Some(0),
+            track: 0,
         }];
         let dir = tempfile::tempdir().unwrap();
         let dest = dir.path().join("one.wav");
@@ -7062,13 +7171,13 @@ mod tests {
         });
         let idx = app.metadata.len() - 1;
         app.focused_rows = vec![
-            RowRef {
+            RowRef::Track {
                 album: ai,
-                track: Some(0),
+                track: 0,
             },
-            RowRef {
+            RowRef::Track {
                 album: ai,
-                track: Some(1),
+                track: 1,
             },
         ];
         app.editing_metadata = Some(idx);
@@ -7108,9 +7217,9 @@ mod tests {
         ledger
             .set_override(url, "/track/one", "artist", "The Artist", "Mine")
             .unwrap();
-        let row = RowRef {
+        let row = RowRef::Track {
             album: ai,
-            track: Some(0),
+            track: 0,
         };
         assert!(
             app.field_conflict(&app.albums[ai].clone(), &row, "Artist")
@@ -7127,9 +7236,9 @@ mod tests {
         let mut app = test_app();
         let url = "https://a.example.com/album/discs1";
         let ai = seed_album(&mut app, url, &["One", "Two"]);
-        app.focused_rows = vec![RowRef {
+        app.focused_rows = vec![RowRef::Track {
             album: ai,
-            track: Some(1),
+            track: 1,
         }];
         assert_eq!(app.metadata_value("Disc"), "", "no disc evidence -> empty");
         assert_eq!(
@@ -7187,14 +7296,14 @@ mod tests {
         app.albums[ai].tracks[0].description = Some("Fetched track notes".into());
         app.albums[ai].tracks[0].description_state =
             freecamp_core::model::DescriptionState::FetchedHasDescription;
-        app.focused_rows = vec![RowRef {
+        app.focused_rows = vec![RowRef::Track {
             album: ai,
-            track: Some(0),
+            track: 0,
         }];
         assert_eq!(app.metadata_value("Comment"), "");
-        let row = RowRef {
+        let row = RowRef::Track {
             album: ai,
-            track: Some(0),
+            track: 0,
         };
         assert_eq!(
             app.source_value_for(&app.albums[ai].clone(), &row, "Comment"),
@@ -7232,9 +7341,9 @@ mod tests {
             "filesrc-one",
             &tags,
         );
-        app.focused_rows = vec![RowRef {
+        app.focused_rows = vec![RowRef::Track {
             album: ai,
-            track: Some(0),
+            track: 0,
         }];
         assert_eq!(app.metadata_value("Artist"), "File Artist");
         assert_eq!(app.metadata_value("Title"), "File Title");
@@ -7250,9 +7359,9 @@ mod tests {
             .unwrap();
         assert_eq!(app.metadata_value("Artist"), "Override Artist");
         // The sibling track has no resolved file: Bandcamp source shows.
-        app.focused_rows = vec![RowRef {
+        app.focused_rows = vec![RowRef::Track {
             album: ai,
-            track: Some(1),
+            track: 1,
         }];
         assert_eq!(app.metadata_value("Artist"), "The Artist");
         assert_eq!(app.metadata_value("Title"), "Two");
@@ -7279,9 +7388,9 @@ mod tests {
             "commentfile-one",
             &tags,
         );
-        app.focused_rows = vec![RowRef {
+        app.focused_rows = vec![RowRef::Track {
             album: ai,
-            track: Some(0),
+            track: 0,
         }];
         // Displayed Comment is the file's actual tag.
         assert_eq!(app.metadata_value("Comment"), "Original Comment");
@@ -7330,9 +7439,9 @@ mod tests {
         }
         let ti = field_idx(&app, "Title");
         // Single selection, empty buffer.
-        app.focused_rows = vec![RowRef {
+        app.focused_rows = vec![RowRef::Track {
             album: ai,
-            track: Some(0),
+            track: 0,
         }];
         app.metadata[ti].value = "One".into();
         app.editing_metadata = Some(ti);
@@ -7358,13 +7467,13 @@ mod tests {
             .is_none());
         // Sentinel-origin multi-edit: individual values preserved.
         app.focused_rows = vec![
-            RowRef {
+            RowRef::Track {
                 album: ai,
-                track: Some(0),
+                track: 0,
             },
-            RowRef {
+            RowRef::Track {
                 album: ai,
-                track: Some(1),
+                track: 1,
             },
         ];
         app.metadata[ti].value = "<multiple values>".into();
@@ -7399,9 +7508,9 @@ mod tests {
         for key in ["/track/one", ""] {
             let _ = ledger.delete_override(url, key, "genre");
         }
-        app.focused_rows = vec![RowRef {
+        app.focused_rows = vec![RowRef::Track {
             album: ai,
-            track: Some(0),
+            track: 0,
         }];
         assert_eq!(app.metadata_value("Genre"), "");
         app.clear_metadata_field("Genre");
@@ -7457,9 +7566,9 @@ mod tests {
             "revertclear-one",
             &tags,
         );
-        app.focused_rows = vec![RowRef {
+        app.focused_rows = vec![RowRef::Track {
             album: ai,
-            track: Some(0),
+            track: 0,
         }];
         assert_eq!(app.metadata_value("Title"), "File Title");
         app.clear_metadata_field("Title");
@@ -7497,9 +7606,9 @@ mod tests {
             .set_total_size(job.id, std::fs::metadata(&dest).unwrap().len())
             .unwrap();
         app.albums[ai].tracks[0].title = "Two".into();
-        let row = RowRef {
+        let row = RowRef::Track {
             album: ai,
-            track: Some(0),
+            track: 0,
         };
         let conflict = app
             .field_conflict(&app.albums[ai].clone(), &row, "Title")
@@ -7821,13 +7930,13 @@ mod tests {
         app.collapsed_groups.insert("a.example.com".into());
         app.albums[ai].selected = true;
         app.albums[ai].tracks[2].selected = true;
-        app.focused_rows = vec![RowRef {
+        app.focused_rows = vec![RowRef::Track {
             album: ai,
-            track: Some(2),
+            track: 2,
         }];
-        app.focus_anchor = Some(RowRef {
+        app.focus_anchor = Some(RowRef::Track {
             album: ai,
-            track: Some(2),
+            track: 2,
         });
         let mut solo = test_track(1, "Solo");
         solo.needs_update = true;
@@ -7857,18 +7966,12 @@ mod tests {
         );
         assert_eq!(
             app2.focused_rows,
-            vec![RowRef {
-                album: 0,
-                track: Some(2)
-            }],
+            vec![RowRef::Track { album: 0, track: 2 }],
             "focused_rows actually restored by identity"
         );
         assert_eq!(
             app2.focus_anchor,
-            Some(RowRef {
-                album: 0,
-                track: Some(2)
-            })
+            Some(RowRef::Track { album: 0, track: 2 })
         );
         assert_eq!(app2.standalone_tracks.len(), 1);
         let (st, _url, st_sel) = &app2.standalone_tracks[0];
@@ -8961,5 +9064,217 @@ mod tests {
             .map(|&i| harness.state().albums[i].artist.as_str())
             .collect();
         assert_eq!(order, vec!["Alpha", "Zeta"]);
+    }
+
+    #[test]
+    fn standalone_track_in_row_cache() {
+        let mut app = test_app();
+        let solo = test_track(1, "Solo Track");
+        app.standalone_tracks
+            .push((solo, "https://a.example.com/track/solo".into(), false));
+        app.list_version += 1;
+        app.ensure_row_cache();
+        assert!(app
+            .row_cache
+            .iter()
+            .any(|r| matches!(r, FlatRow::StandaloneTrack { .. })));
+    }
+
+    #[test]
+    fn standalone_track_in_visible_rows_cached() {
+        let mut app = test_app();
+        let solo = test_track(1, "Solo Track");
+        app.standalone_tracks
+            .push((solo, "https://a.example.com/track/solo".into(), false));
+        app.list_version += 1;
+        app.ensure_row_cache();
+        let visible = app.visible_rows_cached();
+        assert!(visible
+            .iter()
+            .any(|r| matches!(r, RowRef::StandaloneTrack { .. })));
+    }
+
+    #[test]
+    fn filter_finds_standalone_track_by_title_and_artist() {
+        let mut app = test_app();
+        let mut solo = test_track(1, "Unique Solo Title");
+        solo.artist = Some("Unique Artist Name".into());
+        app.standalone_tracks
+            .push((solo, "https://a.example.com/track/solo".into(), false));
+        app.list_version += 1;
+        app.filter = "unique".to_string();
+        app.ensure_row_cache();
+        let visible = app.visible_rows_cached();
+        assert!(visible
+            .iter()
+            .any(|r| matches!(r, RowRef::StandaloneTrack { .. })));
+        app.filter = "artist name".to_string();
+        app.list_version += 1;
+        app.ensure_row_cache();
+        let visible = app.visible_rows_cached();
+        assert!(visible
+            .iter()
+            .any(|r| matches!(r, RowRef::StandaloneTrack { .. })));
+        app.filter = "nonexistent".to_string();
+        app.list_version += 1;
+        app.ensure_row_cache();
+        let visible = app.visible_rows_cached();
+        assert!(!visible
+            .iter()
+            .any(|r| matches!(r, RowRef::StandaloneTrack { .. })));
+    }
+
+    #[test]
+    fn standalone_track_grouped_by_domain() {
+        let mut app = test_app();
+        let solo1 = test_track(1, "Track One");
+        let solo2 = test_track(2, "Track Two");
+        app.standalone_tracks
+            .push((solo1, "https://site1.example.com/track/one".into(), false));
+        app.standalone_tracks
+            .push((solo2, "https://site1.example.com/track/two".into(), false));
+        app.list_version += 1;
+        app.ensure_row_cache();
+        // Check row_cache for the group entry
+        let group_rows: Vec<_> = app
+            .row_cache
+            .iter()
+            .filter(|r| matches!(r, FlatRow::Group { domain, .. } if domain == "site1.example.com"))
+            .collect();
+        assert!(
+            !group_rows.is_empty(),
+            "standalone track group should exist in row_cache"
+        );
+        if let FlatRow::Group { count, .. } = group_rows[0] {
+            assert_eq!(*count, 2);
+        }
+    }
+
+    #[test]
+    fn collapse_group_hides_standalone_track() {
+        let mut app = test_app();
+        let solo = test_track(1, "Solo Track");
+        app.standalone_tracks
+            .push((solo, "https://a.example.com/track/solo".into(), false));
+        app.list_version += 1;
+        app.ensure_row_cache();
+        let visible_before = app.visible_rows_cached().len();
+        app.collapsed_groups.insert("a.example.com".to_string());
+        app.list_version += 1;
+        app.ensure_row_cache();
+        let visible_after = app.visible_rows_cached().len();
+        assert!(visible_after < visible_before);
+    }
+
+    #[test]
+    fn adding_standalone_track_invalidates_cache() {
+        let mut app = test_app();
+        app.ensure_row_cache();
+        let cache_key_before = app.cache_key.clone();
+        let solo = test_track(1, "Solo Track");
+        app.standalone_tracks
+            .push((solo, "https://a.example.com/track/solo".into(), false));
+        app.list_version += 1;
+        app.ensure_row_cache();
+        assert_ne!(app.cache_key, cache_key_before);
+    }
+
+    #[test]
+    fn standalone_track_checkbox_changes_only_that_track() {
+        let mut app = test_app();
+        let solo1 = test_track(1, "Solo One");
+        let solo2 = test_track(2, "Solo Two");
+        app.standalone_tracks
+            .push((solo1, "https://a.example.com/track/one".into(), false));
+        app.standalone_tracks
+            .push((solo2, "https://a.example.com/track/two".into(), false));
+        app.list_version += 1;
+        app.ensure_row_cache();
+        app.set_standalone_track_checked(0, true);
+        assert!(app.standalone_tracks[0].0.selected);
+        assert!(app.standalone_tracks[0].2);
+        assert!(!app.standalone_tracks[1].0.selected);
+        assert!(!app.standalone_tracks[1].2);
+    }
+
+    #[test]
+    fn selecting_standalone_track_does_not_affect_album() {
+        let mut app = test_app();
+        let solo = test_track(1, "Solo Track");
+        app.standalone_tracks
+            .push((solo, "https://a.example.com/track/solo".into(), false));
+        let album = test_album(
+            "Album",
+            "Artist",
+            "https://a.example.com/album/one",
+            "https://a.example.com/music",
+            "2024-01-01",
+            vec![test_track(1, "Track One")],
+        );
+        app.albums.push(album);
+        app.list_version += 1;
+        app.ensure_row_cache();
+        app.set_standalone_track_checked(0, true);
+        assert!(app.standalone_tracks[0].0.selected);
+        assert!(!app.albums[0].selected);
+        assert!(!app.albums[0].tracks[0].selected);
+    }
+
+    #[test]
+    fn select_all_includes_standalone_tracks() {
+        let mut app = test_app();
+        let solo = test_track(1, "Solo Track");
+        app.standalone_tracks
+            .push((solo, "https://a.example.com/track/solo".into(), false));
+        let album = test_album(
+            "Album",
+            "Artist",
+            "https://a.example.com/album/one",
+            "https://a.example.com/music",
+            "2024-01-01",
+            vec![test_track(1, "Track One")],
+        );
+        app.albums.push(album);
+        app.list_version += 1;
+        app.ensure_row_cache();
+        assert_eq!(app.queue_select_all_state(), TriState::Unchecked);
+        app.set_all_selected(true);
+        assert!(app.standalone_tracks[0].0.selected);
+        assert!(app.standalone_tracks[0].2);
+        assert!(app.albums[0].selected);
+        assert!(app.albums[0].tracks[0].selected);
+        assert_eq!(app.queue_select_all_state(), TriState::Checked);
+        app.set_all_selected(false);
+        assert!(!app.standalone_tracks[0].0.selected);
+        assert!(!app.standalone_tracks[0].2);
+        assert!(!app.albums[0].selected);
+        assert!(!app.albums[0].tracks[0].selected);
+        assert_eq!(app.queue_select_all_state(), TriState::Unchecked);
+    }
+
+    #[test]
+    fn existing_album_selection_unaffected_by_standalone() {
+        let mut app = test_app();
+        let album = test_album(
+            "Album",
+            "Artist",
+            "https://a.example.com/album/one",
+            "https://a.example.com/music",
+            "2024-01-01",
+            vec![test_track(1, "Track One")],
+        );
+        app.albums.push(album);
+        app.list_version += 1;
+        app.ensure_row_cache();
+        app.set_all_selected(true);
+        assert!(app.albums[0].selected);
+        let solo = test_track(1, "Solo Track");
+        app.standalone_tracks
+            .push((solo, "https://a.example.com/track/solo".into(), false));
+        app.list_version += 1;
+        app.ensure_row_cache();
+        // Adding standalone tracks shouldn't change album selection
+        assert!(app.albums[0].selected);
+        assert!(app.albums[0].tracks[0].selected);
     }
 }
