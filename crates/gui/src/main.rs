@@ -251,6 +251,10 @@ enum FlatRow {
         album: usize,
         track: usize,
     },
+    /// Standalone track (not part of any album).
+    StandaloneTrack {
+        idx: usize,
+    },
     /// 3px spacer after each group (matches the previous layout).
     Gap,
 }
@@ -4239,9 +4243,57 @@ impl FreecampApp {
                                 if let Some(url) = taction.open_url {
                                     actions.open_url = Some(url);
                                 }
+                            },
+                        FlatRow::StandaloneTrack { idx } => {
+                            let i = *idx;
+                            let row = RowRef {
+                                album: i,
+                                track: None,
+                            };
+                            let synthetic_album = AlbumRow {
+                                url: self.standalone_tracks[i].1.clone(),
+                                title: self.standalone_tracks[i].0.title.clone(),
+                                artist: self.standalone_tracks[i].0.artist.clone().unwrap_or_default(),
+                                release_date: String::new(),
+                                is_free: self.standalone_tracks[i].0.is_free,
+                                tracks: vec![self.standalone_tracks[i].0.clone()],
+                                ..Default::default()
+                            };
+                            let action = track_row_ui(
+                                ui,
+                                &synthetic_album,
+                                0,
+                                row,
+                                columns,
+                                focused.contains(&row),
+                                downloading,
+                                paused,
+                                icons,
+                                selection_bg,
+                                divider,
+                                &status_colors,
+                                &configured_format,
+                                tokens,
+                            );
+                            if action.clicked_row {
+                                actions.clicked_row = Some(row);
+                            }
+                            if let Some(checked) = action.toggle_track {
+                                actions.toggle_track = Some((i, 0, checked));
+                            }
+                            if let Some(id) = action.request_art {
+                                actions.request_art = Some(id);
+                            }
+                            if let Some(info) = action.show_info {
+                                actions.show_info = Some(info);
+                            }
+                            if let Some(url) = action.open_url {
+                                actions.open_url = Some(url);
                             }
                         }
                     }
+                    }
+
                     let total_h = row_prefix.last().copied().unwrap_or(0.0);
                     let bottom_h = total_h - row_prefix[end];
                     if bottom_h > 0.0 {
@@ -4824,6 +4876,7 @@ impl FreecampApp {
                 FlatRow::Group { .. } => tokens.group_row_h,
                 FlatRow::Album { .. } => tokens.album_row_h,
                 FlatRow::Track { .. } => tokens.track_row_h,
+                FlatRow::StandaloneTrack { .. } => tokens.track_row_h,
                 FlatRow::Gap => 3.0,
             };
             prefix.push(prefix.last().copied().unwrap_or(0.0) + h);
@@ -4846,6 +4899,10 @@ impl FreecampApp {
                 FlatRow::Track { album, track } => Some(RowRef {
                     album: *album,
                     track: Some(*track),
+                }),
+                FlatRow::StandaloneTrack { idx } => Some(RowRef {
+                    album: *idx,
+                    track: None,
                 }),
                 _ => None,
             })
