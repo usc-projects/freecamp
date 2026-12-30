@@ -25,6 +25,25 @@ use freecamp_core::ledger::{CollectionRef, CollectionStateRow, JobSeed, JobState
 use freecamp_core::model::{DescriptionState, LicenceKind, QualitySource, Track as ModelTrack};
 use freecamp_core::pipeline::{FnReporter, JobRequest, Pipeline, Progress, RunOptions};
 
+/// Detailed fetch statistics for a completed fetch session.
+#[derive(Debug, Clone, Default)]
+pub struct FetchStats {
+    /// Total releases discovered in discography/listing.
+    pub discovered: usize,
+    /// Pages successfully fetched and parsed.
+    pub pages_fetched: usize,
+    /// Pages that failed to fetch or parse.
+    pub pages_failed: usize,
+    /// Album releases accepted by the model.
+    pub albums_accepted: usize,
+    /// Standalone tracks accepted by the model.
+    pub tracks_accepted: usize,
+    /// Duplicates skipped (already in queue).
+    pub duplicates_skipped: usize,
+    /// Errors with URLs and reasons.
+    pub errors: Vec<(String, String)>,
+}
+
 /// One download job request from the GUI selection.
 #[derive(Debug, Clone)]
 pub struct DownloadItem {
@@ -200,7 +219,24 @@ pub enum Event {
     /// sent after `CollectionFetchDone` when applicable, so the GUI
     /// can clear its in-flight guard on error paths too.
     CollectionFetchFinished,
-    /// Fetch finished.
+    /// Detailed fetch statistics for the completed fetch session.
+    FetchStats {
+        /// Total releases discovered in discography/listing.
+        discovered: usize,
+        /// Pages successfully fetched and parsed.
+        pages_fetched: usize,
+        /// Pages that failed to fetch or parse.
+        pages_failed: usize,
+        /// Album releases accepted by the model.
+        albums_accepted: usize,
+        /// Standalone tracks accepted by the model.
+        tracks_accepted: usize,
+        /// Duplicates skipped (already in queue).
+        duplicates_skipped: usize,
+        /// Errors with URLs and reasons.
+        errors: Vec<(String, String)>,
+    },
+    /// Fetch finished (simple completion signal).
     FetchDone,
     /// Graceful shutdown completed; worker terminates after this.
     ShutdownAck,
@@ -1566,27 +1602,69 @@ async fn handle_fetch(
                 }
             },
             UrlKind::Music | UrlKind::Band => {
+                // Track fetch statistics for this session
+                let mut stats = FetchStats {
+                    discovered: 0,
+                    pages_fetched: 0,
+                    pages_failed: 0,
+                    albums_accepted: 0,
+                    tracks_accepted: 0,
+                    duplicates_skipped: 0,
+                    errors: Vec::new(),
+                };
                 match fetch_discography(&client, norm.url.as_str()).await {
                     Ok(rels) => {
+                        stats.discovered = rels.len();
                         let _ = ev_tx.send(Event::Log {
                             level: LogLevel::Info,
                             message: format!("found {} release(s)", rels.len()),
                         });
                         for rel in rels {
-                            if let Ok(page) = fetch_page(&client, &rel.url).await {
-                                // Bulk discography: no per-track enrichment.
-                                let tracks = page.to_tracks();
-                                emit_page(&page, norm.url.as_str(), tracks, ev_tx);
+                            match fetch_page(&client, &rel.url).await {
+                                Ok(page) => {
+                                    stats.pages_fetched += 1;
+                                    // Track what type of page it is
+                                    match page.release_kind {
+                                        freecamp_core::model::ReleaseKind::Album => {
+                                            stats.albums_accepted += 1
+                                        }
+                                        freecamp_core::model::ReleaseKind::Track => {
+                                            stats.tracks_accepted += 1
+                                        }
+                                    }
+                                    // Bulk discography: no per-track enrichment.
+                                    let tracks = page.to_tracks();
+                                    emit_page(&page, norm.url.as_str(), tracks, ev_tx);
+                                }
+                                Err(e) => {
+                                    stats.pages_failed += 1;
+                                    stats.errors.push((rel.url.clone(), e.to_string()));
+                                    let _ = ev_tx.send(Event::Log {
+                                        level: LogLevel::Error,
+                                        message: format!("fetch page {}: {e}", rel.url),
+                                    });
+                                }
                             }
                         }
                     }
                     Err(e) => {
+                        stats.errors.push((norm.url.to_string(), e.to_string()));
                         let _ = ev_tx.send(Event::Log {
                             level: LogLevel::Error,
                             message: format!("discography {}: {e}", norm.url),
                         });
                     }
                 }
+                // Emit detailed stats before completion
+                let _ = ev_tx.send(Event::FetchStats {
+                    discovered: stats.discovered,
+                    pages_fetched: stats.pages_fetched,
+                    pages_failed: stats.pages_failed,
+                    albums_accepted: stats.albums_accepted,
+                    tracks_accepted: stats.tracks_accepted,
+                    duplicates_skipped: stats.duplicates_skipped,
+                    errors: stats.errors,
+                });
             }
             UrlKind::Download => {
                 let _ = ev_tx.send(Event::Log {

@@ -305,6 +305,13 @@ enum FlatRow {
     Gap,
 }
 
+/// An item in a source-domain group: either an album or a standalone track.
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum GroupItem {
+    Album(usize),
+    StandaloneTrack(usize),
+}
+
 /// Canonical standard metadata fields (Stage 4C inventory).
 /// `Subtitle`, `Subdate` and `Collection` are user fields, not standard
 /// Freecamp metadata; they remain readable from existing files via
@@ -2174,15 +2181,35 @@ impl FreecampApp {
                         self.cover_image = None;
                     }
                 }
-                Event::FetchDone => {
+                Event::FetchStats {
+                    discovered,
+                    pages_fetched,
+                    pages_failed,
+                    albums_accepted,
+                    tracks_accepted,
+                    duplicates_skipped,
+                    errors,
+                } => {
                     self.push_log(
                         LogLevel::Info,
                         format!(
-                            "fetch complete: {} album(s), {} track(s)",
-                            self.albums.len(),
-                            self.standalone_tracks.len()
+                            "fetch stats: discovered={}, pages_fetched={}, pages_failed={}, albums_accepted={}, tracks_accepted={}, duplicates_skipped={}, errors={}",
+                            discovered,
+                            pages_fetched,
+                            pages_failed,
+                            albums_accepted,
+                            tracks_accepted,
+                            duplicates_skipped,
+                            errors.len()
                         ),
                     );
+                    // Log individual errors
+                    for (url, err) in &errors {
+                        self.push_log(LogLevel::Error, format!("fetch error: {} - {}", url, err));
+                    }
+                }
+                Event::FetchDone => {
+                    self.push_log(LogLevel::Info, "fetch done".to_string());
                 }
             }
         }
@@ -4908,13 +4935,15 @@ impl FreecampApp {
         self.set_column_width(col, w);
     }
 
-    /// Filtered albums grouped by exact source domain. Group order is
-    /// first-appearance (discovery) order — new groups append at the end;
+    /// Filtered items (albums + standalone tracks) grouped by exact source domain.
+    /// Group order is first-appearance (discovery) order — new groups append at the end;
     /// sorting applies within each group only, never across groups.
-    fn filtered_groups(&self) -> Vec<(String, Vec<usize>)> {
+    fn filtered_groups(&self) -> Vec<(String, Vec<GroupItem>)> {
         let filter = self.filter.to_lowercase();
         let matches = |s: &str| filter.is_empty() || s.to_lowercase().contains(&filter);
-        let mut groups: Vec<(String, Vec<usize>)> = Vec::new();
+        let mut groups: Vec<(String, Vec<GroupItem>)> = Vec::new();
+
+        // Add albums
         for (i, a) in self.albums.iter().enumerate() {
             if !(matches(&a.title)
                 || matches(&a.artist)
@@ -4924,18 +4953,54 @@ impl FreecampApp {
             }
             let domain = source_domain(&a.source, &a.url);
             match groups.iter_mut().find(|(g, _)| *g == domain) {
-                Some((_, rows)) => rows.push(i),
-                None => groups.push((domain, vec![i])),
+                Some((_, rows)) => rows.push(GroupItem::Album(i)),
+                None => groups.push((domain, vec![GroupItem::Album(i)])),
             }
         }
+
+        // Add standalone tracks
+        for (i, (track, url, _)) in self.standalone_tracks.iter().enumerate() {
+            if !(matches(&track.title) || track.artist.as_ref().is_some_and(|a| matches(a))) {
+                continue;
+            }
+            let domain = source_domain(url, url);
+            match groups.iter_mut().find(|(g, _)| *g == domain) {
+                Some((_, rows)) => rows.push(GroupItem::StandaloneTrack(i)),
+                None => groups.push((domain, vec![GroupItem::StandaloneTrack(i)])),
+            }
+        }
+
+        // Sort within each group: albums by sort_col, standalone tracks by title
         for (_, rows) in &mut groups {
-            rows.sort_by(|&x, &y| {
-                compare_albums(
-                    &self.albums[x],
-                    &self.albums[y],
-                    self.sort_col,
-                    self.sort_asc,
-                )
+            rows.sort_by(|a, b| {
+                match (a, b) {
+                    (GroupItem::Album(x), GroupItem::Album(y)) => compare_albums(
+                        &self.albums[*x],
+                        &self.albums[*y],
+                        self.sort_col,
+                        self.sort_asc,
+                    ),
+                    (GroupItem::StandaloneTrack(x), GroupItem::StandaloneTrack(y)) => {
+                        let tx = &self.standalone_tracks[*x].0;
+                        let ty = &self.standalone_tracks[*y].0;
+                        // Sort by title, then artist
+                        match tx.title.cmp(&ty.title) {
+                            std::cmp::Ordering::Equal => {
+                                let ax = tx.artist.as_deref().unwrap_or("");
+                                let ay = ty.artist.as_deref().unwrap_or("");
+                                ax.cmp(ay)
+                            }
+                            ord => ord,
+                        }
+                    }
+                    // Albums before standalone tracks (for consistent ordering)
+                    (GroupItem::Album(_), GroupItem::StandaloneTrack(_)) => {
+                        std::cmp::Ordering::Less
+                    }
+                    (GroupItem::StandaloneTrack(_), GroupItem::Album(_)) => {
+                        std::cmp::Ordering::Greater
+                    }
+                }
             });
         }
         groups
@@ -4955,64 +5020,33 @@ impl FreecampApp {
         }
         let groups = self.filtered_groups();
         let mut rows: Vec<FlatRow> = Vec::new();
-        for (domain, indices) in &groups {
+        for (domain, items) in &groups {
             let collapsed = self.collapsed_groups.contains(domain);
             rows.push(FlatRow::Group {
                 domain: domain.clone(),
-                count: indices.len(),
+                count: items.len(),
             });
             if !collapsed {
-                for &i in indices {
-                    rows.push(FlatRow::Album { idx: i });
-                    if self.albums[i].expanded {
-                        for t in 0..self.albums[i].tracks.len() {
-                            rows.push(FlatRow::Track { album: i, track: t });
+                for item in items {
+                    match item {
+                        GroupItem::Album(i) => {
+                            rows.push(FlatRow::Album { idx: *i });
+                            if self.albums[*i].expanded {
+                                for t in 0..self.albums[*i].tracks.len() {
+                                    rows.push(FlatRow::Track {
+                                        album: *i,
+                                        track: t,
+                                    });
+                                }
+                            }
+                        }
+                        GroupItem::StandaloneTrack(i) => {
+                            rows.push(FlatRow::StandaloneTrack { idx: *i });
                         }
                     }
                 }
             }
             rows.push(FlatRow::Gap);
-        }
-
-        // Add standalone tracks as a separate group at the end
-        if !self.standalone_tracks.is_empty() {
-            // Group standalone tracks by their source domain
-            let mut standalone_groups: std::collections::HashMap<String, Vec<usize>> =
-                std::collections::HashMap::new();
-            for (i, (_track, url, _)) in self.standalone_tracks.iter().enumerate() {
-                let domain = source_domain(url, url);
-                standalone_groups.entry(domain).or_default().push(i);
-            }
-            // Sort groups by domain for consistent ordering
-            let mut sorted_domains: Vec<_> = standalone_groups.keys().cloned().collect();
-            sorted_domains.sort();
-            for domain in sorted_domains {
-                if let Some(indices) = standalone_groups.get(&domain) {
-                    let collapsed = self.collapsed_groups.contains(&domain);
-                    rows.push(FlatRow::Group {
-                        domain: domain.clone(),
-                        count: indices.len(),
-                    });
-                    if !collapsed {
-                        for &i in indices {
-                            // Filter standalone tracks by the same filter
-                            let track = &self.standalone_tracks[i].0;
-                            let filter = self.filter.to_lowercase();
-                            let matches = filter.is_empty()
-                                || track.title.to_lowercase().contains(&filter)
-                                || track
-                                    .artist
-                                    .as_ref()
-                                    .is_some_and(|a| a.to_lowercase().contains(&filter));
-                            if !matches {
-                                continue;
-                            }
-                            rows.push(FlatRow::StandaloneTrack { idx: i });
-                        }
-                    }
-                    rows.push(FlatRow::Gap);
-                }
-            }
         }
 
         let tokens = self.tokens();
@@ -5827,7 +5861,10 @@ mod tests {
         let titles: Vec<&str> = groups[0]
             .1
             .iter()
-            .map(|&i| app.albums[i].title.as_str())
+            .filter_map(|item| match item {
+                GroupItem::Album(i) => Some(app.albums[*i].title.as_str()),
+                _ => None,
+            })
             .collect();
         assert_eq!(titles, vec!["B-new", "B-old"]);
     }
@@ -9061,7 +9098,10 @@ mod tests {
         let order: Vec<&str> = groups[0]
             .1
             .iter()
-            .map(|&i| harness.state().albums[i].artist.as_str())
+            .filter_map(|item| match item {
+                GroupItem::Album(i) => Some(harness.state().albums[*i].artist.as_str()),
+                _ => None,
+            })
             .collect();
         assert_eq!(order, vec!["Alpha", "Zeta"]);
     }
@@ -9148,6 +9188,73 @@ mod tests {
         if let FlatRow::Group { count, .. } = group_rows[0] {
             assert_eq!(*count, 2);
         }
+    }
+
+    #[test]
+    fn mixed_albums_and_standalone_tracks_same_domain() {
+        let mut app = test_app();
+        // Add an album
+        let album = test_album(
+            "Album One",
+            "Artist A",
+            "https://site.example.com/album/one",
+            "https://site.example.com/music",
+            "2024-01-01",
+            vec![test_track(1, "Track One")],
+        );
+        app.albums.push(album);
+        // Add standalone tracks from same domain
+        let solo1 = test_track(1, "Solo Track A");
+        let solo2 = test_track(2, "Solo Track B");
+        app.standalone_tracks
+            .push((solo1, "https://site.example.com/track/a".into(), false));
+        app.standalone_tracks
+            .push((solo2, "https://site.example.com/track/b".into(), false));
+        app.list_version += 1;
+        app.ensure_row_cache();
+
+        // Should have one group for site.example.com with 3 items (1 album + 2 standalone)
+        let group_rows: Vec<_> = app
+            .row_cache
+            .iter()
+            .filter(|r| matches!(r, FlatRow::Group { domain, .. } if domain == "site.example.com"))
+            .collect();
+        assert_eq!(
+            group_rows.len(),
+            1,
+            "should have exactly one group for the domain"
+        );
+        if let FlatRow::Group { count, .. } = group_rows[0] {
+            assert_eq!(
+                *count, 3,
+                "group should contain 1 album + 2 standalone tracks"
+            );
+        }
+
+        // Verify the items in the group: 1 album + 2 standalone tracks
+        let items_in_group: Vec<_> = app
+            .row_cache
+            .iter()
+            .skip_while(
+                |r| !matches!(r, FlatRow::Group { domain, .. } if domain == "site.example.com"),
+            )
+            .skip(1) // skip the Group row
+            .take_while(|r| !matches!(r, FlatRow::Gap))
+            .collect();
+        let album_count = items_in_group
+            .iter()
+            .filter(|r| matches!(r, FlatRow::Album { .. }))
+            .count();
+        let standalone_count = items_in_group
+            .iter()
+            .filter(|r| matches!(r, FlatRow::StandaloneTrack { .. }))
+            .count();
+        assert_eq!(album_count, 1);
+        assert_eq!(standalone_count, 2);
+
+        // Verify visible_rows_cached returns all 3
+        let visible = app.visible_rows_cached();
+        assert_eq!(visible.len(), 3);
     }
 
     #[test]
