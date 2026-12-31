@@ -129,12 +129,12 @@ or later**. See [`LICENSE`](LICENSE).
 ## Authors
 
 - **Concept and management** — Peter Sølvert.
-- **Initial architecture coding** — ERNIE-5.5-Flash (Baidu).
-- **Comprehensive GUI overhaul** — Tinsel Alpha (Stealth), Particle-1 (Particle AI).
-- **Total conceptual rework** — Muse Ember 1.1 (Meta).
-- **CI and release pipeline restoration, lockfile and contribution-policy fixes** — GPT-6 (OpenAI).
+- **CI/CD pipeline and project planning** — GPT-6 (OpenAI).
+- **Initial Rust architecture coding and testing** — Ernie-5.5-Flash (Baidu).
 - **Original idea of MITM-proxy CAPTCHA-session** — Gemini (Google).
-- **GUI redesign implementation** — Muse Ember 1.1 Free (OpenCode).
+- **Further Rust coding and testing**
+  — Tinsel Alpha (Stealth) and Muse Ember 1.1 (Meta), Particle-1 (Particle AI),
+  Nemotron 3.5 Super VL and Nemotron 3 Ultra (Nvidia)
 
 ## Icons
 
