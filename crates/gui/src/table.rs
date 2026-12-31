@@ -331,6 +331,25 @@ pub(crate) fn album_acquisition_state(a: &AlbumRow) -> Option<AcquisitionState> 
     }
 }
 
+/// Check if a day is valid for the given month and year (including leap years).
+fn is_valid_day(year: &str, month: u32, day: u32) -> bool {
+    let year = year.parse::<u32>().unwrap_or(0);
+    match month {
+        1 | 3 | 5 | 7 | 8 | 10 | 12 => day <= 31,
+        4 | 6 | 9 | 11 => day <= 30,
+        2 => {
+            // February: check leap year
+            let is_leap = (year % 4 == 0 && year % 100 != 0) || (year % 400 == 0);
+            if is_leap {
+                day <= 29
+            } else {
+                day <= 28
+            }
+        }
+        _ => false,
+    }
+}
+
 /// Normalize a date string to YYYY.MM.DD format.
 /// - YYYY-MM-DD → YYYY.MM.DD
 /// - YYYY.MM.DD → YYYY.MM.DD
@@ -347,7 +366,8 @@ pub(crate) fn normalize_date(d: &str) -> String {
     if d.len() >= 10 {
         let sep = d.chars().nth(4);
         let sep2 = d.chars().nth(7);
-        if matches!(sep, Some('-' | '.')) && matches!(sep2, Some('-' | '.')) {
+        // Separators must be the same (both '-' or both '.')
+        if matches!(sep, Some('-' | '.')) && sep == sep2 {
             // Valid separator at positions 4 and 7
             let year = &d[0..4];
             let month = &d[5..7];
@@ -356,11 +376,14 @@ pub(crate) fn normalize_date(d: &str) -> String {
                 && month.chars().all(|c| c.is_ascii_digit())
                 && day.chars().all(|c| c.is_ascii_digit())
             {
-                // Validate month and day ranges
+                // Validate month and day ranges including calendar validity
                 if let (Ok(m), Ok(d)) = (month.parse::<u32>(), day.parse::<u32>()) {
                     if (1..=12).contains(&m) && (1..=31).contains(&d) {
-                        // Valid date components, normalize to YYYY.MM.DD
-                        return format!("{year}.{month}.{day}");
+                        // Validate day is valid for the month/year
+                        if is_valid_day(year, m, d) {
+                            // Valid date components, normalize to YYYY.MM.DD
+                            return format!("{year}.{month}.{day}");
+                        }
                     }
                 }
             }
@@ -1749,6 +1772,53 @@ mod tests {
         assert_eq!(normalize_date("2024-13-45"), "—");
         assert_eq!(normalize_date("abcd-ef-gh"), "—");
         assert_eq!(normalize_date("2024/01/15"), "—");
+    }
+
+    #[test]
+    fn normalize_date_validates_calendar_dates() {
+        // Valid leap day
+        assert_eq!(normalize_date("2024-02-29"), "2024.02.29");
+        // Invalid leap day (2023 is not a leap year)
+        assert_eq!(normalize_date("2023-02-29"), "—");
+        // Invalid day for February (non-leap)
+        assert_eq!(normalize_date("2023-02-30"), "—");
+        // Invalid day for April (30 days)
+        assert_eq!(normalize_date("2024-04-31"), "—");
+        // Invalid day for June (30 days)
+        assert_eq!(normalize_date("2024-06-31"), "—");
+        // Invalid day for September (30 days)
+        assert_eq!(normalize_date("2024-09-31"), "—");
+        // Invalid day for November (30 days)
+        assert_eq!(normalize_date("2024-11-31"), "—");
+        // Valid: February 28 in non-leap year
+        assert_eq!(normalize_date("2023-02-28"), "2023.02.28");
+        // Valid: February 29 in leap year
+        assert_eq!(normalize_date("2020-02-29"), "2020.02.29");
+        // Valid: February 29 in leap year 2000
+        assert_eq!(normalize_date("2000-02-29"), "2000.02.29");
+        // Invalid: February 29 in 1900 (not a leap year)
+        assert_eq!(normalize_date("1900-02-29"), "—");
+        // Valid: all 31-day months
+        assert_eq!(normalize_date("2024-01-31"), "2024.01.31");
+        assert_eq!(normalize_date("2024-03-31"), "2024.03.31");
+        assert_eq!(normalize_date("2024-05-31"), "2024.05.31");
+        assert_eq!(normalize_date("2024-07-31"), "2024.07.31");
+        assert_eq!(normalize_date("2024-08-31"), "2024.08.31");
+        assert_eq!(normalize_date("2024-10-31"), "2024.10.31");
+        assert_eq!(normalize_date("2024-12-31"), "2024.12.31");
+        // Valid: all 30-day months
+        assert_eq!(normalize_date("2024-04-30"), "2024.04.30");
+        assert_eq!(normalize_date("2024-06-30"), "2024.06.30");
+        assert_eq!(normalize_date("2024-09-30"), "2024.09.30");
+        assert_eq!(normalize_date("2024-11-30"), "2024.11.30");
+        // Invalid: 31st in 30-day months
+        assert_eq!(normalize_date("2024-04-31"), "—");
+        assert_eq!(normalize_date("2024-06-31"), "—");
+        assert_eq!(normalize_date("2024-09-31"), "—");
+        assert_eq!(normalize_date("2024-11-31"), "—");
+        // Mixed separators should be invalid
+        assert_eq!(normalize_date("2024-01.15"), "—");
+        assert_eq!(normalize_date("2024.01-15"), "—");
     }
 
     #[test]

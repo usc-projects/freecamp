@@ -553,6 +553,15 @@ struct FreecampApp {
     /// Last captured cursor range of the Pattern field, used for
     /// cursor-aware tag insertion from the Information window.
     pattern_cursor_range: Option<egui::text::CCursorRange>,
+    /// Monotonically increasing counter for fetch operations.
+    next_fetch_id: u64,
+    /// Current fetch operation ID being processed (for acceptance stats).
+    current_fetch_id: u64,
+    /// Acceptance statistics for the current fetch.
+    fetch_albums_accepted: usize,
+    fetch_tracks_accepted: usize,
+    fetch_duplicates_skipped: usize,
+    fetch_list_limit_rejected: usize,
 }
 
 impl FreecampApp {
@@ -683,6 +692,12 @@ impl FreecampApp {
             pattern_tip_rect: None,
             pattern_info_open: false,
             pattern_cursor_range: None,
+            next_fetch_id: 0,
+            current_fetch_id: 0,
+            fetch_albums_accepted: 0,
+            fetch_tracks_accepted: 0,
+            fetch_duplicates_skipped: 0,
+            fetch_list_limit_rejected: 0,
         };
         let mut app = app;
         // Pending Windows replacement recovery for ledger-known files
@@ -709,6 +724,30 @@ impl FreecampApp {
         app.restore_collection_from_ledger();
         app.restore_collection_view_state();
         app
+    }
+
+    /// Count albums currently displayed (passing the filter).
+    fn count_displayed_albums(&self) -> usize {
+        let filter = self.filter.to_lowercase();
+        let matches = |s: &str| filter.is_empty() || s.to_lowercase().contains(&filter);
+        self.albums
+            .iter()
+            .filter(|a| {
+                matches(&a.title)
+                    || matches(&a.artist)
+                    || a.tracks.iter().any(|t| matches(&t.title))
+            })
+            .count()
+    }
+
+    /// Count standalone tracks currently displayed (passing the filter).
+    fn count_displayed_standalone_tracks(&self) -> usize {
+        let filter = self.filter.to_lowercase();
+        let matches = |s: &str| filter.is_empty() || s.to_lowercase().contains(&filter);
+        self.standalone_tracks
+            .iter()
+            .filter(|(t, _, _)| matches(&t.title) || t.artist.as_ref().is_some_and(|a| matches(a)))
+            .count()
     }
 
     fn push_log(&mut self, level: LogLevel, msg: impl Into<String>) {
@@ -1168,7 +1207,9 @@ impl FreecampApp {
             );
         }
         if !urls.is_empty() {
-            self.worker.send(Command::Fetch { urls });
+            self.next_fetch_id += 1;
+            let fetch_id = self.next_fetch_id;
+            self.worker.send(Command::Fetch { fetch_id, urls });
         }
     }
 
@@ -1966,8 +2007,13 @@ impl FreecampApp {
                         .albums
                         .iter()
                         .any(|a| (a.id != 0 && a.id == id) || a.url == url);
-                    if is_new && !self.admit_new_release() {
+                    if !is_new {
+                        self.fetch_duplicates_skipped += 1;
+                    } else if !self.admit_new_release() {
+                        self.fetch_list_limit_rejected += 1;
                         continue;
+                    } else {
+                        self.fetch_albums_accepted += 1;
                     }
                     self.snapshot_dirty = true;
                     self.list_version += 1;
@@ -2015,11 +2061,14 @@ impl FreecampApp {
                 } => {
                     self.push_log(LogLevel::Info, format!("track: {title} ({artist})"));
                     if self.standalone_tracks.iter().any(|(_, u, _)| u == &url) {
+                        self.fetch_duplicates_skipped += 1;
                         continue;
                     }
                     if !self.admit_new_release() {
+                        self.fetch_list_limit_rejected += 1;
                         continue;
                     }
+                    self.fetch_tracks_accepted += 1;
                     let tr = TrackRow {
                         number: 1,
                         title: title.clone(),
@@ -2182,24 +2231,24 @@ impl FreecampApp {
                     }
                 }
                 Event::FetchStats {
+                    fetch_id,
                     discovered,
                     pages_fetched,
                     pages_failed,
-                    albums_accepted,
-                    tracks_accepted,
-                    duplicates_skipped,
+                    albums_emitted,
+                    tracks_emitted,
                     errors,
                 } => {
                     self.push_log(
                         LogLevel::Info,
                         format!(
-                            "fetch stats: discovered={}, pages_fetched={}, pages_failed={}, albums_accepted={}, tracks_accepted={}, duplicates_skipped={}, errors={}",
+                            "fetch stats [{}]: discovered={}, pages_fetched={}, pages_failed={}, albums_emitted={}, tracks_emitted={}, errors={}",
+                            fetch_id,
                             discovered,
                             pages_fetched,
                             pages_failed,
-                            albums_accepted,
-                            tracks_accepted,
-                            duplicates_skipped,
+                            albums_emitted,
+                            tracks_emitted,
                             errors.len()
                         ),
                     );
@@ -2208,8 +2257,47 @@ impl FreecampApp {
                         self.push_log(LogLevel::Error, format!("fetch error: {} - {}", url, err));
                     }
                 }
+                Event::FetchAccepted {
+                    fetch_id,
+                    albums_accepted,
+                    tracks_accepted,
+                    duplicates_skipped,
+                    list_limit_rejected,
+                    displayed_albums,
+                    displayed_tracks,
+                } => {
+                    self.push_log(
+                        LogLevel::Info,
+                        format!(
+                            "fetch accepted [{}]: albums_accepted={}, tracks_accepted={}, duplicates_skipped={}, list_limit_rejected={}, displayed_albums={}, displayed_tracks={}",
+                            fetch_id,
+                            albums_accepted,
+                            tracks_accepted,
+                            duplicates_skipped,
+                            list_limit_rejected,
+                            displayed_albums,
+                            displayed_tracks
+                        ),
+                    );
+                }
                 Event::FetchDone => {
                     self.push_log(LogLevel::Info, "fetch done".to_string());
+                    // Emit acceptance statistics for this fetch
+                    self.worker.send(Command::FetchAccepted {
+                        fetch_id: self.current_fetch_id,
+                        albums_accepted: self.fetch_albums_accepted,
+                        tracks_accepted: self.fetch_tracks_accepted,
+                        duplicates_skipped: self.fetch_duplicates_skipped,
+                        list_limit_rejected: self.fetch_list_limit_rejected,
+                        displayed_albums: self.count_displayed_albums(),
+                        displayed_tracks: self.count_displayed_standalone_tracks(),
+                    });
+                    // Reset acceptance counters for next fetch
+                    self.current_fetch_id = 0;
+                    self.fetch_albums_accepted = 0;
+                    self.fetch_tracks_accepted = 0;
+                    self.fetch_duplicates_skipped = 0;
+                    self.fetch_list_limit_rejected = 0;
                 }
             }
         }
@@ -2603,6 +2691,14 @@ impl FreecampApp {
             self.push_log(LogLevel::Warn, "no valid Bandcamp links found");
             return;
         }
+        self.next_fetch_id += 1;
+        let fetch_id = self.next_fetch_id;
+        self.current_fetch_id = fetch_id;
+        // Reset acceptance counters for new fetch
+        self.fetch_albums_accepted = 0;
+        self.fetch_tracks_accepted = 0;
+        self.fetch_duplicates_skipped = 0;
+        self.fetch_list_limit_rejected = 0;
         self.push_log(
             LogLevel::Info,
             self.translator
@@ -2610,6 +2706,7 @@ impl FreecampApp {
                 .replace("{}", &self.urls.len().to_string()),
         );
         self.worker.send(Command::Fetch {
+            fetch_id,
             urls: self.urls.clone(),
         });
     }

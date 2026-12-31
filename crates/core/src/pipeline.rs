@@ -1128,7 +1128,7 @@ impl Pipeline {
                             // Try preferred format first
                             item.url_for(preferred_format)
                                 .map(|s| s.to_string())
-                                // Fallback to FLAC if preferred not available
+                                // Fallback to FLAC if preferred not available (but not if preferred IS Flac)
                                 .or_else(|| {
                                     if preferred_format
                                         != crate::bandcamp::download::DownloadFormat::Flac
@@ -1141,8 +1141,16 @@ impl Pipeline {
                                         None
                                     }
                                 })
-                                // Fallback to any available format
-                                .or_else(|| item.downloads.first().map(|(_, u)| u.clone()))
+                                // If preferred is FLAC and not available, return error instead of silent fallback
+                                .or_else(|| {
+                                    if preferred_format
+                                        == crate::bandcamp::download::DownloadFormat::Flac
+                                    {
+                                        None
+                                    } else {
+                                        item.downloads.first().map(|(_, u)| u.clone())
+                                    }
+                                })
                         });
                     let _ = tokio::fs::remove_file(dest).await;
                     match resolved {
@@ -1166,6 +1174,13 @@ impl Pipeline {
                                     round + 1
                                 ),
                             );
+                            // Provide more specific error if FLAC was requested but not available
+                            if preferred_format == crate::bandcamp::download::DownloadFormat::Flac {
+                                return Err(Error::NotAvailable(
+                                    "FLAC format requested but not available for this free download. Available formats: check the download page."
+                                        .to_string(),
+                                ));
+                            }
                             return Err(Error::NotAvailable(format!(
                                 "download URL {current_url} returned an HTML page instead of audio or ZIP"
                             )));

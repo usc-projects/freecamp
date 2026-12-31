@@ -28,18 +28,18 @@ use freecamp_core::pipeline::{FnReporter, JobRequest, Pipeline, Progress, RunOpt
 /// Detailed fetch statistics for a completed fetch session.
 #[derive(Debug, Clone, Default)]
 pub struct FetchStats {
+    /// Unique identifier for this fetch operation.
+    pub fetch_id: u64,
     /// Total releases discovered in discography/listing.
     pub discovered: usize,
     /// Pages successfully fetched and parsed.
     pub pages_fetched: usize,
     /// Pages that failed to fetch or parse.
     pub pages_failed: usize,
-    /// Album releases accepted by the model.
-    pub albums_accepted: usize,
-    /// Standalone tracks accepted by the model.
-    pub tracks_accepted: usize,
-    /// Duplicates skipped (already in queue).
-    pub duplicates_skipped: usize,
+    /// Album releases emitted to GUI.
+    pub albums_emitted: usize,
+    /// Standalone tracks emitted to GUI.
+    pub tracks_emitted: usize,
     /// Errors with URLs and reasons.
     pub errors: Vec<(String, String)>,
 }
@@ -70,7 +70,17 @@ pub enum AuthState {
 #[derive(Debug, Clone)]
 pub enum Command {
     /// Fetch releases from URLs (no download).
-    Fetch { urls: Vec<String> },
+    Fetch { fetch_id: u64, urls: Vec<String> },
+    /// GUI reports acceptance statistics for a fetch operation.
+    FetchAccepted {
+        fetch_id: u64,
+        albums_accepted: usize,
+        tracks_accepted: usize,
+        duplicates_skipped: usize,
+        list_limit_rejected: usize,
+        displayed_albums: usize,
+        displayed_tracks: usize,
+    },
     /// Fetch the signed-in user's purchased collection.
     FetchCollection,
     /// Start downloading the given items (selection-honouring).
@@ -221,20 +231,30 @@ pub enum Event {
     CollectionFetchFinished,
     /// Detailed fetch statistics for the completed fetch session.
     FetchStats {
+        /// Unique identifier for this fetch operation.
+        fetch_id: u64,
         /// Total releases discovered in discography/listing.
         discovered: usize,
         /// Pages successfully fetched and parsed.
         pages_fetched: usize,
         /// Pages that failed to fetch or parse.
         pages_failed: usize,
-        /// Album releases accepted by the model.
-        albums_accepted: usize,
-        /// Standalone tracks accepted by the model.
-        tracks_accepted: usize,
-        /// Duplicates skipped (already in queue).
-        duplicates_skipped: usize,
+        /// Album releases emitted to GUI.
+        albums_emitted: usize,
+        /// Standalone tracks emitted to GUI.
+        tracks_emitted: usize,
         /// Errors with URLs and reasons.
         errors: Vec<(String, String)>,
+    },
+    /// GUI acceptance statistics for a fetch operation.
+    FetchAccepted {
+        fetch_id: u64,
+        albums_accepted: usize,
+        tracks_accepted: usize,
+        duplicates_skipped: usize,
+        list_limit_rejected: usize,
+        displayed_albums: usize,
+        displayed_tracks: usize,
     },
     /// Fetch finished (simple completion signal).
     FetchDone,
@@ -485,13 +505,36 @@ async fn run_worker(
                 });
             }
             job_cmd => match job_cmd {
-                Command::Fetch { urls } => {
+                Command::Fetch { fetch_id, urls } => {
                     let st = Arc::clone(&settings);
                     let ev = ev_tx.clone();
                     tasks.spawn(async move {
                         let snapshot = st.lock().map(|s| s.clone()).unwrap_or_default();
-                        handle_fetch(&snapshot, &urls, &ev).await;
+                        handle_fetch(fetch_id, &snapshot, &urls, &ev).await;
                         let _ = ev.send(Event::FetchDone);
+                    });
+                }
+                Command::FetchAccepted {
+                    fetch_id,
+                    albums_accepted,
+                    tracks_accepted,
+                    duplicates_skipped,
+                    list_limit_rejected,
+                    displayed_albums,
+                    displayed_tracks,
+                } => {
+                    let _ = ev_tx.send(Event::Log {
+                        level: LogLevel::Info,
+                        message: format!(
+                            "fetch accepted [{}]: albums_accepted={}, tracks_accepted={}, duplicates_skipped={}, list_limit_rejected={}, displayed_albums={}, displayed_tracks={}",
+                            fetch_id,
+                            albums_accepted,
+                            tracks_accepted,
+                            duplicates_skipped,
+                            list_limit_rejected,
+                            displayed_albums,
+                            displayed_tracks
+                        ),
                     });
                 }
                 Command::FetchCollection => {
@@ -1538,6 +1581,7 @@ fn make_client(settings: &Settings, use_identity: bool) -> freecamp_core::Result
 }
 
 async fn handle_fetch(
+    fetch_id: u64,
     settings: &Settings,
     urls: &[String],
     ev_tx: &tokio::sync::mpsc::UnboundedSender<Event>,
@@ -1604,12 +1648,12 @@ async fn handle_fetch(
             UrlKind::Music | UrlKind::Band => {
                 // Track fetch statistics for this session
                 let mut stats = FetchStats {
+                    fetch_id,
                     discovered: 0,
                     pages_fetched: 0,
                     pages_failed: 0,
-                    albums_accepted: 0,
-                    tracks_accepted: 0,
-                    duplicates_skipped: 0,
+                    albums_emitted: 0,
+                    tracks_emitted: 0,
                     errors: Vec::new(),
                 };
                 match fetch_discography(&client, norm.url.as_str()).await {
@@ -1626,10 +1670,10 @@ async fn handle_fetch(
                                     // Track what type of page it is
                                     match page.release_kind {
                                         freecamp_core::model::ReleaseKind::Album => {
-                                            stats.albums_accepted += 1
+                                            stats.albums_emitted += 1
                                         }
                                         freecamp_core::model::ReleaseKind::Track => {
-                                            stats.tracks_accepted += 1
+                                            stats.tracks_emitted += 1
                                         }
                                     }
                                     // Bulk discography: no per-track enrichment.
@@ -1657,12 +1701,12 @@ async fn handle_fetch(
                 }
                 // Emit detailed stats before completion
                 let _ = ev_tx.send(Event::FetchStats {
+                    fetch_id: stats.fetch_id,
                     discovered: stats.discovered,
                     pages_fetched: stats.pages_fetched,
                     pages_failed: stats.pages_failed,
-                    albums_accepted: stats.albums_accepted,
-                    tracks_accepted: stats.tracks_accepted,
-                    duplicates_skipped: stats.duplicates_skipped,
+                    albums_emitted: stats.albums_emitted,
+                    tracks_emitted: stats.tracks_emitted,
                     errors: stats.errors,
                 });
             }

@@ -192,7 +192,10 @@ fn parse_pagedata_url(html: &str, page_url: &str, format: DownloadFormat) -> Res
             if let Some(url) = parse_retry_url(html) {
                 Ok(url)
             } else {
-                Ok(page_url.to_string())
+                Err(Error::NotAvailable(format!(
+                    "could not extract download URL from page {}",
+                    page_url
+                )))
             }
         }
     }
