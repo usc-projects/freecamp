@@ -2274,9 +2274,16 @@ impl FreecampApp {
                             errors.len()
                         ),
                     );
-                    // Log individual errors
+                    // Log individual errors with sanitized URLs
                     for (url, err) in &errors {
-                        self.push_log(LogLevel::Error, format!("fetch error: {} - {}", url, err));
+                        self.push_log(
+                            LogLevel::Error,
+                            format!(
+                                "fetch error: {} - {}",
+                                freecamp_core::free::redact_signed_url_params(url),
+                                err
+                            ),
+                        );
                     }
                 }
                 Event::FetchAccepted {
@@ -2306,14 +2313,16 @@ impl FreecampApp {
                     self.push_log(LogLevel::Info, "fetch done".to_string());
                     // Emit acceptance statistics for this fetch
                     if let Some(acc) = self.fetch_stats.remove(&fetch_id) {
+                        let displayed_albums = acc.albums_accepted;
+                        let displayed_tracks = acc.tracks_accepted;
                         self.worker.send(Command::FetchAccepted {
                             fetch_id,
                             albums_accepted: acc.albums_accepted,
                             tracks_accepted: acc.tracks_accepted,
                             duplicates_skipped: acc.duplicates_skipped,
                             list_limit_rejected: acc.list_limit_rejected,
-                            displayed_albums: acc.albums_accepted,
-                            displayed_tracks: acc.tracks_accepted,
+                            displayed_albums,
+                            displayed_tracks,
                         });
                     }
                 }

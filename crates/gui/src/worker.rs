@@ -1643,7 +1643,10 @@ async fn handle_fetch(
                 Err(e) => {
                     let _ = ev_tx.send(Event::Log {
                         level: LogLevel::Error,
-                        message: format!("fetch {}: {e}", norm.url),
+                        message: format!(
+                            "fetch {}: {e}",
+                            freecamp_core::free::redact_signed_url_params(norm.url.as_str())
+                        ),
                     });
                 }
             },
@@ -1687,7 +1690,12 @@ async fn handle_fetch(
                                     stats.errors.push((rel.url.clone(), e.to_string()));
                                     let _ = ev_tx.send(Event::Log {
                                         level: LogLevel::Error,
-                                        message: format!("fetch page {}: {e}", rel.url),
+                                        message: format!(
+                                            "fetch page {}: {e}",
+                                            freecamp_core::free::redact_signed_url_params(
+                                                rel.url.as_str()
+                                            )
+                                        ),
                                     });
                                 }
                             }
@@ -1697,7 +1705,10 @@ async fn handle_fetch(
                         stats.errors.push((norm.url.to_string(), e.to_string()));
                         let _ = ev_tx.send(Event::Log {
                             level: LogLevel::Error,
-                            message: format!("discography {}: {e}", norm.url),
+                            message: format!(
+                                "discography {}: {e}",
+                                freecamp_core::free::redact_signed_url_params(norm.url.as_str())
+                            ),
                         });
                     }
                 }
@@ -1721,7 +1732,10 @@ async fn handle_fetch(
             UrlKind::Unknown => {
                 let _ = ev_tx.send(Event::Log {
                     level: LogLevel::Warn,
-                    message: format!("unrecognised url: {raw}"),
+                    message: format!(
+                        "unrecognised url: {}",
+                        freecamp_core::free::redact_signed_url_params(raw.as_str())
+                    ),
                 });
             }
         }

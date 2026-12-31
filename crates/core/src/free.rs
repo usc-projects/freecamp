@@ -175,57 +175,38 @@ fn parse_pagedata_url(html: &str, page_url: &str, format: DownloadFormat) -> Res
                 return Ok(url.to_string());
             }
             // Maybe a statdownload retry URL is present alongside pagedata.
-            if let Some(url) = parse_retry_url(html) {
-                // Only accept retry URL if it matches the requested format.
-                // We can't verify the format from the retry URL alone, so we only
-                // accept it if the format is FLAC (most common for retries).
-                // Otherwise, return an error to avoid silent format substitution.
-                if format == DownloadFormat::Flac {
-                    return Ok(url);
-                }
+            // We cannot verify the format from the retry URL alone.
+            // Reject it to avoid silent format substitution.
+            if parse_retry_url(html).is_some() {
                 return Err(Error::NotAvailable(format!(
-                    "format {} not offered (retry URL ignored for non-FLAC format)",
+                    "retry URL present but requested format {} not found in pagedata",
                     format.key()
                 )));
             }
-            // Preferred format not available. If FLAC was requested, return error.
-            // For other formats, fall back to FLAC if available, else first available.
+            // Requested format not available in pagedata.
             if format == DownloadFormat::Flac {
                 Err(Error::NotAvailable(
                     "FLAC format requested but not offered for this free download".to_string(),
                 ))
             } else {
-                // Try FLAC as fallback for non-FLAC requests
-                if let Some(url) = item.url_for(DownloadFormat::Flac) {
-                    return Ok(url.to_string());
-                }
-                // Last resort: first available format
-                if let Some((_, url)) = item.downloads.first() {
-                    return Ok(url.clone());
-                }
                 Err(Error::NotAvailable(format!(
-                    "format {} not offered and no fallback available",
+                    "format {} not offered for this free download",
                     format.key()
                 )))
             }
         }
         Err(_) => {
             // Maybe a statdownload retry page.
-            if let Some(url) = parse_retry_url(html) {
-                if format == DownloadFormat::Flac {
-                    Ok(url)
-                } else {
-                    Err(Error::NotAvailable(format!(
-                        "retry URL found but format {} requested (not FLAC)",
-                        format.key()
-                    )))
-                }
-            } else {
-                Err(Error::NotAvailable(format!(
-                    "could not extract download URL from page {}",
-                    page_url
-                )))
+            if parse_retry_url(html).is_some() {
+                return Err(Error::NotAvailable(format!(
+                    "retry URL present but pagedata missing; format {} not verified",
+                    format.key()
+                )));
             }
+            Err(Error::NotAvailable(format!(
+                "could not extract download URL from page {}",
+                page_url
+            )))
         }
     }
 }

@@ -1189,13 +1189,16 @@ impl Pipeline {
                 }
             }
             let verify_result = verify_media_file(dest);
-            if let Err(e) = &verify_result {
-                self.log(
-                    LogLevel::Error,
-                    format!("media verification failed for {}: {}", dest.display(), e),
-                );
-            }
-            let sha256 = verify_result.ok().map(|i| i.sha256);
+            let sha256 = match verify_result {
+                Ok(info) => Some(info.sha256),
+                Err(e) => {
+                    self.log(
+                        LogLevel::Error,
+                        format!("media verification failed for {}: {}", dest.display(), e),
+                    );
+                    return Err(e);
+                }
+            };
             if !is_zip {
                 let final_path = rename_audio(dest)?;
                 self.reporter.report(Progress::Done {
