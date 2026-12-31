@@ -132,9 +132,7 @@ or later**. See [`LICENSE`](LICENSE).
 - **CI/CD pipeline and project planning** — GPT-6 (OpenAI).
 - **Initial Rust architecture coding and testing** — Ernie-5.5-Flash (Baidu).
 - **Original idea of MITM-proxy CAPTCHA-session** — Gemini (Google).
-- **Further Rust coding and testing**
-  — Tinsel Alpha (Stealth) and Muse Ember 1.1 (Meta), Particle-1 (Particle AI),
-  Nemotron 3.5 Super VL and Nemotron 3 Ultra (Nvidia)
+- **Further Rust coding and testing** — Tinsel Alpha (Stealth) and Muse Ember 1.1 (Meta), Particle-1 (Particle AI), Nemotron 3.5 Super VL and Nemotron 3 Ultra (Nvidia)
 
 ## Icons
 

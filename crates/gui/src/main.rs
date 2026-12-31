@@ -42,10 +42,10 @@ const BUTTON_ROW_H: f32 = 28.0;
 /// A test asserts every entry matches README.md verbatim, so the two
 /// lists cannot silently drift apart.
 const ABOUT_CREDITS: &[(&str, &str)] = &[
-    ("Concept and management", "Peter Sølvert"),
-    ("CI/CD pipeline and project planning", "GPT-6 (OpenAI)"),
-    ("Initial Rust architecture coding and testing", "Ernie-5.5-Flash (Baidu)"),
-    ("Original idea of MITM-proxy CAPTCHA-session", "Gemini (Google)"),
+    ("Concept and management", "Peter Sølvert."),
+    ("CI/CD pipeline and project planning", "GPT-6 (OpenAI)."),
+    ("Initial Rust architecture coding and testing", "Ernie-5.5-Flash (Baidu)."),
+    ("Original idea of MITM-proxy CAPTCHA-session", "Gemini (Google)."),
     (
         "Further Rust coding and testing",
         "Tinsel Alpha (Stealth) and Muse Ember 1.1 (Meta), Particle-1 (Particle AI), Nemotron 3.5 Super VL and Nemotron 3 Ultra (Nvidia)",
@@ -447,7 +447,7 @@ struct FreecampApp {
     sort_col: SortCol,
     sort_asc: bool,
     collapsed_groups: HashSet<String>,
-    standalone_tracks: Vec<(TrackRow, String, bool)>,
+    standalone_tracks: Vec<(TrackRow, String, bool, u64)>,
     collection: Vec<CollectionRow>,
     collection_filter: String,
     collection_sort: CollectionSort,
@@ -740,7 +740,9 @@ impl FreecampApp {
         let matches = |s: &str| filter.is_empty() || s.to_lowercase().contains(&filter);
         self.standalone_tracks
             .iter()
-            .filter(|(t, _, _)| matches(&t.title) || t.artist.as_ref().is_some_and(|a| matches(a)))
+            .filter(|(t, _, _, _)| {
+                matches(&t.title) || t.artist.as_ref().is_some_and(|a| matches(a))
+            })
             .count()
     }
 
@@ -1046,7 +1048,7 @@ impl FreecampApp {
             if e.kind == "track" {
                 if let Some(t) = tracks.into_iter().next() {
                     self.standalone_tracks
-                        .push((t, e.source_url.clone(), false));
+                        .push((t, e.source_url.clone(), false, e.id));
                 } else {
                     skipped += 1;
                 }
@@ -1252,7 +1254,7 @@ impl FreecampApp {
                 });
             }
         }
-        for (t, url, sel) in &self.standalone_tracks {
+        for (t, url, sel, _) in &self.standalone_tracks {
             entries.push(SessionEntry {
                 source_url: url.clone(),
                 kind: "track".into(),
@@ -1679,14 +1681,14 @@ impl FreecampApp {
         match action {
             ConfirmAction::RemoveAlbum { url } => {
                 self.albums.retain(|a| a.url != url);
-                self.standalone_tracks.retain(|(_, u, _)| u != &url);
+                self.standalone_tracks.retain(|(_, u, _, _)| u != &url);
                 self.list_version += 1;
             }
             ConfirmAction::RemoveGroup { domain } => {
                 self.albums
                     .retain(|a| source_domain(&a.source, &a.url) != domain);
                 self.standalone_tracks
-                    .retain(|(_, u, _)| source_domain(u, u) != domain);
+                    .retain(|(_, u, _, _)| source_domain(u, u) != domain);
                 self.collapsed_groups.remove(&domain);
                 self.list_version += 1;
             }
@@ -1738,7 +1740,7 @@ impl FreecampApp {
             return true;
         }
         let mut matched = false;
-        for (t, url, sel) in &mut self.standalone_tracks {
+        for (t, url, sel, _) in &mut self.standalone_tracks {
             if url == release_key {
                 t.dl_state = RowDlState::Completed;
                 *sel = t.selected;
@@ -1758,7 +1760,7 @@ impl FreecampApp {
             return true;
         }
         let mut matched = false;
-        for (t, url, _) in &mut self.standalone_tracks {
+        for (t, url, _, _) in &mut self.standalone_tracks {
             if url == release_key {
                 t.dl_state = RowDlState::Failed;
                 matched = true;
@@ -1797,8 +1799,8 @@ impl FreecampApp {
         }
         self.standalone_tracks
             .iter()
-            .find(|(t, url, _)| url == release && t.number == n)
-            .map(|(t, _, _)| t.is_placeholder)
+            .find(|(t, url, _, _)| url == release && t.number == n)
+            .map(|(t, _, _, _)| t.is_placeholder)
             .unwrap_or(false)
     }
 
@@ -1832,7 +1834,7 @@ impl FreecampApp {
             }
             return;
         }
-        for (t, url, _) in &mut self.standalone_tracks {
+        for (t, url, _, _) in &mut self.standalone_tracks {
             if url == release && t.number == n {
                 if sample_rate_hz.is_some() {
                     t.sample_rate_hz = sample_rate_hz;
@@ -1872,7 +1874,7 @@ impl FreecampApp {
                     Self::refresh_album_dl(a);
                     return;
                 }
-                for (t, url, _) in &mut self.standalone_tracks {
+                for (t, url, _, _) in &mut self.standalone_tracks {
                     if url == release && t.number == n && !t.is_placeholder {
                         t.dl_received = received;
                         if total > 0 {
@@ -1918,7 +1920,7 @@ impl FreecampApp {
                     Self::refresh_album_dl(a);
                     return;
                 }
-                for (t, url, _) in &mut self.standalone_tracks {
+                for (t, url, _, _) in &mut self.standalone_tracks {
                     if url == release && t.number == n {
                         t.dl_state = RowDlState::Completed;
                         if t.dl_total > 0 {
@@ -1956,7 +1958,7 @@ impl FreecampApp {
                 }
             }
         }
-        for (t, _, _) in &mut self.standalone_tracks {
+        for (t, _, _, _) in &mut self.standalone_tracks {
             if t.dl_state == RowDlState::Downloading {
                 t.dl_state = fallback;
             }
@@ -2054,7 +2056,7 @@ impl FreecampApp {
                 }
                 Event::TrackDiscovered {
                     fetch_id,
-                    id: _id,
+                    id,
                     title,
                     artist,
                     url,
@@ -2068,7 +2070,13 @@ impl FreecampApp {
                     if let Some(acc) = self.fetch_stats.get_mut(&fetch_id) {
                         acc.tracks_emitted += 1;
                     }
-                    if self.standalone_tracks.iter().any(|(_, u, _)| u == &url) {
+                    // Deduplicate by both ID and canonical URL
+                    if self.standalone_tracks.iter().any(|(_, u, _, _)| u == &url)
+                        || self
+                            .standalone_tracks
+                            .iter()
+                            .any(|(_, _, _, track_id)| *track_id == id)
+                    {
                         if let Some(acc) = self.fetch_stats.get_mut(&fetch_id) {
                             acc.duplicates_skipped += 1;
                         }
@@ -2114,7 +2122,7 @@ impl FreecampApp {
                         bit_depth_source: freecamp_core::model::QualitySource::Unknown,
                     };
                     self.snapshot_dirty = true;
-                    self.standalone_tracks.push((tr, url, false));
+                    self.standalone_tracks.push((tr, url, false, id));
                     self.list_version += 1;
                 }
                 Event::CollectionItem {
@@ -2341,7 +2349,7 @@ impl FreecampApp {
                 });
             }
         }
-        for (t, url, sel) in &self.standalone_tracks {
+        for (t, url, sel, _) in &self.standalone_tracks {
             if *sel {
                 expected += 1;
                 let _ = t;
@@ -2380,7 +2388,7 @@ impl FreecampApp {
                 a.dl_total = 0;
             }
         }
-        for (t, _, sel) in &mut self.standalone_tracks {
+        for (t, _, sel, _) in &mut self.standalone_tracks {
             if *sel {
                 t.dl_state = RowDlState::Downloading;
                 t.dl_received = 0;
@@ -2827,7 +2835,7 @@ impl FreecampApp {
 
     fn set_standalone_track_checked(&mut self, idx: usize, checked: bool) {
         self.snapshot_dirty = true;
-        if let Some((t, _, sel)) = self.standalone_tracks.get_mut(idx) {
+        if let Some((t, _, sel, _)) = self.standalone_tracks.get_mut(idx) {
             if t.is_available {
                 t.selected = checked;
             }
@@ -2842,7 +2850,7 @@ impl FreecampApp {
             && self
                 .standalone_tracks
                 .iter()
-                .all(|(t, _, sel)| !t.is_available || (t.is_available && *sel));
+                .all(|(t, _, sel, _)| !t.is_available || (t.is_available && *sel));
         let all = (self.albums.is_empty() || albums_all_selected)
             && (self.standalone_tracks.is_empty() || standalone_all_selected);
 
@@ -2853,7 +2861,7 @@ impl FreecampApp {
         let standalone_any_selected = self
             .standalone_tracks
             .iter()
-            .any(|(t, _, sel)| t.is_available && *sel);
+            .any(|(t, _, sel, _)| t.is_available && *sel);
         let any = albums_any_selected || standalone_any_selected;
 
         if all {
@@ -2874,7 +2882,7 @@ impl FreecampApp {
                 }
             }
         }
-        for (t, _, sel) in &mut self.standalone_tracks {
+        for (t, _, sel, _) in &mut self.standalone_tracks {
             if t.is_available {
                 t.selected = selected;
                 *sel = selected;
@@ -5073,7 +5081,7 @@ impl FreecampApp {
         }
 
         // Add standalone tracks
-        for (i, (track, url, _)) in self.standalone_tracks.iter().enumerate() {
+        for (i, (track, url, _, _)) in self.standalone_tracks.iter().enumerate() {
             if !(matches(&track.title) || track.artist.as_ref().is_some_and(|a| matches(a))) {
                 continue;
             }
@@ -5999,6 +6007,7 @@ mod tests {
             test_track(1, "Solo"),
             "https://a.example.com/track/solo".into(),
             false,
+            0,
         ));
         // Standalone counts as one release: already at the limit.
         assert!(!app.admit_new_release());
@@ -8093,7 +8102,7 @@ mod tests {
         solo.needs_update = true;
         solo.selected = true;
         app.standalone_tracks
-            .push((solo, "https://a.example.com/track/solo".into(), true));
+            .push((solo, "https://a.example.com/track/solo".into(), true, 0));
         app.write_snapshot();
         assert!(freecamp_core::session::snapshot_path(&cfg).exists());
 
@@ -8125,7 +8134,7 @@ mod tests {
             Some(RowRef::Track { album: 0, track: 2 })
         );
         assert_eq!(app2.standalone_tracks.len(), 1);
-        let (st, _url, st_sel) = &app2.standalone_tracks[0];
+        let (st, _url, st_sel, _) = &app2.standalone_tracks[0];
         assert!(st.needs_update, "standalone stale marker preserved");
         assert!(st.selected && *st_sel, "standalone selection preserved");
     }
@@ -9225,7 +9234,7 @@ mod tests {
         let mut app = test_app();
         let solo = test_track(1, "Solo Track");
         app.standalone_tracks
-            .push((solo, "https://a.example.com/track/solo".into(), false));
+            .push((solo, "https://a.example.com/track/solo".into(), false, 0));
         app.list_version += 1;
         app.ensure_row_cache();
         assert!(app
@@ -9239,7 +9248,7 @@ mod tests {
         let mut app = test_app();
         let solo = test_track(1, "Solo Track");
         app.standalone_tracks
-            .push((solo, "https://a.example.com/track/solo".into(), false));
+            .push((solo, "https://a.example.com/track/solo".into(), false, 0));
         app.list_version += 1;
         app.ensure_row_cache();
         let visible = app.visible_rows_cached();
@@ -9254,7 +9263,7 @@ mod tests {
         let mut solo = test_track(1, "Unique Solo Title");
         solo.artist = Some("Unique Artist Name".into());
         app.standalone_tracks
-            .push((solo, "https://a.example.com/track/solo".into(), false));
+            .push((solo, "https://a.example.com/track/solo".into(), false, 0));
         app.list_version += 1;
         app.filter = "unique".to_string();
         app.ensure_row_cache();
@@ -9283,10 +9292,18 @@ mod tests {
         let mut app = test_app();
         let solo1 = test_track(1, "Track One");
         let solo2 = test_track(2, "Track Two");
-        app.standalone_tracks
-            .push((solo1, "https://site1.example.com/track/one".into(), false));
-        app.standalone_tracks
-            .push((solo2, "https://site1.example.com/track/two".into(), false));
+        app.standalone_tracks.push((
+            solo1,
+            "https://site1.example.com/track/one".into(),
+            false,
+            0,
+        ));
+        app.standalone_tracks.push((
+            solo2,
+            "https://site1.example.com/track/two".into(),
+            false,
+            0,
+        ));
         app.list_version += 1;
         app.ensure_row_cache();
         // Check row_cache for the group entry
@@ -9321,9 +9338,9 @@ mod tests {
         let solo1 = test_track(1, "Solo Track A");
         let solo2 = test_track(2, "Solo Track B");
         app.standalone_tracks
-            .push((solo1, "https://site.example.com/track/a".into(), false));
+            .push((solo1, "https://site.example.com/track/a".into(), false, 0));
         app.standalone_tracks
-            .push((solo2, "https://site.example.com/track/b".into(), false));
+            .push((solo2, "https://site.example.com/track/b".into(), false, 0));
         app.list_version += 1;
         app.ensure_row_cache();
 
@@ -9376,7 +9393,7 @@ mod tests {
         let mut app = test_app();
         let solo = test_track(1, "Solo Track");
         app.standalone_tracks
-            .push((solo, "https://a.example.com/track/solo".into(), false));
+            .push((solo, "https://a.example.com/track/solo".into(), false, 0));
         app.list_version += 1;
         app.ensure_row_cache();
         let visible_before = app.visible_rows_cached().len();
@@ -9394,7 +9411,7 @@ mod tests {
         let cache_key_before = app.cache_key.clone();
         let solo = test_track(1, "Solo Track");
         app.standalone_tracks
-            .push((solo, "https://a.example.com/track/solo".into(), false));
+            .push((solo, "https://a.example.com/track/solo".into(), false, 0));
         app.list_version += 1;
         app.ensure_row_cache();
         assert_ne!(app.cache_key, cache_key_before);
@@ -9406,9 +9423,9 @@ mod tests {
         let solo1 = test_track(1, "Solo One");
         let solo2 = test_track(2, "Solo Two");
         app.standalone_tracks
-            .push((solo1, "https://a.example.com/track/one".into(), false));
+            .push((solo1, "https://a.example.com/track/one".into(), false, 0));
         app.standalone_tracks
-            .push((solo2, "https://a.example.com/track/two".into(), false));
+            .push((solo2, "https://a.example.com/track/two".into(), false, 0));
         app.list_version += 1;
         app.ensure_row_cache();
         app.set_standalone_track_checked(0, true);
@@ -9423,7 +9440,7 @@ mod tests {
         let mut app = test_app();
         let solo = test_track(1, "Solo Track");
         app.standalone_tracks
-            .push((solo, "https://a.example.com/track/solo".into(), false));
+            .push((solo, "https://a.example.com/track/solo".into(), false, 0));
         let album = test_album(
             "Album",
             "Artist",
@@ -9446,7 +9463,7 @@ mod tests {
         let mut app = test_app();
         let solo = test_track(1, "Solo Track");
         app.standalone_tracks
-            .push((solo, "https://a.example.com/track/solo".into(), false));
+            .push((solo, "https://a.example.com/track/solo".into(), false, 0));
         let album = test_album(
             "Album",
             "Artist",
@@ -9491,7 +9508,7 @@ mod tests {
         assert!(app.albums[0].selected);
         let solo = test_track(1, "Solo Track");
         app.standalone_tracks
-            .push((solo, "https://a.example.com/track/solo".into(), false));
+            .push((solo, "https://a.example.com/track/solo".into(), false, 0));
         app.list_version += 1;
         app.ensure_row_cache();
         // Adding standalone tracks shouldn't change album selection

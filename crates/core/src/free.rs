@@ -521,10 +521,26 @@ mod tests {
     }
 
     #[test]
-    fn parse_pagedata_url_falls_back_when_format_missing() {
+    fn parse_pagedata_url_rejects_missing_flac() {
         let html = r#"<div id="pagedata" data-blob="{&quot;digital_items&quot;:[{&quot;type&quot;:&quot;track&quot;,&quot;item_id&quot;:1,&quot;downloads&quot;:{&quot;mp3-320&quot;:{&quot;url&quot;:&quot;https://x/t.mp3&quot;}}}]}"></div>"#;
-        let url = parse_pagedata_url(html, "https://x/page", DownloadFormat::Flac).unwrap();
+        let err = parse_pagedata_url(html, "https://x/page", DownloadFormat::Flac).unwrap_err();
+        assert!(err
+            .to_string()
+            .contains("FLAC format requested but not offered"));
+    }
+
+    #[test]
+    fn parse_pagedata_url_allows_flac_fallback_for_non_flac() {
+        let html = r#"<div id="pagedata" data-blob="{&quot;digital_items&quot;:[{&quot;type&quot;:&quot;track&quot;,&quot;item_id&quot;:1,&quot;downloads&quot;:{&quot;mp3-320&quot;:{&quot;url&quot;:&quot;https://x/t.mp3&quot;}}}]}"></div>"#;
+        let url = parse_pagedata_url(html, "https://x/page", DownloadFormat::Mp3_320).unwrap();
         assert_eq!(url, "https://x/t.mp3");
+    }
+
+    #[test]
+    fn parse_pagedata_url_returns_flac_when_available() {
+        let html = r#"<div id="pagedata" data-blob="{&quot;digital_items&quot;:[{&quot;type&quot;:&quot;track&quot;,&quot;item_id&quot;:1,&quot;downloads&quot;:{&quot;flac&quot;:{&quot;url&quot;:&quot;https://x/t.flac&quot;}}}]}"></div>"#;
+        let url = parse_pagedata_url(html, "https://x/page", DownloadFormat::Flac).unwrap();
+        assert_eq!(url, "https://x/t.flac");
     }
 
     #[test]
