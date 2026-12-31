@@ -131,6 +131,7 @@ pub enum Event {
     },
     /// An album was discovered and added to the list.
     AlbumDiscovered {
+        fetch_id: u64,
         id: u64,
         title: String,
         artist: String,
@@ -154,6 +155,7 @@ pub enum Event {
     },
     /// A standalone track was discovered.
     TrackDiscovered {
+        fetch_id: u64,
         id: u64,
         title: String,
         artist: String,
@@ -257,7 +259,7 @@ pub enum Event {
         displayed_tracks: usize,
     },
     /// Fetch finished (simple completion signal).
-    FetchDone,
+    FetchDone { fetch_id: u64 },
     /// Graceful shutdown completed; worker terminates after this.
     ShutdownAck,
     /// Cover preview bytes (decoded on the UI thread).
@@ -511,7 +513,7 @@ async fn run_worker(
                     tasks.spawn(async move {
                         let snapshot = st.lock().map(|s| s.clone()).unwrap_or_default();
                         handle_fetch(fetch_id, &snapshot, &urls, &ev).await;
-                        let _ = ev.send(Event::FetchDone);
+                        let _ = ev.send(Event::FetchDone { fetch_id });
                     });
                 }
                 Command::FetchAccepted {
@@ -1636,7 +1638,7 @@ async fn handle_fetch(
                             });
                         }
                     }
-                    emit_page(&page, norm.url.as_str(), tracks, ev_tx)
+                    emit_page(fetch_id, &page, norm.url.as_str(), tracks, ev_tx)
                 }
                 Err(e) => {
                     let _ = ev_tx.send(Event::Log {
@@ -1678,7 +1680,7 @@ async fn handle_fetch(
                                     }
                                     // Bulk discography: no per-track enrichment.
                                     let tracks = page.to_tracks();
-                                    emit_page(&page, norm.url.as_str(), tracks, ev_tx);
+                                    emit_page(fetch_id, &page, norm.url.as_str(), tracks, ev_tx);
                                 }
                                 Err(e) => {
                                     stats.pages_failed += 1;
@@ -1727,6 +1729,7 @@ async fn handle_fetch(
 }
 
 fn emit_page(
+    fetch_id: u64,
     page: &AlbumPage,
     source: &str,
     model_tracks: Vec<ModelTrack>,
@@ -1769,6 +1772,7 @@ fn emit_page(
     match page.release_kind {
         ReleaseKind::Track => {
             let _ = ev_tx.send(Event::TrackDiscovered {
+                fetch_id,
                 id: page.id,
                 title: page.title.clone(),
                 artist: page.artist.clone(),
@@ -1782,6 +1786,7 @@ fn emit_page(
         }
         ReleaseKind::Album => {
             let _ = ev_tx.send(Event::AlbumDiscovered {
+                fetch_id,
                 id: page.id,
                 title: page.title.clone(),
                 artist: page.artist.clone(),

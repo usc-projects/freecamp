@@ -362,8 +362,8 @@ pub(crate) fn normalize_date(d: &str) -> String {
         return "—".to_string();
     }
 
-    // Try to parse as YYYY-MM-DD (ISO) or YYYY.MM.DD
-    if d.len() >= 10 {
+    // Try to parse as YYYY-MM-DD (ISO) or YYYY.MM.DD (exactly 10 chars)
+    if d.len() == 10 {
         let sep = d.chars().nth(4);
         let sep2 = d.chars().nth(7);
         // Separators must be the same (both '-' or both '.')
@@ -390,13 +390,9 @@ pub(crate) fn normalize_date(d: &str) -> String {
         }
     }
 
-    // Try year-only (YYYY)
-    if d.len() >= 4 && d[..4].chars().all(|c| c.is_ascii_digit()) {
-        // Check if the rest is empty or just separators
-        let rest = &d[4..];
-        if rest.is_empty() || rest.chars().all(|c| matches!(c, '-' | '.' | '/')) {
-            return d[..4].to_string();
-        }
+    // Try year-only (YYYY) - exactly 4 digits, no suffix
+    if d.len() == 4 && d.chars().all(|c| c.is_ascii_digit()) {
+        return d.to_string();
     }
 
     // Invalid/malformed date - don't fabricate
@@ -1755,9 +1751,10 @@ mod tests {
     #[test]
     fn normalize_date_handles_year_only() {
         assert_eq!(normalize_date("2024"), "2024");
-        assert_eq!(normalize_date("2024-"), "2024");
-        assert_eq!(normalize_date("2024."), "2024");
-        assert_eq!(normalize_date("2024/"), "2024");
+        // Year-only must be exactly 4 digits, no suffix
+        assert_eq!(normalize_date("2024-"), "—");
+        assert_eq!(normalize_date("2024."), "—");
+        assert_eq!(normalize_date("2024/"), "—");
     }
 
     #[test]
