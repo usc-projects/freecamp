@@ -168,7 +168,7 @@ async fn fetch_download_url(
 }
 
 /// Parse a download page's HTML (already fetched) for a format's URL.
-fn parse_pagedata_url(html: &str, page_url: &str, format: DownloadFormat) -> Result<String> {
+pub fn parse_pagedata_url(html: &str, page_url: &str, format: DownloadFormat) -> Result<String> {
     match parse_download_page(html) {
         Ok(item) => {
             if let Some(url) = item.url_for(format) {

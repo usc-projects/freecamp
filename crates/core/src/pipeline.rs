@@ -1122,70 +1122,33 @@ impl Pipeline {
                         &self.opts.settings.free.format,
                     )
                     .unwrap_or(crate::bandcamp::download::DownloadFormat::Flac);
-                    let resolved = crate::bandcamp::download::parse_download_page(&html)
-                        .ok()
-                        .and_then(|item| {
-                            // Try preferred format first
-                            item.url_for(preferred_format)
-                                .map(|s| s.to_string())
-                                // Fallback to FLAC if preferred not available (but not if preferred IS Flac)
-                                .or_else(|| {
-                                    if preferred_format
-                                        != crate::bandcamp::download::DownloadFormat::Flac
-                                    {
-                                        item.url_for(
-                                            crate::bandcamp::download::DownloadFormat::Flac,
-                                        )
-                                        .map(|s| s.to_string())
-                                    } else {
-                                        None
-                                    }
-                                })
-                                // If preferred is FLAC and not available, return error instead of silent fallback
-                                .or_else(|| {
-                                    if preferred_format
-                                        == crate::bandcamp::download::DownloadFormat::Flac
-                                    {
-                                        None
-                                    } else {
-                                        item.downloads.first().map(|(_, u)| u.clone())
-                                    }
-                                })
-                        });
+                    let resolved =
+                        crate::free::parse_pagedata_url(&html, &current_url, preferred_format);
                     let _ = tokio::fs::remove_file(dest).await;
-                    match resolved {
-                        Some(real_url) => {
-                            self.log(
-                                LogLevel::Info,
-                                format!(
-                                    "free download round {}: resolved to {}",
-                                    round + 1,
-                                    real_url
-                                ),
-                            );
-                            current_url = real_url;
-                            continue;
-                        }
-                        None => {
+                    let real_url = match resolved {
+                        Ok(url) => url,
+                        Err(e) => {
                             self.log(
                                 LogLevel::Error,
                                 format!(
-                                    "free download round {}: failed to extract media URL from HTML page",
-                                    round + 1
+                                    "free download round {}: failed to extract media URL from HTML page: {}",
+                                    round + 1,
+                                    e
                                 ),
                             );
-                            // Provide more specific error if FLAC was requested but not available
-                            if preferred_format == crate::bandcamp::download::DownloadFormat::Flac {
-                                return Err(Error::NotAvailable(
-                                    "FLAC format requested but not available for this free download. Available formats: check the download page."
-                                        .to_string(),
-                                ));
-                            }
-                            return Err(Error::NotAvailable(format!(
-                                "download URL {current_url} returned an HTML page instead of audio or ZIP"
-                            )));
+                            return Err(e);
                         }
-                    }
+                    };
+                    self.log(
+                        LogLevel::Info,
+                        format!(
+                            "free download round {}: resolved to {}",
+                            round + 1,
+                            real_url
+                        ),
+                    );
+                    current_url = real_url;
+                    continue;
                 }
             }
             let verify_result = verify_media_file(dest);
@@ -1214,9 +1177,18 @@ impl Pipeline {
                     sha256,
                 });
             }
-            let out_dir = dest.parent().unwrap_or(Path::new("."));
+            let out_dir = dest.parent().unwrap_or_else(|| std::path::Path::new("."));
             let files = archive::unpack(dest, out_dir)?;
             let _ = tokio::fs::remove_file(dest).await;
+            if files.is_empty() {
+                self.log(
+                    LogLevel::Error,
+                    "ZIP archive contained no valid files".to_string(),
+                );
+                return Err(Error::NotAvailable(
+                    "ZIP archive contained no valid files".to_string(),
+                ));
+            }
             for f in &files {
                 self.reporter.report(Progress::Done {
                     key: ProgressKey::new(release_key.to_string(), "", false),
