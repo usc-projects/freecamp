@@ -482,14 +482,24 @@ impl Pipeline {
                             push_job(&mut jobs, job, req.only_tracks.as_deref());
                         }
                     }
-                    Err(e) => self.log(LogLevel::Error, format!("fetch {}: {e}", norm.url)),
+                    Err(e) => self.log(
+                        LogLevel::Error,
+                        format!(
+                            "fetch {}: {e}",
+                            crate::free::redact_signed_url_params(norm.url.as_str())
+                        ),
+                    ),
                 },
                 UrlKind::Music | UrlKind::Band => {
                     match self.fetch_discography(norm.url.as_str()).await {
                         Ok(rels) => {
                             self.log(
                                 LogLevel::Info,
-                                format!("found {} release(s) on {}", rels.len(), norm.url),
+                                format!(
+                                    "found {} release(s) on {}",
+                                    rels.len(),
+                                    crate::free::redact_signed_url_params(norm.url.as_str())
+                                ),
                             );
                             for rel in rels {
                                 if self.cancel.is_cancelled() {
@@ -502,15 +512,23 @@ impl Pipeline {
                                             jobs.push(job);
                                         }
                                     }
-                                    Err(e) => {
-                                        self.log(LogLevel::Warn, format!("skip {}: {e}", rel.url))
-                                    }
+                                    Err(e) => self.log(
+                                        LogLevel::Warn,
+                                        format!(
+                                            "skip {}: {e}",
+                                            crate::free::redact_signed_url_params(&rel.url)
+                                        ),
+                                    ),
                                 }
                             }
                         }
-                        Err(e) => {
-                            self.log(LogLevel::Error, format!("discography {}: {e}", norm.url))
-                        }
+                        Err(e) => self.log(
+                            LogLevel::Error,
+                            format!(
+                                "discography {}: {e}",
+                                crate::free::redact_signed_url_params(norm.url.as_str())
+                            ),
+                        ),
                     }
                 }
                 UrlKind::Download => {
@@ -527,7 +545,13 @@ impl Pipeline {
                         page_url: raw.to_string(),
                     });
                 }
-                UrlKind::Unknown => self.log(LogLevel::Warn, format!("unrecognised url: {raw}")),
+                UrlKind::Unknown => self.log(
+                    LogLevel::Warn,
+                    format!(
+                        "unrecognised url: {}",
+                        crate::free::redact_signed_url_params(raw)
+                    ),
+                ),
             }
         }
 
@@ -642,7 +666,10 @@ impl Pipeline {
                         return parse_album_page(&html);
                     }
                     let detail = crate::http::response_error_body(resp).await;
-                    let err = Error::other(format!("fetch {url} failed: {detail}"));
+                    let err = Error::other(format!(
+                        "fetch {} failed: {detail}",
+                        crate::free::redact_signed_url_params(url)
+                    ));
                     if (status == reqwest::StatusCode::TOO_MANY_REQUESTS
                         || status.is_server_error())
                         && attempt + 1 < 3
@@ -654,7 +681,10 @@ impl Pipeline {
                     return Err(err);
                 }
                 Err(e) => {
-                    let err = Error::other(format!("fetch {url} request error: {e}"));
+                    let err = Error::other(format!(
+                        "fetch {} request error: {e}",
+                        crate::free::redact_signed_url_params(url)
+                    ));
                     if attempt + 1 < 3 {
                         last_err = Some(err);
                         tokio::time::sleep(std::time::Duration::from_secs(1 << attempt)).await;
@@ -685,7 +715,10 @@ impl Pipeline {
                         return crate::bandcamp::discography::parse_discography(&html);
                     }
                     let detail = crate::http::response_error_body(resp).await;
-                    let err = Error::other(format!("fetch discography {url} failed: {detail}"));
+                    let err = Error::other(format!(
+                        "fetch discography {} failed: {detail}",
+                        crate::free::redact_signed_url_params(url)
+                    ));
                     if (status == reqwest::StatusCode::TOO_MANY_REQUESTS
                         || status.is_server_error())
                         && attempt + 1 < 3
@@ -697,7 +730,10 @@ impl Pipeline {
                     return Err(err);
                 }
                 Err(e) => {
-                    let err = Error::other(format!("fetch discography {url} request error: {e}"));
+                    let err = Error::other(format!(
+                        "fetch discography {} request error: {e}",
+                        crate::free::redact_signed_url_params(url)
+                    ));
                     if attempt + 1 < 3 {
                         last_err = Some(err);
                         tokio::time::sleep(std::time::Duration::from_secs(1 << attempt)).await;
@@ -1189,7 +1225,19 @@ impl Pipeline {
                     "ZIP archive contained no valid files".to_string(),
                 ));
             }
+            // Verify each extracted file is a valid media file
             for f in &files {
+                if let Err(e) = verify_media_file(f) {
+                    self.log(
+                        LogLevel::Error,
+                        format!(
+                            "extracted file verification failed for {}: {}",
+                            f.display(),
+                            e
+                        ),
+                    );
+                    return Err(e);
+                }
                 self.reporter.report(Progress::Done {
                     key: ProgressKey::new(release_key.to_string(), "", false),
                     name: f.display().to_string(),

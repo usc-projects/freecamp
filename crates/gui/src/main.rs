@@ -415,7 +415,6 @@ struct MetaActions {
 
 /// Per-fetch acceptance statistics accumulator.
 struct FetchAccumulator {
-    fetch_id: u64,
     albums_accepted: usize,
     tracks_accepted: usize,
     duplicates_skipped: usize,
@@ -2313,8 +2312,8 @@ impl FreecampApp {
                     self.push_log(LogLevel::Info, "fetch done".to_string());
                     // Emit acceptance statistics for this fetch
                     if let Some(acc) = self.fetch_stats.remove(&fetch_id) {
-                        let displayed_albums = acc.albums_accepted;
-                        let displayed_tracks = acc.tracks_accepted;
+                        let displayed_albums = acc.albums_emitted;
+                        let displayed_tracks = acc.tracks_emitted;
                         self.worker.send(Command::FetchAccepted {
                             fetch_id,
                             albums_accepted: acc.albums_accepted,
@@ -2723,7 +2722,6 @@ impl FreecampApp {
         self.fetch_stats.insert(
             fetch_id,
             FetchAccumulator {
-                fetch_id,
                 albums_accepted: 0,
                 tracks_accepted: 0,
                 duplicates_skipped: 0,

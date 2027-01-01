@@ -357,8 +357,13 @@ fn is_valid_day(year: &str, month: u32, day: u32) -> bool {
 /// - Empty → "—"
 /// - Invalid/malformed → "—" (never fabricates a date)
 pub(crate) fn normalize_date(d: &str) -> String {
-    let d = d.trim();
+    // No trim() - reject strings with leading/trailing whitespace
     if d.is_empty() {
+        return "—".to_string();
+    }
+
+    // Check ASCII and length before byte indexing
+    if !d.is_ascii() {
         return "—".to_string();
     }
 
@@ -1816,6 +1821,16 @@ mod tests {
         // Mixed separators should be invalid
         assert_eq!(normalize_date("2024-01.15"), "—");
         assert_eq!(normalize_date("2024.01-15"), "—");
+        // Unicode should be rejected (no panic)
+        assert_eq!(normalize_date("123é-01-01"), "—");
+        assert_eq!(normalize_date("2024-01-é1"), "—");
+        // Leading/trailing spaces should be rejected (no trim)
+        assert_eq!(normalize_date(" 2024-01-15"), "—");
+        assert_eq!(normalize_date("2024-01-15 "), "—");
+        assert_eq!(normalize_date(" 2024-01-15 "), "—");
+        // Extra characters should be rejected
+        assert_eq!(normalize_date("2024-01-15Z"), "—");
+        assert_eq!(normalize_date("X2024-01-15"), "—");
     }
 
     #[test]

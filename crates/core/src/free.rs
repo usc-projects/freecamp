@@ -525,6 +525,34 @@ mod tests {
     }
 
     #[test]
+    fn parse_pagedata_url_allows_retry_url_when_format_present() {
+        // pagedata has the requested format AND a retry URL - should succeed
+        let html = r#"<div id="pagedata" data-blob="{&quot;digital_items&quot;:[{&quot;type&quot;:&quot;track&quot;,&quot;item_id&quot;:1,&quot;downloads&quot;:{&quot;flac&quot;:{&quot;url&quot;:&quot;https://x/t.flac&quot;}}}]}"></div><script>{"retry_url":"https://x/statdownload/a"}</script>"#;
+        let url = parse_pagedata_url(html, "https://x/page", DownloadFormat::Flac).unwrap();
+        assert_eq!(url, "https://x/t.flac");
+    }
+
+    #[test]
+    fn parse_pagedata_url_rejects_retry_url_when_format_missing() {
+        // pagedata has MP3 but not FLAC, and a retry URL is present - should reject
+        let html = r#"<div id="pagedata" data-blob="{&quot;digital_items&quot;:[{&quot;type&quot;:&quot;track&quot;,&quot;item_id&quot;:1,&quot;downloads&quot;:{&quot;mp3-320&quot;:{&quot;url&quot;:&quot;https://x/t.mp3&quot;}}}]}"></div><script>{"retry_url":"https://x/statdownload/a"}</script>"#;
+        let err = parse_pagedata_url(html, "https://x/page", DownloadFormat::Flac).unwrap_err();
+        assert!(err
+            .to_string()
+            .contains("retry URL present but requested format flac not found in pagedata"));
+    }
+
+    #[test]
+    fn parse_pagedata_url_rejects_retry_url_when_pagedata_missing() {
+        // No pagedata, but retry URL present - should reject
+        let html = r#"<script>{"retry_url":"https://x/statdownload/a"}</script>"#;
+        let err = parse_pagedata_url(html, "https://x/page", DownloadFormat::Flac).unwrap_err();
+        assert!(err
+            .to_string()
+            .contains("retry URL present but pagedata missing; format flac not verified"));
+    }
+
+    #[test]
     fn page_to_release_standalone_track_is_free_and_distinct() {
         let tralbum = r#"{
             "current": {
