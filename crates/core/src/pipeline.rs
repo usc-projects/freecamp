@@ -1018,15 +1018,17 @@ impl Pipeline {
     /// Download a free release (album or track) as a ZIP (or plain file) and
     /// unpack if needed. Reuses one shared mailbox across the whole run.
     async fn download_free_to(&self, page_url: &str, dest: &Path) -> Result<FreeResult> {
+        let redacted_page_url = crate::free::redact_signed_url_params(page_url);
         self.reporter.report(Progress::Resolving {
-            title: page_url.to_string(),
+            title: redacted_page_url.clone(),
         });
 
         let resp = self.client.get(page_url).send().await?;
         if !resp.status().is_success() {
             let detail = crate::http::response_error_body(resp).await;
             return Err(Error::other(format!(
-                "free download page failed for {page_url}: {detail}"
+                "free download page failed for {}: {detail}",
+                redacted_page_url
             )));
         }
         let html = resp.text().await?;
@@ -1112,7 +1114,7 @@ impl Pipeline {
                 format!(
                     "free download round {}: fetching {}",
                     round + 1,
-                    current_url
+                    crate::free::redact_signed_url_params(&current_url)
                 ),
             );
             let mut opts = self.download_opts(4);
@@ -1180,7 +1182,7 @@ impl Pipeline {
                         format!(
                             "free download round {}: resolved to {}",
                             round + 1,
-                            real_url
+                            crate::free::redact_signed_url_params(&real_url)
                         ),
                     );
                     current_url = real_url;
@@ -1215,7 +1217,6 @@ impl Pipeline {
             }
             let out_dir = dest.parent().unwrap_or_else(|| std::path::Path::new("."));
             let files = archive::unpack(dest, out_dir)?;
-            let _ = tokio::fs::remove_file(dest).await;
             if files.is_empty() {
                 self.log(
                     LogLevel::Error,
@@ -1225,7 +1226,7 @@ impl Pipeline {
                     "ZIP archive contained no valid files".to_string(),
                 ));
             }
-            // Verify each extracted file is a valid media file
+            // Verify all extracted files before reporting any progress or deleting ZIP
             for f in &files {
                 if let Err(e) = verify_media_file(f) {
                     self.log(
@@ -1238,6 +1239,10 @@ impl Pipeline {
                     );
                     return Err(e);
                 }
+            }
+            // All files verified: now safe to delete ZIP and report progress
+            let _ = tokio::fs::remove_file(dest).await;
+            for f in &files {
                 self.reporter.report(Progress::Done {
                     key: ProgressKey::new(release_key.to_string(), "", false),
                     name: f.display().to_string(),

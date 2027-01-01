@@ -78,8 +78,8 @@ pub enum Command {
         tracks_accepted: usize,
         duplicates_skipped: usize,
         list_limit_rejected: usize,
-        displayed_albums: usize,
-        displayed_tracks: usize,
+        emitted_albums: usize,
+        emitted_tracks: usize,
     },
     /// Fetch the signed-in user's purchased collection.
     FetchCollection,
@@ -255,8 +255,8 @@ pub enum Event {
         tracks_accepted: usize,
         duplicates_skipped: usize,
         list_limit_rejected: usize,
-        displayed_albums: usize,
-        displayed_tracks: usize,
+        emitted_albums: usize,
+        emitted_tracks: usize,
     },
     /// Fetch finished (simple completion signal).
     FetchDone { fetch_id: u64 },
@@ -522,20 +522,20 @@ async fn run_worker(
                     tracks_accepted,
                     duplicates_skipped,
                     list_limit_rejected,
-                    displayed_albums,
-                    displayed_tracks,
+                    emitted_albums,
+                    emitted_tracks,
                 } => {
                     let _ = ev_tx.send(Event::Log {
                         level: LogLevel::Info,
                         message: format!(
-                            "fetch accepted [{}]: albums_accepted={}, tracks_accepted={}, duplicates_skipped={}, list_limit_rejected={}, displayed_albums={}, displayed_tracks={}",
+                            "fetch accepted [{}]: albums_accepted={}, tracks_accepted={}, duplicates_skipped={}, list_limit_rejected={}, emitted_albums={}, emitted_tracks={}",
                             fetch_id,
                             albums_accepted,
                             tracks_accepted,
                             duplicates_skipped,
                             list_limit_rejected,
-                            displayed_albums,
-                            displayed_tracks
+                            emitted_albums,
+                            emitted_tracks
                         ),
                     });
                 }
@@ -1601,15 +1601,16 @@ async fn handle_fetch(
 
     for raw in urls {
         let norm = classify_url(raw);
+        let redacted_raw = freecamp_core::free::redact_signed_url_params(raw);
         let _ = ev_tx.send(Event::Url {
-            input: raw.clone(),
+            input: redacted_raw.clone(),
             kind: format!("{:?}", norm.kind),
             notes: norm.notes.clone(),
         });
         for n in &norm.notes {
             let _ = ev_tx.send(Event::Log {
                 level: LogLevel::Warn,
-                message: format!("{raw}: {n}"),
+                message: format!("{}: {}", redacted_raw, n),
             });
         }
         match norm.kind {

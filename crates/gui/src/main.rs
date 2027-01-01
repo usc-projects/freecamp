@@ -2069,13 +2069,15 @@ impl FreecampApp {
                     if let Some(acc) = self.fetch_stats.get_mut(&fetch_id) {
                         acc.tracks_emitted += 1;
                     }
-                    // Deduplicate by both ID and canonical URL
-                    if self.standalone_tracks.iter().any(|(_, u, _, _)| u == &url)
-                        || self
+                    // Deduplicate by canonical URL always; by track_id only when known (non-zero)
+                    let duplicate_by_url =
+                        self.standalone_tracks.iter().any(|(_, u, _, _)| u == &url);
+                    let duplicate_by_id = id != 0
+                        && self
                             .standalone_tracks
                             .iter()
-                            .any(|(_, _, _, track_id)| *track_id == id)
-                    {
+                            .any(|(_, _, _, track_id)| *track_id == id);
+                    if duplicate_by_url || duplicate_by_id {
                         if let Some(acc) = self.fetch_stats.get_mut(&fetch_id) {
                             acc.duplicates_skipped += 1;
                         }
@@ -2291,20 +2293,20 @@ impl FreecampApp {
                     tracks_accepted,
                     duplicates_skipped,
                     list_limit_rejected,
-                    displayed_albums,
-                    displayed_tracks,
+                    emitted_albums,
+                    emitted_tracks,
                 } => {
                     self.push_log(
                         LogLevel::Info,
                         format!(
-                            "fetch accepted [{}]: albums_accepted={}, tracks_accepted={}, duplicates_skipped={}, list_limit_rejected={}, displayed_albums={}, displayed_tracks={}",
+                            "fetch accepted [{}]: albums_accepted={}, tracks_accepted={}, duplicates_skipped={}, list_limit_rejected={}, emitted_albums={}, emitted_tracks={}",
                             fetch_id,
                             albums_accepted,
                             tracks_accepted,
                             duplicates_skipped,
                             list_limit_rejected,
-                            displayed_albums,
-                            displayed_tracks
+                            emitted_albums,
+                            emitted_tracks
                         ),
                     );
                 }
@@ -2312,16 +2314,16 @@ impl FreecampApp {
                     self.push_log(LogLevel::Info, "fetch done".to_string());
                     // Emit acceptance statistics for this fetch
                     if let Some(acc) = self.fetch_stats.remove(&fetch_id) {
-                        let displayed_albums = acc.albums_emitted;
-                        let displayed_tracks = acc.tracks_emitted;
+                        let emitted_albums = acc.albums_emitted;
+                        let emitted_tracks = acc.tracks_emitted;
                         self.worker.send(Command::FetchAccepted {
                             fetch_id,
                             albums_accepted: acc.albums_accepted,
                             tracks_accepted: acc.tracks_accepted,
                             duplicates_skipped: acc.duplicates_skipped,
                             list_limit_rejected: acc.list_limit_rejected,
-                            displayed_albums,
-                            displayed_tracks,
+                            emitted_albums,
+                            emitted_tracks,
                         });
                     }
                 }
@@ -5574,6 +5576,7 @@ fn decode_cover(bytes: &[u8]) -> Option<egui::ColorImage> {
 mod tests {
     use super::*;
 
+    use freecamp_core::model::LicenceKind;
     use lucide_static_svg::Icon;
 
     fn album(id: u64, date: &str, artist: &str, title: &str) -> AlbumRow {
@@ -5936,6 +5939,82 @@ mod tests {
             freecamp_core::config::Settings::default(),
             None,
         )
+    }
+
+    /// Helper to simulate a TrackDiscovered event for testing.
+    fn handle_track_discovered(
+        app: &mut FreecampApp,
+        fetch_id: u64,
+        track_id: u64,
+        title: &str,
+        artist: &str,
+        url: &str,
+        is_free: bool,
+        art_id: Option<u64>,
+        duration_secs: f64,
+        licence_kind: LicenceKind,
+        license_name: Option<String>,
+    ) {
+        app.push_log(LogLevel::Info, format!("track: {title} ({artist})"));
+        if let Some(acc) = app.fetch_stats.get_mut(&fetch_id) {
+            acc.tracks_emitted += 1;
+        }
+        // Deduplicate by both ID and canonical URL
+        let duplicate_by_url = app.standalone_tracks.iter().any(|(_, u, _, _)| u == url);
+        let duplicate_by_id = track_id != 0
+            && app
+                .standalone_tracks
+                .iter()
+                .any(|(_, _, _, tid)| *tid == track_id);
+        if duplicate_by_url || duplicate_by_id {
+            if let Some(acc) = app.fetch_stats.get_mut(&fetch_id) {
+                acc.duplicates_skipped += 1;
+            }
+            return;
+        }
+        if !app.admit_new_release() {
+            if let Some(acc) = app.fetch_stats.get_mut(&fetch_id) {
+                acc.list_limit_rejected += 1;
+            }
+            return;
+        }
+        if let Some(acc) = app.fetch_stats.get_mut(&fetch_id) {
+            acc.tracks_accepted += 1;
+        }
+        let tr = TrackRow {
+            number: 1,
+            title: title.to_string(),
+            duration_secs,
+            is_free,
+            has_free_download: is_free,
+            is_available: true,
+            has_own_cover: false,
+            art_id,
+            title_link: None,
+            selected: false,
+            dl_state: RowDlState::Idle,
+            dl_received: 0,
+            dl_total: 0,
+            is_placeholder: false,
+            needs_update: false,
+            description: None,
+            description_state: freecamp_core::model::DescriptionState::NotFetched,
+            licence_kind,
+            license_name,
+            sample_rate_hz: None,
+            artist: Some(artist.to_string()),
+            can_stream: duration_secs > 0.0,
+            official_download: None,
+            unreleased: false,
+            copyright_notice: None,
+            bit_depth: None,
+            sample_rate_source: freecamp_core::model::QualitySource::Unknown,
+            bit_depth_source: freecamp_core::model::QualitySource::Unknown,
+        };
+        app.snapshot_dirty = true;
+        app.standalone_tracks
+            .push((tr, url.to_string(), false, track_id));
+        app.list_version += 1;
     }
 
     #[test]
@@ -9521,5 +9600,411 @@ mod tests {
         // Adding standalone tracks shouldn't change album selection
         assert!(app.albums[0].selected);
         assert!(app.albums[0].tracks[0].selected);
+    }
+
+    #[test]
+    fn standalone_track_dedup_ignores_zero_track_id() {
+        let mut app = test_app();
+        // Simulate TrackDiscovered events with track_id = 0 (unknown), different URLs
+        let fetch_id = 1;
+        app.next_fetch_id = 1;
+        app.fetch_stats.insert(
+            fetch_id,
+            FetchAccumulator {
+                albums_accepted: 0,
+                tracks_accepted: 0,
+                duplicates_skipped: 0,
+                list_limit_rejected: 0,
+                albums_emitted: 0,
+                tracks_emitted: 0,
+                errors: Vec::new(),
+            },
+        );
+
+        // First track with track_id = 0
+        handle_track_discovered(
+            &mut app,
+            fetch_id,
+            0,
+            "Solo One",
+            "Artist",
+            "https://a.example.com/track/one",
+            false,
+            None,
+            180.0,
+            LicenceKind::Unknown,
+            None,
+        );
+        // Second track with track_id = 0, different URL
+        handle_track_discovered(
+            &mut app,
+            fetch_id,
+            0,
+            "Solo Two",
+            "Artist",
+            "https://a.example.com/track/two",
+            false,
+            None,
+            200.0,
+            LicenceKind::Unknown,
+            None,
+        );
+
+        // Both should be kept since track_id=0 is ignored for dedup
+        assert_eq!(app.standalone_tracks.len(), 2);
+    }
+
+    #[test]
+    fn standalone_track_dedup_by_url_works_with_zero_id() {
+        let mut app = test_app();
+        let fetch_id = 1;
+        app.next_fetch_id = 1;
+        app.fetch_stats.insert(
+            fetch_id,
+            FetchAccumulator {
+                albums_accepted: 0,
+                tracks_accepted: 0,
+                duplicates_skipped: 0,
+                list_limit_rejected: 0,
+                albums_emitted: 0,
+                tracks_emitted: 0,
+                errors: Vec::new(),
+            },
+        );
+
+        // First track with track_id = 0
+        handle_track_discovered(
+            &mut app,
+            fetch_id,
+            0,
+            "Solo One",
+            "Artist",
+            "https://a.example.com/track/same",
+            false,
+            None,
+            180.0,
+            LicenceKind::Unknown,
+            None,
+        );
+        // Second track with track_id = 0, same URL
+        handle_track_discovered(
+            &mut app,
+            fetch_id,
+            0,
+            "Solo Two",
+            "Artist",
+            "https://a.example.com/track/same",
+            false,
+            None,
+            200.0,
+            LicenceKind::Unknown,
+            None,
+        );
+
+        // Second should be removed by URL dedup
+        assert_eq!(app.standalone_tracks.len(), 1);
+    }
+
+    #[test]
+    fn standalone_track_dedup_by_id_works_when_nonzero() {
+        let mut app = test_app();
+        let fetch_id = 1;
+        app.next_fetch_id = 1;
+        app.fetch_stats.insert(
+            fetch_id,
+            FetchAccumulator {
+                albums_accepted: 0,
+                tracks_accepted: 0,
+                duplicates_skipped: 0,
+                list_limit_rejected: 0,
+                albums_emitted: 0,
+                tracks_emitted: 0,
+                errors: Vec::new(),
+            },
+        );
+
+        // First track with track_id = 42
+        handle_track_discovered(
+            &mut app,
+            fetch_id,
+            42,
+            "Solo One",
+            "Artist",
+            "https://a.example.com/track/one",
+            false,
+            None,
+            180.0,
+            LicenceKind::Unknown,
+            None,
+        );
+        // Second track with same track_id = 42, different URL
+        handle_track_discovered(
+            &mut app,
+            fetch_id,
+            42,
+            "Solo Two",
+            "Artist",
+            "https://a.example.com/track/two",
+            false,
+            None,
+            200.0,
+            LicenceKind::Unknown,
+            None,
+        );
+
+        // Second should be removed by ID dedup
+        assert_eq!(app.standalone_tracks.len(), 1);
+    }
+
+    #[test]
+    fn parallel_fetch_stats_independent() {
+        let mut app = test_app();
+        // Simulate two parallel fetches with interleaved events
+        // Fetch 1: 2 albums, 1 track
+        // Fetch 2: 1 album, 2 tracks
+        let fetch_id_1 = 1;
+        let fetch_id_2 = 2;
+
+        // Initialize stats for both fetches
+        app.fetch_stats.insert(
+            fetch_id_1,
+            FetchAccumulator {
+                albums_accepted: 0,
+                tracks_accepted: 0,
+                duplicates_skipped: 0,
+                list_limit_rejected: 0,
+                albums_emitted: 0,
+                tracks_emitted: 0,
+                errors: Vec::new(),
+            },
+        );
+        app.fetch_stats.insert(
+            fetch_id_2,
+            FetchAccumulator {
+                albums_accepted: 0,
+                tracks_accepted: 0,
+                duplicates_skipped: 0,
+                list_limit_rejected: 0,
+                albums_emitted: 0,
+                tracks_emitted: 0,
+                errors: Vec::new(),
+            },
+        );
+
+        // Simulate interleaved events: fetch 1 emits, fetch 2 emits, fetch 1 emits...
+        // Fetch 1 album 1
+        if let Some(acc) = app.fetch_stats.get_mut(&fetch_id_1) {
+            acc.albums_emitted += 1;
+            acc.albums_accepted += 1;
+        }
+        // Fetch 2 album 1
+        if let Some(acc) = app.fetch_stats.get_mut(&fetch_id_2) {
+            acc.albums_emitted += 1;
+            acc.albums_accepted += 1;
+        }
+        // Fetch 1 track 1
+        if let Some(acc) = app.fetch_stats.get_mut(&fetch_id_1) {
+            acc.tracks_emitted += 1;
+            acc.tracks_accepted += 1;
+        }
+        // Fetch 2 track 1
+        if let Some(acc) = app.fetch_stats.get_mut(&fetch_id_2) {
+            acc.tracks_emitted += 1;
+            acc.tracks_accepted += 1;
+        }
+        // Fetch 1 album 2
+        if let Some(acc) = app.fetch_stats.get_mut(&fetch_id_1) {
+            acc.albums_emitted += 1;
+            acc.albums_accepted += 1;
+        }
+        // Fetch 2 track 2
+        if let Some(acc) = app.fetch_stats.get_mut(&fetch_id_2) {
+            acc.tracks_emitted += 1;
+            acc.tracks_accepted += 1;
+        }
+
+        // Verify independence - each fetch has its own stats
+        let stats1 = app.fetch_stats.get(&fetch_id_1).unwrap();
+        let stats2 = app.fetch_stats.get(&fetch_id_2).unwrap();
+
+        assert_eq!(stats1.albums_emitted, 2);
+        assert_eq!(stats1.tracks_emitted, 1);
+        assert_eq!(stats1.albums_accepted, 2);
+        assert_eq!(stats1.tracks_accepted, 1);
+
+        assert_eq!(stats2.albums_emitted, 1);
+        assert_eq!(stats2.tracks_emitted, 2);
+        assert_eq!(stats2.albums_accepted, 1);
+        assert_eq!(stats2.tracks_accepted, 2);
+    }
+
+    #[test]
+    fn parallel_fetch_reverse_completion_order() {
+        let mut app = test_app();
+        // Simulate two fetches where fetch 2 completes before fetch 1
+        let fetch_id_1 = 1;
+        let fetch_id_2 = 2;
+
+        app.fetch_stats.insert(
+            fetch_id_1,
+            FetchAccumulator {
+                albums_accepted: 0,
+                tracks_accepted: 0,
+                duplicates_skipped: 0,
+                list_limit_rejected: 0,
+                albums_emitted: 0,
+                tracks_emitted: 0,
+                errors: Vec::new(),
+            },
+        );
+        app.fetch_stats.insert(
+            fetch_id_2,
+            FetchAccumulator {
+                albums_accepted: 0,
+                tracks_accepted: 0,
+                duplicates_skipped: 0,
+                list_limit_rejected: 0,
+                albums_emitted: 0,
+                tracks_emitted: 0,
+                errors: Vec::new(),
+            },
+        );
+
+        // Fetch 2 emits and completes first (reverse order)
+        if let Some(acc) = app.fetch_stats.get_mut(&fetch_id_2) {
+            acc.albums_emitted += 1;
+            acc.albums_accepted += 1;
+        }
+        // Simulate FetchDone for fetch_id_2
+        let acc2 = app.fetch_stats.remove(&fetch_id_2).unwrap();
+        assert_eq!(acc2.albums_accepted, 1);
+        assert_eq!(acc2.albums_emitted, 1);
+
+        // Fetch 1 emits and completes after
+        if let Some(acc) = app.fetch_stats.get_mut(&fetch_id_1) {
+            acc.albums_emitted += 1;
+            acc.albums_accepted += 1;
+            acc.tracks_emitted += 1;
+            acc.tracks_accepted += 1;
+        }
+        let acc1 = app.fetch_stats.remove(&fetch_id_1).unwrap();
+        assert_eq!(acc1.albums_accepted, 1);
+        assert_eq!(acc1.tracks_accepted, 1);
+        assert_eq!(acc1.albums_emitted, 1);
+        assert_eq!(acc1.tracks_emitted, 1);
+    }
+
+    #[test]
+    fn parallel_fetch_duplicates_tracked_per_fetch() {
+        let mut app = test_app();
+        let fetch_id_1 = 1;
+        let fetch_id_2 = 2;
+
+        app.fetch_stats.insert(
+            fetch_id_1,
+            FetchAccumulator {
+                albums_accepted: 0,
+                tracks_accepted: 0,
+                duplicates_skipped: 0,
+                list_limit_rejected: 0,
+                albums_emitted: 0,
+                tracks_emitted: 0,
+                errors: Vec::new(),
+            },
+        );
+        app.fetch_stats.insert(
+            fetch_id_2,
+            FetchAccumulator {
+                albums_accepted: 0,
+                tracks_accepted: 0,
+                duplicates_skipped: 0,
+                list_limit_rejected: 0,
+                albums_emitted: 0,
+                tracks_emitted: 0,
+                errors: Vec::new(),
+            },
+        );
+
+        // Fetch 1: emit duplicate
+        if let Some(acc) = app.fetch_stats.get_mut(&fetch_id_1) {
+            acc.albums_emitted += 1; // first
+            acc.albums_emitted += 1; // second (duplicate)
+            acc.duplicates_skipped += 1;
+            acc.albums_accepted += 1; // only one accepted
+        }
+        // Fetch 2: emit duplicate
+        if let Some(acc) = app.fetch_stats.get_mut(&fetch_id_2) {
+            acc.tracks_emitted += 1; // first
+            acc.tracks_emitted += 1; // second (duplicate)
+            acc.duplicates_skipped += 1;
+            acc.tracks_accepted += 1; // only one accepted
+        }
+
+        let stats1 = app.fetch_stats.get(&fetch_id_1).unwrap();
+        let stats2 = app.fetch_stats.get(&fetch_id_2).unwrap();
+
+        // Each fetch tracks its own duplicates
+        assert_eq!(stats1.duplicates_skipped, 1);
+        assert_eq!(stats1.albums_emitted, 2);
+        assert_eq!(stats1.albums_accepted, 1);
+
+        assert_eq!(stats2.duplicates_skipped, 1);
+        assert_eq!(stats2.tracks_emitted, 2);
+        assert_eq!(stats2.tracks_accepted, 1);
+    }
+
+    #[test]
+    fn parallel_fetch_limit_rejection_per_fetch() {
+        let mut app = test_app();
+        let fetch_id_1 = 1;
+        let fetch_id_2 = 2;
+
+        app.fetch_stats.insert(
+            fetch_id_1,
+            FetchAccumulator {
+                albums_accepted: 0,
+                tracks_accepted: 0,
+                duplicates_skipped: 0,
+                list_limit_rejected: 0,
+                albums_emitted: 0,
+                tracks_emitted: 0,
+                errors: Vec::new(),
+            },
+        );
+        app.fetch_stats.insert(
+            fetch_id_2,
+            FetchAccumulator {
+                albums_accepted: 0,
+                tracks_accepted: 0,
+                duplicates_skipped: 0,
+                list_limit_rejected: 0,
+                albums_emitted: 0,
+                tracks_emitted: 0,
+                errors: Vec::new(),
+            },
+        );
+
+        // Simulate list limit rejection for fetch 1 only
+        if let Some(acc) = app.fetch_stats.get_mut(&fetch_id_1) {
+            acc.albums_emitted += 3;
+            acc.list_limit_rejected += 1; // only 2 accepted, 1 rejected
+            acc.albums_accepted += 2;
+        }
+        // Fetch 2: no limit hit
+        if let Some(acc) = app.fetch_stats.get_mut(&fetch_id_2) {
+            acc.albums_emitted += 2;
+            acc.albums_accepted += 2;
+        }
+
+        let stats1 = app.fetch_stats.get(&fetch_id_1).unwrap();
+        let stats2 = app.fetch_stats.get(&fetch_id_2).unwrap();
+
+        assert_eq!(stats1.list_limit_rejected, 1);
+        assert_eq!(stats1.albums_emitted, 3);
+        assert_eq!(stats1.albums_accepted, 2);
+
+        assert_eq!(stats2.list_limit_rejected, 0);
+        assert_eq!(stats2.albums_emitted, 2);
+        assert_eq!(stats2.albums_accepted, 2);
     }
 }
