@@ -133,9 +133,11 @@ async fn run_fetch(cli: &Cli, urls: Vec<String>) -> ExitCode {
     for raw in &urls {
         let norm = classify_url(raw);
         let entry = fetch_one(&client, &norm).await;
+        let redacted_input = freecamp_core::free::redact_signed_url_params(raw);
+        let redacted_url = freecamp_core::free::redact_signed_url_params(norm.url.as_str());
         results.push(serde_json::json!({
-            "input": raw,
-            "url": norm.url.as_str(),
+            "input": redacted_input,
+            "url": redacted_url,
             "kind": format!("{:?}", norm.kind),
             "notes": norm.notes,
             "result": entry,

@@ -1703,7 +1703,10 @@ async fn handle_fetch(
                         }
                     }
                     Err(e) => {
-                        stats.errors.push((norm.url.to_string(), e.to_string()));
+                        stats.errors.push((
+                            freecamp_core::free::redact_signed_url_params(norm.url.as_str()),
+                            e.to_string(),
+                        ));
                         let _ = ev_tx.send(Event::Log {
                             level: LogLevel::Error,
                             message: format!(
@@ -1727,7 +1730,10 @@ async fn handle_fetch(
             UrlKind::Download => {
                 let _ = ev_tx.send(Event::Log {
                     level: LogLevel::Info,
-                    message: format!("download link: {raw}"),
+                    message: format!(
+                        "download link: {}",
+                        freecamp_core::free::redact_signed_url_params(raw)
+                    ),
                 });
             }
             UrlKind::Unknown => {

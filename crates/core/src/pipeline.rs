@@ -466,13 +466,14 @@ impl Pipeline {
                 return Err(Error::Cancelled);
             }
             let norm = classify_url(raw);
+            let redacted_raw = crate::free::redact_signed_url_params(raw);
             self.reporter.report(Progress::Url {
-                input: raw.clone(),
+                input: redacted_raw.clone(),
                 kind: format!("{:?}", norm.kind),
                 notes: norm.notes.clone(),
             });
             for n in &norm.notes {
-                self.log(LogLevel::Warn, format!("{raw}: {n}"));
+                self.log(LogLevel::Warn, format!("{}: {}", redacted_raw, n));
             }
             match norm.kind {
                 UrlKind::Track | UrlKind::Album => match self.fetch_page(norm.url.as_str()).await {
@@ -542,7 +543,7 @@ impl Pipeline {
                         .unwrap_or_else(|| "download".to_string());
                     jobs.push(Job::Download {
                         title,
-                        page_url: raw.to_string(),
+                        page_url: crate::free::redact_signed_url_params(raw),
                     });
                 }
                 UrlKind::Unknown => self.log(
@@ -918,17 +919,19 @@ impl Pipeline {
                     if let (Some(ledger), Some(id)) = (self.ledger(), job_id) {
                         let _ = ledger.set_state(id, state_for_error(&e));
                     }
+                    // Strict format policy: do not fall back to per-track/streams
+                    // when the requested format fails.
                     self.log(
-                        LogLevel::Warn,
-                        format!(
-                            "free album download failed ({e}); falling back to per-track/streams"
-                        ),
+                        LogLevel::Error,
+                        format!("free album download failed ({e}); requested format not available"),
                     );
+                    return Err(e);
                 }
             }
         }
 
-        // Per-track: free download if the track is individually free, else 128k stream.
+        // Per-track downloads removed - strict format policy.
+        // If free album download fails, the error is propagated.
         let max_tracks = self.opts.settings.download.max_connections_per_file.max(1);
         let sem = Arc::new(tokio::sync::Semaphore::new(max_tracks));
         let mut handles = Vec::new();
@@ -1227,17 +1230,54 @@ impl Pipeline {
                 ));
             }
             // Verify all extracted files before reporting any progress or deleting ZIP
+            // Accept Media (audio) and Image (cover art), reject HtmlPage and unknown
             for f in &files {
-                if let Err(e) = verify_media_file(f) {
-                    self.log(
-                        LogLevel::Error,
-                        format!(
-                            "extracted file verification failed for {}: {}",
-                            f.display(),
-                            e
-                        ),
-                    );
-                    return Err(e);
+                let info = match verify_media_file(f) {
+                    Ok(info) => info,
+                    Err(e) => {
+                        self.log(
+                            LogLevel::Error,
+                            format!(
+                                "extracted file verification failed for {}: {}",
+                                f.display(),
+                                e
+                            ),
+                        );
+                        // Clean up extracted files on error
+                        for f2 in &files {
+                            let _ = tokio::fs::remove_file(f2).await;
+                        }
+                        return Err(e);
+                    }
+                };
+                match info.kind {
+                    crate::download::VerifyKind::Media | crate::download::VerifyKind::Image(_) => {
+                        // Valid audio file or cover art
+                    }
+                    crate::download::VerifyKind::HtmlPage => {
+                        self.log(
+                            LogLevel::Error,
+                            format!("extracted file is HTML page, not media: {}", f.display()),
+                        );
+                        for f2 in &files {
+                            let _ = tokio::fs::remove_file(f2).await;
+                        }
+                        return Err(Error::NotAvailable(
+                            "ZIP contained HTML page instead of media".to_string(),
+                        ));
+                    }
+                    crate::download::VerifyKind::Archive => {
+                        self.log(
+                            LogLevel::Error,
+                            format!("extracted file is nested archive: {}", f.display()),
+                        );
+                        for f2 in &files {
+                            let _ = tokio::fs::remove_file(f2).await;
+                        }
+                        return Err(Error::NotAvailable(
+                            "ZIP contained nested archive".to_string(),
+                        ));
+                    }
                 }
             }
             // All files verified: now safe to delete ZIP and report progress
@@ -1334,7 +1374,7 @@ impl Pipeline {
                     return Ok(true);
                 }
                 Err(Error::Paused) => {
-                    // No 128k fallback while paused: the job stays paused.
+                    // No fallback while paused: the job stays paused.
                     if let (Some(ledger), Some(id)) = (self.ledger(), job_id) {
                         let _ = ledger.set_state(id, JobState::Paused);
                     }
@@ -1344,14 +1384,20 @@ impl Pipeline {
                     if let (Some(ledger), Some(id)) = (self.ledger(), job_id) {
                         let _ = ledger.set_state(id, state_for_error(&e));
                     }
+                    // Strict format policy: do not fall back to 128k stream when
+                    // the requested format (e.g., FLAC) fails. Return the error.
                     self.log(
-                        LogLevel::Warn,
-                        format!("free track download failed ({e}); using 128k stream"),
+                        LogLevel::Error,
+                        format!("free track download failed ({e}); requested format not available"),
                     );
+                    return Err(e);
                 }
             }
         }
-        self.download_track_stream(track, album, dir).await
+        // No fallback to 128k stream - strict format policy
+        Err(Error::NotAvailable(
+            "free download failed and no fallback allowed".to_string(),
+        ))
     }
 
     /// Resolve a track's own page URL (absolute).
@@ -1373,6 +1419,7 @@ impl Pipeline {
     }
 
     /// Download a single track's 128k stream, then tag + per-track artwork.
+    #[allow(dead_code)]
     async fn download_track_stream(
         &self,
         track: &Track,
@@ -1655,6 +1702,7 @@ impl Pipeline {
         dir.join(PathBuf::from(name).with_extension("bin"))
     }
 
+    #[allow(dead_code)]
     fn target_path(&self, track: &Track, album: &Album, dir: &Path) -> PathBuf {
         let ctx = self.build_context(track, album);
         let rel = pattern::format(&self.opts.settings.pattern, &ctx);
